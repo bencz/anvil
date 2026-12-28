@@ -3410,9 +3410,29 @@ call is a sibling call needs no frame record of its own
 stack arguments that remain still do. The x86, ARM64 and PowerPC printers add a stack
 argument's offset to its area's base through `anvil_mir_isel_stack_offset`,
 which refuses a sum past INT32_MAX (the function then fails to print,
-`sibling_call_regression` `check_offset_overflow`); i386 without a frame
+`sibling_call_regression` `check_offset_overflow`, which drives the m68k
+and SystemZ printers too; the MVS forms read an incoming argument from
+its parameter-list entry, indexed past the load's displacement); i386 without a frame
 pointer and Win64 address the incoming area past their frame, whose bytes
-the sum includes (`check_biased_offset`). Those printers place a call's
+the sum includes (`check_biased_offset`). Every printer sums and aligns
+its frame (the save area, the slots, the outgoing area past a linkage area)
+through `anvil_add_align_int`, which refuses a sum or a rounding past
+INT_MAX before making it, as `anvil_mir_outgoing_area` does for the
+outgoing area (`check_frame_sums`, on every printer: x86-64, i386, ARM64,
+the PowerPC variants, m68k, the SystemZ MVS forms and Linux s390x; the
+largest outgoing area an int frame holds, or a frame object of nearly
+INT32_MAX bytes, the frame's other bytes then carrying it past INT32_MAX;
+the MVS forms take the object alone, their parameter list being placed by
+its entries' count; and every frame size in the last 256 bytes, with an
+incoming argument's image moved through a scratch slot). What a printer
+addresses past its frame stays within int as well: an incoming argument
+through `anvil_mir_isel_stack_offset` at its site on x86, ARM64 and
+PowerPC, a displacement past 32 bits refused on m68k, and on Linux s390x
+the frame plus its 160-byte save area plus the incoming area's reach
+(`anvil_mir_incoming_area_reach`: a VA_START's named stack bytes, a
+sibling call's stack arguments, the incoming arguments and slots;
+`check_incoming_reach`), checked once by `elf_prepare_frame`.
+Those printers place a call's
 instruction with `anvil_mir_isel_place_call`: after the epilogue for a
 sibling call, in place otherwise. A function whose only call is a sibling
 call needs no frame record (`anvil_mir_has_returning_call`, which also

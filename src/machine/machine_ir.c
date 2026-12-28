@@ -965,6 +965,19 @@ bool anvil_mir_layout_slots(const anvil_mir_func_t *func, int start, const anvil
     return true;
 }
 
+/* The end of stack argument `instr`'s slot (at its immediate, of value
+ * `value`'s size rounded to slots, at least one), refused for a malformed
+ * argument or past INT_MAX. */
+static bool mir_stack_slot_end(const anvil_mir_func_t *func, const anvil_mir_instr_t *instr, anvil_mir_vreg_t value, uint32_t slot_bytes, int64_t *end)
+{
+    const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(func, value);
+    if (!info || !instr->has_imm || instr->imm < 0 || instr->imm > INT_MAX)
+        return false;
+    int64_t size = round_up(anvil_mir_size_bytes(info->size_bits), slot_bytes);
+    *end = instr->imm + (size > slot_bytes ? size : slot_bytes);
+    return *end <= INT_MAX;
+}
+
 /* The bytes the stack arguments from `first` on reach (sibling calls'
  * included when `tail`). */
 static bool mir_stack_args_reach(const anvil_mir_func_t *func, size_t first, bool tail, uint32_t slot_bytes, int *bytes)
@@ -976,14 +989,8 @@ static bool mir_stack_args_reach(const anvil_mir_func_t *func, size_t first, boo
         const anvil_mir_instr_t *instr = &func->instrs[i];
         if (instr->op != ANVIL_MIR_OP_CALL_STACK_ARG || (instr->tail && !tail))
             continue;
-        if (!instr->has_imm || instr->imm < 0 || instr->imm > INT_MAX || instr->num_uses != 1)
-            return false;
-        const anvil_mir_vreg_info_t *value = anvil_mir_get_vreg_info(func, instr->uses[0]);
-        if (!value)
-            return false;
-        int64_t size = round_up(anvil_mir_size_bytes(value->size_bits), slot_bytes);
-        int64_t slot_end = instr->imm + (size > slot_bytes ? size : slot_bytes);
-        if (slot_end > INT_MAX)
+        int64_t slot_end;
+        if (instr->num_uses != 1 || !mir_stack_slot_end(func, instr, instr->uses[0], slot_bytes, &slot_end))
             return false;
         if (slot_end > reach)
             reach = slot_end;
@@ -1002,6 +1009,41 @@ bool anvil_mir_stack_args_reach(const anvil_mir_func_t *func, size_t first, uint
     return mir_stack_args_reach(func, first, true, slot_bytes, bytes);
 }
 
+bool anvil_mir_incoming_area_reach(const anvil_mir_func_t *func, uint32_t slot_bytes, int *bytes)
+{
+    if (!func || !bytes || !slot_bytes)
+        return false;
+    int64_t reach = 0;
+    for (size_t i = 0; i < func->num_instrs; i++) {
+        const anvil_mir_instr_t *instr = &func->instrs[i];
+        int64_t end;
+        if (instr->op == ANVIL_MIR_OP_VA_START) {
+            end = instr->named_stack_bytes > INT_MAX ? (int64_t)INT_MAX + 1 : (int64_t)instr->named_stack_bytes;
+        } else if (instr->op == ANVIL_MIR_OP_INCOMING_STACK_ARG || (instr->op == ANVIL_MIR_OP_CALL_STACK_ARG && instr->tail)) {
+            anvil_mir_vreg_t value = instr->op == ANVIL_MIR_OP_INCOMING_STACK_ARG ? instr->def : instr->num_uses == 1 ? instr->uses[0] : ANVIL_MIR_NO_VREG;
+            if (!mir_stack_slot_end(func, instr, value, slot_bytes, &end))
+                return false;
+        } else {
+            continue;
+        }
+        if (end > INT_MAX)
+            return false;
+        if (end > reach)
+            reach = end;
+    }
+    for (size_t i = 0; i < func->num_frame_slots; i++) {
+        const anvil_mir_frame_slot_info_t *slot = &func->frame_slots[i];
+        if (!slot->incoming)
+            continue;
+        if (slot->incoming_offset < 0 || slot->incoming_offset > INT_MAX || slot->size_bytes > (size_t)INT_MAX - (size_t)slot->incoming_offset)
+            return false;
+        if (slot->incoming_offset + (int64_t)slot->size_bytes > reach)
+            reach = slot->incoming_offset + (int64_t)slot->size_bytes;
+    }
+    *bytes = (int)reach;
+    return true;
+}
+
 bool anvil_mir_outgoing_area(const anvil_mir_func_t *func, uint32_t slot_bytes, int home_bytes, uint32_t align, int *bytes)
 {
     int size = 0;
@@ -1010,15 +1052,7 @@ bool anvil_mir_outgoing_area(const anvil_mir_func_t *func, uint32_t slot_bytes, 
     bool calls = anvil_mir_has_returning_call(func);
     if (!calls && size > 0)
         return false;
-    if (calls) {
-        if (size > INT_MAX - home_bytes)
-            return false;
-        size += home_bytes;
-    }
-    if (size > INT_MAX - (int)align)
-        return false;
-    *bytes = anvil_align_int(size, (int)align);
-    return true;
+    return anvil_add_align_int(size, calls ? home_bytes : 0, (int)align, bytes);
 }
 
 bool anvil_mir_add_decimal(anvil_mir_func_t *func, anvil_mir_vreg_t def, const anvil_mir_vreg_t *uses, size_t count, int64_t imm, int frame_slot)

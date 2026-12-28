@@ -249,16 +249,20 @@ static bool x86_prepare_frame(x86_mir_emit_t *emit)
                                 &emit->base.num_spill_offsets, &offset))
         return false;
 
-    offset += emit->base.outgoing_size;
+    if (!anvil_add_align_int(offset, emit->base.outgoing_size, 1, &offset))
+        return false;
     /* Entry leaves ESP 4 bytes below an aligned boundary and the EBP push
      * (or its slot) another 4: the frame restores the alignment for calls.
      * A function calling nothing with no aligned locals needs no
      * alignment, and without saves or a frame no EBP slot either. */
     int align = emit->plat->stack_alignment;
-    if (emit->frame_pointer || calls || anvil_mir_has_local_frame_slots(emit->base.mir))
-        emit->base.frame_size = anvil_align_int(offset + X86_32_FRAME_BASE_MISALIGN, align) - X86_32_FRAME_BASE_MISALIGN;
-    else
+    if (emit->frame_pointer || calls || anvil_mir_has_local_frame_slots(emit->base.mir)) {
+        if (!anvil_add_align_int(offset, X86_32_FRAME_BASE_MISALIGN, align, &emit->base.frame_size))
+            return false;
+        emit->base.frame_size -= X86_32_FRAME_BASE_MISALIGN;
+    } else {
         emit->base.frame_size = offset == 0 && emit->num_pushes == 0 ? -4 : offset;
+    }
     emit->base.frame_reg = emit->frame_pointer ? "ebp" : "esp";
     emit->base.frame_dwarf_register = emit->frame_pointer ? X86_32_DWARF_EBP : X86_32_DWARF_ESP;
     emit->base.frame_bias = emit->frame_pointer ? 0 : emit->base.frame_size;

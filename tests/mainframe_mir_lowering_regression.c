@@ -525,12 +525,17 @@ static void test_mainframe_frame_allocation_separates_nested_calls(void)
     struct {
         anvil_mainframe_variant_t variant;
         uint16_t ptr_bits;
-        uint16_t slot_bits;
+        uint16_t slot_bytes;
         int local_offset;
         const char *name;
+        int frame_bytes; /* the whole frame, 0 where only its bounds are checked */
     } cases[] = {
-        { ANVIL_MAINFRAME_VARIANT_S390, 32, 512, 88, "frame32" },
-        { ANVIL_MAINFRAME_VARIANT_ZARCH, 64, 1024, 160, "frame64" },
+        { ANVIL_MAINFRAME_VARIANT_S390, 32, 512, 88, "frame32", 0 },
+        { ANVIL_MAINFRAME_VARIANT_ZARCH, 64, 1024, 160, "frame64", 0 },
+        /* The descriptor's stack alignment, 8, rounds the frame: 160 bytes
+         * of save area and a 1028-byte local end 4 past a multiple of 8,
+         * rounded to 1192 (to 1200 by 16, left at 1188 by 1). */
+        { ANVIL_MAINFRAME_VARIANT_ZARCH, 64, 1028, 160, "frame64_8", 1192 },
     };
 
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
@@ -542,7 +547,7 @@ static void test_mainframe_frame_allocation_separates_nested_calls(void)
             mir, ANVIL_MIR_REG_GPR, cases[c].ptr_bits);
         anvil_mir_vreg_t value = anvil_mir_add_vreg_ex(
             mir, ANVIL_MIR_REG_GPR, 32);
-        int slot = anvil_mir_add_frame_slot(mir, cases[c].slot_bits, 8);
+        int slot = anvil_mir_add_frame_slot(mir, cases[c].slot_bytes, 8);
         anvil_mir_vreg_t store_uses[] = { value, addr };
         CHECK(slot >= 0 && anvil_mir_add_frame_addr(mir, addr, slot),
               "mainframe local frame address should be represented");
@@ -571,7 +576,7 @@ static void test_mainframe_frame_allocation_separates_nested_calls(void)
               "mainframe frame-layout MIR should emit");
         if (asm_text) {
             int frame_size = hlasm_dynamic_frame_size(asm_text);
-            int slot_bytes = (cases[c].slot_bits + 7) / 8;
+            int slot_bytes = cases[c].slot_bytes;
             char prologue[64];
             char local[64];
             snprintf(prologue, sizeof(prologue),
@@ -581,6 +586,8 @@ static void test_mainframe_frame_allocation_separates_nested_calls(void)
                   "allocated mainframe frame must contain the complete local slot");
             CHECK(frame_size > cases[c].local_offset,
                   "next callee save area must begin after current-frame locals");
+            CHECK(!cases[c].frame_bytes || frame_size == cases[c].frame_bytes,
+                  "the frame rounds to the descriptor's stack alignment");
             check_contains(asm_text, prologue,
                            "prologue must advance R13 by the complete dynamic frame size");
             check_contains(asm_text, local,
@@ -591,6 +598,98 @@ static void test_mainframe_frame_allocation_separates_nested_calls(void)
             free(asm_text);
         }
         anvil_mir_func_destroy(mir);
+    }
+}
+
+/* Whether `text` loads a parameter address with the line holding `entry`
+ * (its operand: "L     Rn,4092(,R1)") and compares with the word Rn
+ * addresses ("C     Rx,0(,Rn)"). */
+static bool far_entry_compared(const char *text, const char *entry)
+{
+    const char *at = text ? strstr(text, entry) : NULL;
+    const char *line = at;
+    while (line && line > text && line[-1] != '\n')
+        line--;
+    char mnemonic[8], reg[8], compare[32];
+    if (!line || sscanf(line, " %7s %7[^,]", mnemonic, reg) != 2 || (strcmp(mnemonic, "L") && strcmp(mnemonic, "LG")))
+        return false;
+    snprintf(compare, sizeof(compare), ",0(,%s)\n", reg);
+    for (const char *c = strstr(text, "         C     R"); c; c = strstr(c + 1, "         C     R")) {
+        const char *end = strchr(c, '\n');
+        const char *operand = strstr(c, compare);
+        if (operand && end && operand < end + 1)
+            return true;
+    }
+    return false;
+}
+
+/* A parameter-list entry the load's displacement reaches is addressed
+ * directly from R1, one past it indexed by R14: L takes 12 bits on every
+ * model (S/390 code on a z990 too), LG 12 on the z900 and 20, signed, with
+ * the long-displacement facility (z990), never printed past what HLASM
+ * encodes.  4092 is the last word S/390's L reaches.  Read alone (the entry's
+ * address loaded into R14) and read in place by a compare (the address
+ * in the argument's own register, systemz_fold_load) with the first
+ * entry, which a path keeps beyond it and so is read alone. */
+static void test_mainframe_far_parameter_entry(void)
+{
+    static const struct {
+        anvil_mainframe_variant_t variant;
+        anvil_cpu_model_t cpu; /* 0: the variant's default */
+        int64_t entry;
+        bool direct;
+    } cases[] = {
+        {ANVIL_MAINFRAME_VARIANT_S390, 0, 4092, true},
+        {ANVIL_MAINFRAME_VARIANT_S390, 0, 4096, false},
+        {ANVIL_MAINFRAME_VARIANT_S390, ANVIL_CPU_ZARCH_Z990, 4096, false},
+        {ANVIL_MAINFRAME_VARIANT_ZARCH, ANVIL_CPU_ZARCH_Z900, 4096, false},
+        {ANVIL_MAINFRAME_VARIANT_ZARCH, ANVIL_CPU_ZARCH_Z990, 4096, true},
+        {ANVIL_MAINFRAME_VARIANT_ZARCH, ANVIL_CPU_ZARCH_Z990, 524280, true},
+        {ANVIL_MAINFRAME_VARIANT_ZARCH, ANVIL_CPU_ZARCH_Z990, 524288, false},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        for (int folded = 0; folded < 2; folded++) {
+            anvil_mir_func_t *mir = anvil_mir_func_create("farparm");
+            anvil_mir_block_t entry = mir ? anvil_mir_current_block(mir) : ANVIL_MIR_NO_BLOCK;
+            anvil_mir_block_t equal = mir && folded ? anvil_mir_add_block(mir, "equal") : ANVIL_MIR_NO_BLOCK;
+            anvil_mir_block_t other = mir && folded ? anvil_mir_add_block(mir, "other") : ANVIL_MIR_NO_BLOCK;
+            anvil_mir_vreg_t value = mir ? anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 32) : ANVIL_MIR_NO_VREG;
+            anvil_mir_vreg_t near = mir ? anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 32) : ANVIL_MIR_NO_VREG;
+            anvil_mir_vreg_t set = mir ? anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 8) : ANVIL_MIR_NO_VREG;
+            anvil_mir_vreg_t compared[2] = {near, value};
+            bool built = value != ANVIL_MIR_NO_VREG && near != ANVIL_MIR_NO_VREG && set != ANVIL_MIR_NO_VREG && anvil_mir_set_current_block(mir, entry) &&
+                         anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_INCOMING_STACK_ARG, value, cases[c].entry);
+            if (built && folded) {
+                built = anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_INCOMING_STACK_ARG, near, 0) && anvil_mir_add_instr(mir, ANVIL_MIR_OP_CMP_EQ, set, compared, 2) &&
+                        anvil_mir_add_cond_branch(mir, set, equal, other) && anvil_mir_set_current_block(mir, equal) &&
+                        anvil_mir_add_instr(mir, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, &near, 1) &&
+                        anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0) && anvil_mir_set_current_block(mir, other);
+            } else if (built) {
+                built = anvil_mir_add_instr(mir, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, &value, 1);
+            }
+            built = built && anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+            anvil_cpu_features_t features = cases[c].cpu ? anvil_cpu_model_features(cases[c].cpu) : 0;
+            char *text = NULL;
+            size_t len = 0;
+            bool emitted = built && (cases[c].cpu ? anvil_mainframe_regalloc_mir_features(mir, cases[c].variant, features) &&
+                                                        anvil_mainframe_emit_mir_features(mir, cases[c].variant, features, &text, &len)
+                                                  : anvil_mainframe_regalloc_mir(mir, cases[c].variant) &&
+                                                        anvil_mainframe_emit_mir(mir, cases[c].variant, &text, &len));
+            char direct[32];
+            snprintf(direct, sizeof(direct), ",%lld(,R1)", (long long)cases[c].entry);
+            bool printed_direct = text && strstr(text, direct), indexed = text && strstr(text, ",0(R14,R1)");
+            /* The compare reads the argument through the address loaded
+             * into its register: C Rx,0(,Rn) after L(G) Rn,<entry>. */
+            bool read_in_place = !folded || far_entry_compared(text, cases[c].direct ? direct : ",0(R14,R1)");
+            char message[160];
+            snprintf(message, sizeof(message), "parameter-list entry case %zu%s: %s", c, folded ? " (read in place)" : "",
+                     cases[c].direct ? "addressed from R1" : "indexed by R14");
+            CHECK(emitted && (cases[c].direct ? printed_direct && !indexed : indexed && !printed_direct) && read_in_place, message);
+            if (failures && text)
+                fprintf(stderr, "%s\n", text);
+            free(text);
+            anvil_mir_func_destroy(mir);
+        }
     }
 }
 
@@ -2405,6 +2504,7 @@ int main(void)
     test_s390_on_zarch_cpu();
     test_zarch_long_displacements_follow_cpu_model();
     test_mainframe_frame_allocation_separates_nested_calls();
+    test_mainframe_far_parameter_entry();
     test_mainframe_materializes_call_values_before_bundle();
     test_mainframe_dynamic_alloca_updates_stack_chain();
     test_mainframe_narrow_loads_extend_exactly();

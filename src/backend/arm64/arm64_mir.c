@@ -1475,8 +1475,8 @@ static bool mir_prepare_frame(arm64_mir_emit_t *emit)
                                 &emit->num_spill_offsets, &offset))
         return false;
 
-    offset += emit->outgoing_size;
-    emit->frame_size = anvil_align_int(offset, 16);
+    if (!anvil_add_align_int(offset, emit->outgoing_size, 1, &offset) || !anvil_add_align_int(offset, 0, (int)emit->abi->stack_alignment, &emit->frame_size))
+        return false;
     emit->has_frame = emit->frame_size > 0 || anvil_mir_needs_frame_record(emit->mir);
     /* Only saves, and sp never moves otherwise: each pair goes with a
      * pre-indexed stp, an odd one in the class pushed last (the FPRs, or

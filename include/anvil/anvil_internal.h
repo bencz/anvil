@@ -936,7 +936,19 @@ static inline bool anvil_ctx_float_copies_exact(anvil_ctx_t *ctx, const anvil_ar
  * leave it as it is). */
 static inline int anvil_align_int(int value, int align)
 {
-    return align > 1 ? (value + align - 1) & ~(align - 1) : value;
+    return align > 1 ? (value + (align - 1)) & ~(align - 1) : value;
+}
+
+/* `value` plus `bytes` (both at least 0), rounded up as anvil_align_int;
+ * false when the sum or its rounding would pass INT_MAX, checked before
+ * either is made: a frame's sizes and offsets are ints. */
+static inline bool anvil_add_align_int(int value, int bytes, int align, int *sum)
+{
+    int slack = align > 1 ? align - 1 : 0;
+    if (value < 0 || bytes < 0 || value > INT_MAX - bytes || value + bytes > INT_MAX - slack)
+        return false;
+    *sum = anvil_align_int(value + bytes, align);
+    return true;
 }
 
 /* `key` with every bit spread over the result (a Fibonacci multiply, its

@@ -300,10 +300,16 @@ static bool m68k_use_is_data(m68k_emit_t *emit, anvil_mir_vreg_t vreg)
     return m68k_folded(emit, vreg) || m68k_is_data_reg(m68k_phys(emit, vreg));
 }
 
-/* `disp`(base), or through a0 when the displacement needs more than 16
- * bits (the 68000's d16(An); a0 is the printer's own). */
+/* `disp`(base), or through a0 (the printer's own) past the 68000's
+ * d16(An); a displacement past 32 bits (an argument at the edge of int
+ * beyond the frame record) fails the function. */
 static void m68k_based_operand(m68k_emit_t *emit, const char *base, int64_t disp, char out[M68K_OPERAND])
 {
+    if (!anvil_mir_isel_fits_int32(disp)) {
+        emit->failed = true;
+        snprintf(out, M68K_OPERAND, "(%%a0)");
+        return;
+    }
     if (anvil_mir_isel_fits_int16(disp)) {
         snprintf(out, M68K_OPERAND, "%" PRId64 "(%s)", disp, base);
         return;
@@ -790,8 +796,8 @@ static bool m68k_prepare_frame(m68k_emit_t *emit)
     if (!anvil_mir_layout_slots(mir, offset, &rules, &emit->frame_slot_offsets, &emit->num_frame_slot_offsets, &emit->spill_offsets, &emit->num_spill_offsets,
                                 &offset))
         return false;
-    offset = anvil_align_int(offset, (int)emit->abi->stack_alignment);
-    emit->frame_size = offset + emit->outgoing_size;
+    if (!anvil_add_align_int(offset, 0, (int)emit->abi->stack_alignment, &offset) || !anvil_add_align_int(offset, emit->outgoing_size, 1, &emit->frame_size))
+        return false;
     emit->has_frame = emit->frame_size > 0 || needs_pointer;
     return true;
 }

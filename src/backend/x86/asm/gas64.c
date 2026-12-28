@@ -143,8 +143,8 @@ static bool x64_prepare_frame(x64_mir_emit_t *emit)
                                 &emit->base.num_spill_offsets, &offset))
         return false;
 
-    offset += emit->base.outgoing_size;
-    emit->base.frame_size = anvil_align_int(offset, 16);
+    if (!anvil_add_align_int(offset, emit->base.outgoing_size, (int)emit->desc->stack_alignment, &emit->base.frame_size))
+        return false;
     emit->base.frame_bias = emit->desc->is_win64 ? emit->base.frame_size : 0;
     /* A leaf with no frame bytes runs on the caller's frame (no RBP setup).
      * On Win64 it is a leaf function of the unwind rules: it calls nothing

@@ -3,7 +3,9 @@
  * makes them; the cases that must keep their frame keep the call. */
 #include <anvil/anvil_arm64_mir.h>
 #include <anvil/anvil_internal.h>
+#include <anvil/anvil_m68k_mir.h>
 #include <anvil/anvil_machine.h>
+#include <anvil/anvil_mainframe_mir.h>
 #include <anvil/anvil_opt.h>
 #include <anvil/anvil_ppc_mir.h>
 #include <anvil/anvil_x86_64_mir.h>
@@ -737,14 +739,24 @@ static bool check_ppc_narrow_stack_params(const target_t *target)
 
 enum { MIR_PRINTERS = 6 };
 
-/* MachineIR printer `printer` (x86-64, i386, ARM64, PPC32, PPC64, PPC64LE)
- * allocates and prints `mir`. */
+/* The printers past MIR_PRINTERS, for the frame sums: m68k, then the
+ * SystemZ forms in anvil_mainframe_variant_t's order (S/370 to Linux
+ * s390x). */
+enum { M68K_PRINTER = MIR_PRINTERS, SYSTEMZ_PRINTER, FRAME_PRINTERS = SYSTEMZ_PRINTER + ANVIL_MAINFRAME_VARIANT_ZARCH_LINUX + 1 };
+
+/* MachineIR printer `printer` (x86-64, i386, ARM64, PPC32, PPC64, PPC64LE,
+ * then the frame sums' printers) allocates and prints `mir`. */
 static bool print_mir(anvil_mir_func_t *mir, int printer)
 {
     char *text = NULL;
     size_t length = 0;
     bool printed;
-    if (printer == 0)
+    if (printer >= SYSTEMZ_PRINTER) {
+        anvil_mainframe_variant_t variant = (anvil_mainframe_variant_t)(printer - SYSTEMZ_PRINTER);
+        printed = anvil_mainframe_regalloc_mir(mir, variant) && anvil_mainframe_emit_mir(mir, variant, &text, &length);
+    } else if (printer == M68K_PRINTER)
+        printed = anvil_m68k_regalloc_mir(mir) && anvil_m68k_emit_mir(mir, NULL, &text, &length);
+    else if (printer == 0)
         printed = anvil_x86_64_regalloc_mir(mir) && anvil_x86_64_emit_mir(mir, &text, &length);
     else if (printer == 1)
         printed = anvil_x86_regalloc_mir(mir) && anvil_x86_emit_mir(mir, &text, &length);
@@ -768,16 +780,23 @@ static bool print_mir(anvil_mir_func_t *mir, int printer)
  * (i386 without a frame: ESP at the return address); every incoming area
  * starts past a return address or a frame record, and PowerPC's outgoing
  * one past the linkage area, while the outgoing areas of x86-64 SysV,
- * i386 and ARM64 start at the stack pointer and cannot pass INT32_MAX. */
+ * i386, ARM64 and m68k start at the stack pointer and cannot pass
+ * INT32_MAX.  m68k's slots are 4 bytes past its 4-byte return address, so
+ * its far offset is INT32_MAX - 3.  Linux s390x's areas start past the
+ * 160-byte save area.  The MVS linkage reads an incoming argument from
+ * its parameter-list entry, which at any offset within int prints
+ * (indexed past the displacement, test_mainframe_far_parameter_entry),
+ * and numbers its outgoing entries from 0, so a far one is malformed. */
 static bool check_offset_overflow(void)
 {
     bool ok = true;
-    for (int printer = 0; printer < MIR_PRINTERS; printer++) {
+    for (int printer = 0; printer < FRAME_PRINTERS; printer++) {
+        bool mvs = printer >= SYSTEMZ_PRINTER && printer < SYSTEMZ_PRINTER + ANVIL_MAINFRAME_VARIANT_ZARCH_LINUX;
         for (int shape = 0; shape < 3; shape++) {
             for (int far = 0; far < 2; far++) {
-                if (far && shape == 2 && printer <= 2)
+                if (far && shape == 2 && (printer <= 2 || printer == M68K_PRINTER))
                     continue;
-                int64_t offset = far ? (int64_t)INT32_MAX - 7 : 8;
+                int64_t offset = !far ? (mvs ? 0 : 8) : printer == M68K_PRINTER ? (int64_t)INT32_MAX - 3 : (int64_t)INT32_MAX - 7;
                 anvil_mir_func_t *mir = anvil_mir_func_create("far_offset");
                 anvil_mir_vreg_t value = mir ? anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 32) : ANVIL_MIR_NO_VREG;
                 bool built = value != ANVIL_MIR_NO_VREG;
@@ -791,17 +810,116 @@ static bool check_offset_overflow(void)
                     built = built && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, value, 1) &&
                             anvil_mir_add_instr_imm_uses(mir, ANVIL_MIR_OP_CALL_STACK_ARG, ANVIL_MIR_NO_VREG, &value, 1, offset) &&
                             (!tail || anvil_mir_set_instr_tail(mir, argument)) &&
-                            anvil_mir_add_call(mir, ANVIL_MIR_NO_VREG, NULL, 0, "callee", printer == 1 ? ANVIL_CC_CDECL : ANVIL_CC_SYSV, false, 0) &&
+                            anvil_mir_add_call(mir, ANVIL_MIR_NO_VREG, NULL, 0, "callee", mvs ? ANVIL_CC_MVS : printer == 1 ? ANVIL_CC_CDECL : ANVIL_CC_SYSV, false, 0) &&
                             (!tail || anvil_mir_set_instr_tail(mir, argument + 1)) && anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
                 }
                 bool printed = built && print_mir(mir, printer);
-                if (!built || printed == (far != 0)) {
+                bool prints = !far || (mvs && shape == 0);
+                if (!built || printed != prints) {
                     fprintf(stderr, "printer %d, shape %d: a stack argument at %lld %s\n", printer, shape, (long long)offset,
-                            built ? (far ? "printed" : "was refused") : "was not built");
+                            built ? (printed ? "printed" : "was refused") : "was not built");
                     ok = false;
                 }
                 anvil_mir_func_destroy(mir);
             }
+        }
+    }
+    return ok;
+}
+
+enum { INCOMING_OFFSET = 64 };
+
+/* Whether printer `printer` prints a frame just under INT32_MAX bytes that
+ * reads an incoming argument INCOMING_OFFSET bytes into its area, past the
+ * frame: x86-64, ARM64 and m68k address it from the frame pointer, i386
+ * from the stack pointer within int, PowerPC from r1 with an offset of the
+ * address's width, and the MVS forms through the parameter list; Linux
+ * s390x addresses it from the stack pointer past its 160-byte save area,
+ * past int (elf_prepare_frame refuses). */
+static bool incoming_past_frame_prints(int printer)
+{
+    return printer != SYSTEMZ_PRINTER + ANVIL_MAINFRAME_VARIANT_ZARCH_LINUX;
+}
+
+/* The frame sums' function: an object of `object` bytes whose address,
+ * two values and an incoming argument's image in a floating register
+ * (read `incoming` bytes, or the entry of that index under MVS, into the
+ * incoming area) live across a call with one stack argument at `offset`. */
+static anvil_mir_func_t *frame_sums_function(int printer, size_t object, int64_t offset, int64_t incoming_at)
+{
+    bool mvs = printer >= SYSTEMZ_PRINTER && printer < SYSTEMZ_PRINTER + ANVIL_MAINFRAME_VARIANT_ZARCH_LINUX;
+    bool wide = printer == 0 || printer == 2 || printer == 4 || printer == 5 || printer == SYSTEMZ_PRINTER + ANVIL_MAINFRAME_VARIANT_ZARCH ||
+                printer == SYSTEMZ_PRINTER + ANVIL_MAINFRAME_VARIANT_ZARCH_LINUX;
+    anvil_mir_func_t *mir = anvil_mir_func_create("far_frame");
+    anvil_mir_vreg_t first = mir ? anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 32) : ANVIL_MIR_NO_VREG;
+    anvil_mir_vreg_t second = mir ? anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 32) : ANVIL_MIR_NO_VREG;
+    anvil_mir_vreg_t address = mir ? anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, wide ? 64 : 32) : ANVIL_MIR_NO_VREG;
+    anvil_mir_vreg_t incoming = mir ? anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 32) : ANVIL_MIR_NO_VREG;
+    anvil_mir_vreg_t image = mir ? anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_FPR, 32) : ANVIL_MIR_NO_VREG;
+    int frame_slot = mir ? anvil_mir_add_frame_slot(mir, object, 4) : -1;
+    anvil_mir_vreg_t kept[] = {first, second, address, image};
+    bool built = first != ANVIL_MIR_NO_VREG && second != ANVIL_MIR_NO_VREG && address != ANVIL_MIR_NO_VREG && incoming != ANVIL_MIR_NO_VREG &&
+                 image != ANVIL_MIR_NO_VREG && frame_slot >= 0 && anvil_mir_add_frame_addr(mir, address, frame_slot) &&
+                 anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_INCOMING_STACK_ARG, incoming, incoming_at) &&
+                 anvil_mir_add_instr(mir, ANVIL_MIR_OP_BITCAST, image, &incoming, 1) && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, first, 1) &&
+                 anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, second, 2) &&
+                 anvil_mir_add_instr_imm_uses(mir, ANVIL_MIR_OP_CALL_STACK_ARG, ANVIL_MIR_NO_VREG, &first, 1, offset) &&
+                 anvil_mir_add_call(mir, ANVIL_MIR_NO_VREG, NULL, 0, "callee", mvs ? ANVIL_CC_MVS : printer == 1 ? ANVIL_CC_CDECL : ANVIL_CC_SYSV, false, 0) &&
+                 anvil_mir_add_instr(mir, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, kept, 4) &&
+                 anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+    if (!built) {
+        anvil_mir_func_destroy(mir);
+        return NULL;
+    }
+    return mir;
+}
+
+/* Frames at the edge of int, on every printer: a call whose outgoing area,
+ * once aligned, is the largest an int frame holds (a stack argument at
+ * INT32_MAX - 23, 8 bytes), beside a 16-byte frame object, or a frame
+ * object of INT32_MAX - 7 bytes beside a call with one stack argument.
+ * The frame's other bytes (a linkage, save or parameter area, the space of
+ * two values live across the call, the stack alignment, a scratch slot)
+ * carry the frame past INT32_MAX.  Every printer refuses the function,
+ * with no sum made past int on the way (UndefinedBehaviorSanitizer, make
+ * test-sanitize), where the same function with a near argument and a
+ * 16-byte object prints.  The MVS linkage passes a parameter list, its
+ * CALL_STACK_ARG immediates the entries' indexes, so its outgoing area
+ * cannot be placed far: there the frame object alone is.  With an object
+ * of INT32_MAX - 255 bytes every frame fits an int, and a printer whose
+ * distance to the incoming argument does not refuses
+ * (incoming_past_frame_prints). */
+static bool check_frame_sums(void)
+{
+    enum { NEAR, FAR_OUTGOING, FAR_OBJECT, FAR_INCOMING, SHAPES };
+    bool ok = true;
+    for (int printer = 0; printer < FRAME_PRINTERS; printer++) {
+        bool mvs = printer >= SYSTEMZ_PRINTER && printer < SYSTEMZ_PRINTER + ANVIL_MAINFRAME_VARIANT_ZARCH_LINUX;
+        for (int shape = 0; shape < SHAPES; shape++) {
+            if (mvs && shape == FAR_OUTGOING)
+                continue;
+            int64_t offset = shape == FAR_OUTGOING ? (int64_t)INT32_MAX - 23 : mvs ? 0 : 8;
+            size_t object = shape == FAR_OBJECT ? (size_t)INT32_MAX - 7 : shape == FAR_INCOMING ? (size_t)INT32_MAX - 255 : 16;
+            anvil_mir_func_t *mir = frame_sums_function(printer, object, offset, mvs ? 0 : INCOMING_OFFSET);
+            bool printed = mir && print_mir(mir, printer);
+            bool prints = shape == NEAR || (shape == FAR_INCOMING && incoming_past_frame_prints(printer));
+            if (!mir || printed != prints) {
+                fprintf(stderr, "printer %d, shape %d: a frame %s\n", printer, shape, mir ? (printed ? "past INT32_MAX printed" : "was refused") : "was not built");
+                ok = false;
+            }
+            anvil_mir_func_destroy(mir);
+        }
+        /* Every frame size up to the limit, in steps of 8: printed or
+         * refused, each sum on the way within int (make test-sanitize). */
+        for (size_t object = (size_t)INT32_MAX - 263; object <= (size_t)INT32_MAX - 7; object += 8) {
+            anvil_mir_func_t *mir = frame_sums_function(printer, object, mvs ? 0 : 8, mvs ? 0 : INCOMING_OFFSET);
+            if (!mir) {
+                fprintf(stderr, "printer %d: a frame of %zu bytes was not built\n", printer, object);
+                ok = false;
+            } else {
+                print_mir(mir, printer);
+            }
+            anvil_mir_func_destroy(mir);
         }
     }
     return ok;
@@ -953,6 +1071,89 @@ static bool check_biased_offset(void)
     return ok;
 }
 
+enum { REACH_VA_START, REACH_SIBLING, REACH_INCOMING, REACH_ORDINARY, REACH_SHAPES };
+
+/* A function whose incoming area reaches `at` bytes in shape `shape`: the
+ * named stack bytes of a VA_START, a sibling call's stack argument or an
+ * incoming argument of 8 bytes at `at - 8`, or (REACH_ORDINARY) an
+ * ordinary call's stack argument there, which reaches the outgoing area
+ * instead; beside a frame object of `object` bytes when not 0. */
+static anvil_mir_func_t *reach_function(int shape, int64_t at, size_t object)
+{
+    anvil_mir_func_t *mir = anvil_mir_func_create("reach");
+    anvil_mir_vreg_t value = mir ? anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64) : ANVIL_MIR_NO_VREG;
+    anvil_mir_vreg_t address = mir ? anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64) : ANVIL_MIR_NO_VREG;
+    int va_state = mir ? anvil_mir_add_frame_slot(mir, 32, 8) : -1;
+    int frame_slot = mir && object ? anvil_mir_add_frame_slot(mir, object, 8) : -1;
+    bool built = value != ANVIL_MIR_NO_VREG && address != ANVIL_MIR_NO_VREG && va_state >= 0 && (!object || frame_slot >= 0) &&
+                 (!object || anvil_mir_add_frame_addr(mir, address, frame_slot)) && (object || anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, address, 0));
+    /* A sibling call is the block's last instruction before its return. */
+    anvil_mir_vreg_t kept[] = {address, value};
+    if (built && shape == REACH_VA_START) {
+        built = anvil_mir_add_va_start(mir, value, va_state, 0, 0, (size_t)at) && anvil_mir_add_instr(mir, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, kept, 2);
+    } else if (built && shape == REACH_INCOMING) {
+        built = anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_INCOMING_STACK_ARG, value, at - 8) &&
+                anvil_mir_add_instr(mir, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, kept, 2);
+    } else if (built) {
+        bool tail = shape == REACH_SIBLING;
+        built = anvil_mir_add_instr(mir, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, kept, 1) && anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, value, 1);
+        size_t argument = anvil_mir_num_instrs(mir);
+        built = built && anvil_mir_add_instr_imm_uses(mir, ANVIL_MIR_OP_CALL_STACK_ARG, ANVIL_MIR_NO_VREG, &value, 1, at - 8) &&
+                (!tail || anvil_mir_set_instr_tail(mir, argument)) && anvil_mir_add_call(mir, ANVIL_MIR_NO_VREG, NULL, 0, "callee", ANVIL_CC_SYSV, false, 0) &&
+                (!tail || anvil_mir_set_instr_tail(mir, argument + 1));
+    }
+    built = built && anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+    if (!built) {
+        anvil_mir_func_destroy(mir);
+        return NULL;
+    }
+    return mir;
+}
+
+/* anvil_mir_incoming_area_reach counts what a function addresses in its
+ * incoming area (a VA_START's named stack bytes, a sibling call's stack
+ * argument, an incoming argument; an ordinary call's argument is the
+ * outgoing area's) and refuses an end past INT_MAX.  Linux s390x reads
+ * that area past its frame and its 160-byte save area: at the largest
+ * frame object a reach of 8 bytes prints with, the same function reaching
+ * 16 bytes further is refused (elf_prepare_frame), for each such shape. */
+static bool check_incoming_reach(void)
+{
+    bool ok = true;
+    for (int shape = 0; shape < REACH_SHAPES; shape++) {
+        const int64_t ats[] = {40, (int64_t)INT32_MAX, (int64_t)INT32_MAX + 8, (int64_t)INT32_MAX + 16};
+        for (size_t i = 0; i < sizeof(ats) / sizeof(ats[0]); i++) {
+            anvil_mir_func_t *mir = reach_function(shape, ats[i], 0);
+            int reach = -1;
+            bool counted = mir && anvil_mir_incoming_area_reach(mir, 8, &reach);
+            bool expect = shape == REACH_ORDINARY || ats[i] <= INT32_MAX;
+            int expected = shape == REACH_ORDINARY ? 0 : (int)(ats[i] <= INT32_MAX ? ats[i] : 0);
+            if (!mir || counted != expect || (counted && reach != expected)) {
+                fprintf(stderr, "reach shape %d at %lld: %s %d\n", shape, (long long)ats[i], mir ? (counted ? "counted" : "refused") : "not built", reach);
+                ok = false;
+            }
+            anvil_mir_func_destroy(mir);
+        }
+    }
+    const int linux_s390x = SYSTEMZ_PRINTER + ANVIL_MAINFRAME_VARIANT_ZARCH_LINUX;
+    for (int shape = REACH_VA_START; shape <= REACH_INCOMING; shape++) {
+        size_t largest = 0;
+        for (size_t object = (size_t)INT32_MAX - 1023; object <= (size_t)INT32_MAX - 7; object += 8) {
+            anvil_mir_func_t *mir = reach_function(shape, 8, object);
+            if (mir && print_mir(mir, linux_s390x))
+                largest = object;
+            anvil_mir_func_destroy(mir);
+        }
+        anvil_mir_func_t *mir = largest ? reach_function(shape, 24, largest) : NULL;
+        if (!largest || !mir || print_mir(mir, linux_s390x)) {
+            fprintf(stderr, "Linux s390x reach shape %d: %s\n", shape, largest ? "a reach past int printed" : "no frame near the limit printed");
+            ok = false;
+        }
+        anvil_mir_func_destroy(mir);
+    }
+    return ok;
+}
+
 /* i386's VA_START addresses the first unnamed stack argument through the
  * incoming area's check: an offset of the first unnamed argument past
  * INT32_MAX with the area's base is refused, a small one prints. */
@@ -1019,7 +1220,8 @@ static bool check_systemz(anvil_arch_t arch)
 
 int main(void)
 {
-    bool ok = check_verifier() && check_opt_out() && check_callee_pop() && check_i386_pic_cfi() && check_offset_overflow() && check_biased_offset() &&
+    bool ok = check_verifier() && check_opt_out() && check_callee_pop() && check_i386_pic_cfi() && check_offset_overflow() && check_frame_sums() &&
+              check_incoming_reach() && check_biased_offset() &&
               check_i386_va_start_offset() && check_in_place_drop_rule() && check_in_place_drop_failure();
     const anvil_arch_t mainframes[] = {ANVIL_ARCH_S370, ANVIL_ARCH_S370_XA, ANVIL_ARCH_S390, ANVIL_ARCH_ZARCH};
     for (size_t i = 0; i < sizeof(mainframes) / sizeof(mainframes[0]); i++)

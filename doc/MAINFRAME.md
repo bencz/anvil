@@ -235,7 +235,10 @@ registers its caller keeps, so the two conventions do not interoperate
 The 32-bit entry sequence saves GPRs in a 72-byte caller-provided area. R11 holds
 the stable frame base; R13 advances through storage assumed to be owned by the
 caller. R1 points to an address list. The emitter marks and strips a terminal bit
-on parameter addresses, including its private 64-bit list representation.
+on parameter addresses, including its private 64-bit list representation. An
+entry past the load's displacement is indexed by R14
+(`systemz_emit_parameter_address`): `L` reaches 4 KB on every model, `LG` 4 KB
+as well without the long-displacement facility (the z900) and 512 KB with it.
 
 Aggregates and 64-bit integers follow `systemz_abi_ops_t`. A BYVAL argument's
 list entry addresses a copy made for that call; an SRET function returns the

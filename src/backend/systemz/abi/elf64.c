@@ -351,18 +351,27 @@ static bool elf_prepare_frame(systemz_emit_t *emit)
     emit->saved_fprs = 0;
     for (size_t i = 0; i < count; i++)
         emit->saved_fprs |= (uint16_t)(1u << saved[i]);
-    emit->fpr_save_offset = count ? anvil_align_int(end, ELF_SLOT) : -1;
-    if (count)
-        end = emit->fpr_save_offset + (int)count * ELF_SLOT;
+    emit->fpr_save_offset = -1;
+    if (count && (!anvil_add_align_int(end, 0, ELF_SLOT, &emit->fpr_save_offset) ||
+                  !anvil_add_align_int(emit->fpr_save_offset, (int)count * ELF_SLOT, 1, &end)))
+        return false;
     /* An image between the register files without LDGR/LGDR: a doubleword
      * of the frame's own, which no other slot, save area or allocation
      * shares. */
-    emit->image_temp_offset = systemz_images_through_memory(emit) ? anvil_align_int(end, ELF_SLOT) : -1;
-    if (emit->image_temp_offset >= 0)
-        end = emit->image_temp_offset + ELF_SLOT;
+    emit->image_temp_offset = -1;
+    if (systemz_images_through_memory(emit) &&
+        (!anvil_add_align_int(end, 0, ELF_SLOT, &emit->image_temp_offset) || !anvil_add_align_int(emit->image_temp_offset, ELF_SLOT, 1, &end)))
+        return false;
     emit->outgoing_values_offset = start;
     emit->outgoing_param_list_offset = -1;
-    emit->frame_size = anvil_align_int(end, (int)emit->desc->stack_alignment);
+    /* The printer addresses past the frame up to the caller's save area
+     * (the saved registers, the call-frame record's canonical address) and
+     * the incoming arguments beyond it, at their farthest: every such sum
+     * stays within int, checked here once. */
+    int reach = 0, top = 0;
+    if (!anvil_add_align_int(end, 0, (int)emit->desc->stack_alignment, &emit->frame_size) || !anvil_mir_incoming_area_reach(mir, ELF_SLOT, &reach) ||
+        !anvil_add_align_int(emit->frame_size, (int)emit->desc->save_area_size, 1, &top) || !anvil_add_align_int(top, reach, 1, &top))
+        return false;
     emit->frame_reg = dynamic ? abi->dynamic_frame_reg : SYSTEMZ_ELF_STACK_POINTER;
 
     count = anvil_mir_isel_saved_registers(mir, &emit->isel, ANVIL_MIR_REG_GPR, emit->desc->alloc_gpr_regs, emit->desc->num_alloc_gpr_regs,

@@ -294,9 +294,11 @@ bool systemz_mvs_prepare_frame(systemz_emit_t *emit)
                 return false;
             int size = anvil_mir_size_bytes(info->size_bits);
             int align = size > 8 ? 8 : size;
-            value_bytes = anvil_align_int(value_bytes, align);
+            if (!anvil_add_align_int(value_bytes, 0, align, &value_bytes))
+                return false;
             emit->call_arg_value_offsets[i] = value_bytes;
-            value_bytes += size;
+            if (!anvil_add_align_int(value_bytes, size, 1, &value_bytes))
+                return false;
             count++;
             last_arg_index = i;
             i++;
@@ -325,20 +327,14 @@ bool systemz_mvs_prepare_frame(systemz_emit_t *emit)
         }
     }
 
-    if (emit->max_call_args > 0) {
-        offset = anvil_align_int(offset, (int)emit->desc->word_size);
-        emit->outgoing_values_offset = offset;
-        offset += max_call_value_bytes;
-        offset = anvil_align_int(offset, (int)emit->desc->ptr_size);
-        emit->outgoing_param_list_offset = offset;
-        offset += (int)(emit->max_call_args * emit->desc->ptr_size);
-    } else {
-        emit->outgoing_values_offset = -1;
-        emit->outgoing_param_list_offset = -1;
-    }
-
-    emit->frame_size = anvil_align_int(offset, emit->desc->ptr_size == 8 ? 16 : 8);
-    return true;
+    emit->outgoing_values_offset = -1;
+    emit->outgoing_param_list_offset = -1;
+    if (emit->max_call_args > 0 &&
+        (emit->max_call_args > (size_t)INT_MAX / emit->desc->ptr_size || !anvil_add_align_int(offset, 0, (int)emit->desc->word_size, &emit->outgoing_values_offset) ||
+         !anvil_add_align_int(emit->outgoing_values_offset, max_call_value_bytes, (int)emit->desc->ptr_size, &emit->outgoing_param_list_offset) ||
+         !anvil_add_align_int(emit->outgoing_param_list_offset, (int)(emit->max_call_args * emit->desc->ptr_size), 1, &offset)))
+        return false;
+    return anvil_add_align_int(offset, 0, (int)emit->desc->stack_alignment, &emit->frame_size);
 }
 
 void systemz_emit_load_imm(systemz_emit_t *emit, int reg, int64_t imm)
@@ -2450,15 +2446,30 @@ static void systemz_memory_operand(systemz_emit_t *emit, anvil_mir_instr_info_t 
         snprintf(out, out_len, "%lld(%s%s)", displacement, systemz_no_index(emit), systemz_vreg_reg_name(emit, base));
 }
 
-/* The address of the incoming argument in parameter-list entry `slot`
- * (R1 addresses the list on entry), the end-of-list bit cleared, into `reg`. */
+/* The address of the incoming argument in the parameter-list entry at byte
+ * `slot` (R1 addresses the list on entry), the end-of-list bit cleared,
+ * into `reg`.  An entry past the load's displacement (L's 12 bits, LG's
+ * 20 with the long-displacement facility) is indexed by R14, which the
+ * linkage saved; one past int fails the function. */
 static void systemz_emit_parameter_address(systemz_emit_t *emit, int64_t slot, const char *reg)
 {
-    if (emit->desc->has_64bit_gprs) {
-        systemz_op(emit, "LG", "%s,%lld(%s%s)", reg, (long long)slot, systemz_no_index(emit), systemz_temp(emit, 1));
+    bool wide = emit->desc->has_64bit_gprs;
+    char entry[SYSTEMZ_OPERAND_CAP];
+    if (slot < 0 || slot > INT32_MAX) {
+        emit->code.failed = true;
+        return;
+    }
+    if (wide ? systemz_displacement_fits(slot, emit->features) : systemz_short_displacement(slot)) {
+        snprintf(entry, sizeof(entry), "%lld(%s%s)", (long long)slot, systemz_no_index(emit), systemz_temp(emit, 1));
+    } else {
+        systemz_emit_load_imm(emit, 14, slot);
+        snprintf(entry, sizeof(entry), "0(%s,%s)", systemz_temp(emit, 14), systemz_temp(emit, 1));
+    }
+    if (wide) {
+        systemz_op(emit, "LG", "%s,%s", reg, entry);
         systemz_op(emit, "NIHH", "%s,32767", reg);
     } else {
-        systemz_op(emit, "L", "%s,%lld(%s%s)", reg, (long long)slot, systemz_no_index(emit), systemz_temp(emit, 1));
+        systemz_op(emit, "L", "%s,%s", reg, entry);
         systemz_op(emit, "N", "%s,%s", reg, systemz_literal(emit, SYSTEMZ_LITERAL_BITS, 4, 0x7FFFFFFF, NULL));
     }
 }

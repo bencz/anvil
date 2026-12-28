@@ -864,6 +864,13 @@ bool anvil_mir_outgoing_stack_bytes(const anvil_mir_func_t *func, uint32_t slot_
 /* The bytes the stack arguments from instruction `first` on reach, as
  * above, sibling calls' included. */
 bool anvil_mir_stack_args_reach(const anvil_mir_func_t *func, size_t first, uint32_t slot_bytes, int *bytes);
+/* The bytes into the incoming argument area the function addresses: each
+ * INCOMING_STACK_ARG and sibling call's CALL_STACK_ARG at its offset (the
+ * value rounded up to whole slots of `slot_bytes`), each VA_START's named
+ * stack bytes (where its overflow area starts) and each incoming frame
+ * slot's end.  False for a malformed one or a reach past INT_MAX: a printer
+ * adds it to the frame's size to address the area. */
+bool anvil_mir_incoming_area_reach(const anvil_mir_func_t *func, uint32_t slot_bytes, int *bytes);
 /* The outgoing argument area a frame reserves: the stack arguments' bytes
  * (above), plus `home_bytes` (the callee's register home area, Win64) when
  * the function calls anything but sibling calls, rounded up to `align`.

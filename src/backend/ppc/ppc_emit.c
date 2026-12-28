@@ -878,9 +878,13 @@ static bool ppc_scan_outgoing_stack_args(ppc_mir_emit_t *emit)
         return false;
     if (arguments > outgoing_size)
         outgoing_size = arguments;
+    return anvil_add_align_int(outgoing_size, 0, (int)emit->desc->stack_alignment, &emit->outgoing_size);
+}
 
-    emit->outgoing_size = anvil_align_int(outgoing_size, 16);
-    return true;
+/* The end of the outgoing area past the linkage area, false past int. */
+static bool ppc_outgoing_end(const ppc_mir_emit_t *emit, int *end)
+{
+    return anvil_add_align_int((int)emit->desc->outgoing_arg_offset, emit->outgoing_size, 1, end);
 }
 
 static bool ppc_prepare_frame(ppc_mir_emit_t *emit)
@@ -935,16 +939,18 @@ static bool ppc_prepare_frame(ppc_mir_emit_t *emit)
         return false;
 
     if (ppc_instr_needs_fp_scratch(emit)) {
-        offset = anvil_align_int(offset, 8);
-        offset += 8;
+        if (!anvil_add_align_int(offset, 8, 8, &offset))
+            return false;
         emit->fp_move_scratch_offset = offset;
     }
-    if (counter_saved && !emit->frame_pointer)
-        emit->counter_save_offset = offset = anvil_align_int(offset, word) + word;
+    if (counter_saved && !emit->frame_pointer) {
+        if (!anvil_add_align_int(offset, word, word, &offset))
+            return false;
+        emit->counter_save_offset = offset;
+    }
 
-    int outgoing_end = (int)emit->desc->outgoing_arg_offset + emit->outgoing_size;
-    int needed = offset + outgoing_end;
-    if (needed < outgoing_end)
+    int outgoing_end, needed;
+    if (!ppc_outgoing_end(emit, &outgoing_end) || !anvil_add_align_int(offset, outgoing_end, 1, &needed))
         return false;
 
     /* Own bytes beyond r31's slot (the linkage area of outgoing_end only
@@ -960,7 +966,8 @@ static bool ppc_prepare_frame(ppc_mir_emit_t *emit)
     if (needed < (int)emit->desc->min_frame_size) {
         needed = (int)emit->desc->min_frame_size;
     }
-    emit->frame_size = anvil_align_int(needed, 16);
+    if (!anvil_add_align_int(needed, 0, (int)emit->desc->stack_alignment, &emit->frame_size))
+        return false;
     /* A slot still out of the D form's reach (a frame beyond 32 KiB below
      * it): the function counts no loop in CTR. */
     int64_t counter_disp;
@@ -2673,16 +2680,27 @@ static void ppc_emit_dyn_alloca(ppc_mir_emit_t *emit, size_t instr_index, const 
     }
     /* The dynamic frame must expose a complete ABI linkage/outgoing area to
        nested calls.  Keep user payload beyond that aligned prefix. */
-    int prefix = (int)emit->desc->outgoing_arg_offset + emit->outgoing_size;
+    int prefix;
+    if (!ppc_outgoing_end(emit, &prefix)) {
+        emit->failed = true;
+        return;
+    }
     if (prefix < (int)emit->desc->min_frame_size) {
         prefix = (int)emit->desc->min_frame_size;
     }
-    prefix = anvil_align_int(prefix, 16);
-    ppc_emit_addi_large(emit, PPC_PRINTER_TEMP_GPR, PPC_PRINTER_TEMP_GPR, prefix + 15);
+    /* At most the frame, which ppc_prepare_frame keeps aligned to the
+     * stack's alignment within int; the size rounds up to it too. */
+    int align = (int)emit->desc->stack_alignment, bits = ppc_pow2_shift(align, false);
+    if (bits < 0) {
+        emit->failed = true;
+        return;
+    }
+    prefix = anvil_align_int(prefix, align);
+    ppc_emit_addi_large(emit, PPC_PRINTER_TEMP_GPR, PPC_PRINTER_TEMP_GPR, prefix + (align - 1));
     if (ppc_is_64(emit))
-        anvil_strbuf_appendf(&emit->code, "\tclrrdi %s, %s, 4\n", temp, temp);
+        anvil_strbuf_appendf(&emit->code, "\tclrrdi %s, %s, %d\n", temp, temp, bits);
     else
-        anvil_strbuf_appendf(&emit->code, "\trlwinm %s, %s, 0, 0, 27\n", temp, temp);
+        anvil_strbuf_appendf(&emit->code, "\trlwinm %s, %s, 0, 0, %d\n", temp, temp, 31 - bits);
     ppc_emit_stack_push(emit);
     ppc_emit_addi_large(emit, dst_assignment->phys_reg, PPC_STACK_POINTER, prefix);
 }
