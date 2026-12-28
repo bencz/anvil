@@ -2151,6 +2151,38 @@ static void test_zarch_condition_code_across_reload(void)
     }
 }
 
+/* A COPY between a general register and a floating or vector one (the
+ * lowering moves such an image by BITCAST, R341) is refused: its register
+ * names would be register numbers of the other file to the assembler. */
+static void test_copy_across_register_files_is_refused(void)
+{
+    /* The first: a copy among the general registers, which prints. */
+    static const anvil_mir_reg_class_t classes[] = {ANVIL_MIR_REG_GPR, ANVIL_MIR_REG_FPR, ANVIL_MIR_REG_VECTOR};
+    for (size_t c = 0; c < sizeof(classes) / sizeof(classes[0]); c++) {
+        for (int into_gpr = 0; into_gpr < 2; into_gpr++) {
+            anvil_mir_func_t *mir = anvil_mir_func_create("across");
+            anvil_mir_vreg_t gpr = anvil_mir_add_vreg_ex(mir, ANVIL_MIR_REG_GPR, 64);
+            anvil_mir_vreg_t other = anvil_mir_add_vreg_ex(mir, classes[c], classes[c] == ANVIL_MIR_REG_VECTOR ? 128 : 64);
+            anvil_mir_vreg_t from = into_gpr ? other : gpr, to = into_gpr ? gpr : other;
+            bool built = anvil_mir_set_fixed_reg(mir, gpr, 2) && anvil_mir_set_fixed_reg(mir, other, 1) && anvil_mir_set_live_in(mir, from, true) &&
+                         anvil_mir_add_instr(mir, ANVIL_MIR_OP_COPY, to, &from, 1) && anvil_mir_add_instr(mir, ANVIL_MIR_OP_KEEPALIVE, ANVIL_MIR_NO_VREG, &to, 1) &&
+                         anvil_mir_add_instr(mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
+            anvil_cpu_features_t features = anvil_cpu_model_features(ANVIL_CPU_ZARCH_Z13);
+            anvil_mir_func_set_cpu_features(mir, features);
+            char *text = NULL;
+            size_t len = 0;
+            bool printed = built && anvil_mainframe_emit_mir_features(mir, ANVIL_MAINFRAME_VARIANT_ZARCH, features, &text, &len);
+            bool same = classes[c] == ANVIL_MIR_REG_GPR;
+            CHECK(built && printed == same, same ? "a copy among the general registers prints"
+                                                 : "a copy between a general register and another file is refused, not printed as LGR, LDR or VLR");
+            if (printed && !same && text)
+                fprintf(stderr, "%s\n", text);
+            free(text);
+            anvil_mir_func_destroy(mir);
+        }
+    }
+}
+
 /* A byte constant kept in a fixed register (a constant rematerialized for a
  * spill is one: the registerless marking never saw it) and only stored: the
  * printer skips its MOV, as the store takes the byte in place (MVI), so the
@@ -2365,6 +2397,7 @@ static void test_s390_on_zarch_cpu(void)
 int main(void)
 {
     test_systemz_stores_unmaterialized_byte_in_place();
+    test_copy_across_register_files_is_refused();
     test_zarch_carry_and_widening_read_no_unmaterialized_constant();
     test_mainframe_bitcast_between_register_files();
     test_zarch_condition_code_across_reload();

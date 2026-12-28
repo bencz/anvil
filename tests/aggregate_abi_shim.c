@@ -174,14 +174,15 @@ static int narrow_abi_check(void)
     return 0;
 }
 
-/* Not on z/Architecture (aggregate_abi_codegen.c, doc/REVIEW.md R341). */
-#ifndef __s390x__
 unsigned long long anvil_double_bits(double value);
 double anvil_bits_double(unsigned long long bits);
+unsigned anvil_float_bits(float value);
+float anvil_bits_float(unsigned bits);
 
-/* A double's image both ways, from inputs the compiler cannot see: every bit
- * of both words, signs, infinities and a quiet NaN's payload (i386 passes
- * doubles through the x87 unit, whose load quiets a signaling NaN). */
+/* A double's and a float's image both ways, from inputs the compiler cannot
+ * see: every bit of both words, signs, denormals, infinities and a quiet
+ * NaN's payload (i386 passes doubles through the x87 unit, whose load
+ * quiets a signaling NaN). */
 static int bits_check(void)
 {
     static volatile unsigned long long patterns[] = { 0, 0x8000000000000000ULL, 0x3ff0000000000000ULL, 0xc00921fb54442d18ULL,
@@ -195,14 +196,17 @@ static int bits_check(void)
         if (back.bits != image.bits)
             return 25;
     }
+    static volatile unsigned words[] = { 0, 0x80000000u, 0x00000001u, 0x807fffffu, 0x3f800000u, 0x7f800000u, 0x7fc00001u, 0x12345678u };
+    for (unsigned i = 0; i < sizeof(words) / sizeof(words[0]); i++) {
+        union { unsigned bits; float value; } image = { words[i] }, back;
+        if (anvil_float_bits(image.value) != image.bits)
+            return 26;
+        back.value = anvil_bits_float(image.bits);
+        if (back.bits != image.bits)
+            return 27;
+    }
     return 0;
 }
-#else
-static int bits_check(void)
-{
-    return 0;
-}
-#endif
 
 int aggregate_abi_check(void)
 {

@@ -2174,10 +2174,128 @@ static void test_bitwise_division_subtracts_logically(void)
     anvil_ctx_destroy(ctx);
 }
 
+/* Bitcasts between a floating register and a general one (R341): the
+ * image moves by LGDR and LDGR where the FPR-GR-transfer facility is (z9
+ * on, z/Architecture code), a short float's through the high word (SRLG
+ * after, SLLG before); everywhere else through a frame slot (STD then LG,
+ * STE then L, and back), a double on S/390 and S/370 into a word pair. Both
+ * floating formats alike: a bitcast never converts. */
+/* Whether a line holding `first` is followed by one starting with `second`. */
+static bool line_follows(const char *text, const char *first, const char *second)
+{
+    for (const char *at = text ? strstr(text, first) : NULL; at; at = strstr(at + 1, first)) {
+        const char *next = strchr(at, '\n');
+        if (next && strncmp(next + 1, second, strlen(second)) == 0)
+            return true;
+    }
+    return false;
+}
+
+static void test_images_between_register_files(void)
+{
+    /* The transfer as consecutive lines: a store and its load per direction and width (f64 to i64, i64 to f64, f32 to
+     * i32, i32 to f32), or the register forms. */
+    static const struct {
+        anvil_arch_t arch;
+        anvil_abi_t abi;
+        anvil_cpu_model_t cpu;
+        anvil_fp_format_t format;
+        const char *pairs[4][2];
+        const char *absent[3];
+    } cases[] = {
+        {ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z10, ANVIL_FP_UNSPECIFIED,
+         {{"\tlgdr\t%r2,%f", "\tbr\t"}, {"\tldgr\t%f", "\t"}, {"\tlgdr\t%r2,%f", "\tsrlg\t%r2,%r2,32"}, {"\tsllg\t%r0,%r2,32", "\tldgr\t%f"}},
+         {"\tstd\t", "\tste\t", "\tlgr\t%r2,%f"}},
+        {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z9, ANVIL_FP_UNSPECIFIED,
+         {{" LGDR  R2,F", "         LGR   R15,R2"}, {" LDGR  F", "         L"}, {" LGDR  R2,F", "         SRLG  R2,R2,32"}, {" SLLG  R0,R2,32", "         LDGR  F"}},
+         {" STD   F", " STE   F", " LGR   R2,F"}},
+        {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z900, ANVIL_FP_UNSPECIFIED,
+         {{" STD   F", "         LG    R"}, {" STG   R", "         LD    F"}, {" STE   F", "         L     R"}, {" ST    R", "         LE    F"}},
+         {"LGDR", "LDGR", " LGR   R2,F"}},
+        {ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z900, ANVIL_FP_UNSPECIFIED,
+         {{"\tstd\t%f", "\tlg\t%r"}, {"\tstg\t%r", "\tld\t%f"}, {"\tste\t%f", "\tl"}, {"\tst\t%r", "\tle\t%f"}}, {"lgdr", "ldgr", "\tlgr\t%r2,%f"}},
+        {ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z10, ANVIL_FP_IEEE754,
+         {{" STD   F", "         L     R"}, {" ST    R", "         ST    R"}, {" STE   F", "         L     R"}, {" ST    R", "         LE    F"}},
+         {"LGDR", "LDGR", " LR    R2,F"}},
+        {ANVIL_ARCH_S370, ANVIL_ABI_DEFAULT, ANVIL_CPU_GENERIC, ANVIL_FP_UNSPECIFIED,
+         {{" STD   F", "         L     R"}, {" ST    R", "         ST    R"}, {" STE   F", "         L     R"}, {" ST    R", "         LE    F"}},
+         {"LGDR", "LDGR", " LR    R2,F"}},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        int before = failures;
+        anvil_ctx_t *ctx = cases[c].cpu == ANVIL_CPU_GENERIC ? anvil_ctx_create_for_target(cases[c].arch, NULL)
+                                                             : systemz_ctx(cases[c].arch, cases[c].abi, cases[c].cpu, cases[c].format);
+        if (!ctx)
+            return;
+        anvil_module_t *mod = anvil_module_create(ctx, "IMAGES");
+        anvil_type_t *f64 = anvil_type_f64(ctx), *i64 = anvil_type_i64(ctx), *f32 = anvil_type_f32(ctx), *i32 = anvil_type_i32(ctx);
+        anvil_type_t *from[] = {f64, i64, f32, i32}, *to[] = {i64, f64, i32, f32};
+        static const char *const names[] = {"DBITS", "DVALUE", "FBITS", "FVALUE"};
+        for (size_t f = 0; f < 4; f++) {
+            anvil_func_t *func = anvil_func_create(mod, names[f], anvil_type_func(ctx, to[f], &from[f], 1, false), ANVIL_LINK_EXTERNAL);
+            anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+            anvil_build_ret(ctx, anvil_build_bitcast(ctx, anvil_func_get_param(func, 0), to[f], "image"));
+        }
+        char *text = codegen(mod, "the bitcasts between register files should emit");
+        for (size_t f = 0; f < 4; f++) {
+            char message[160];
+            snprintf(message, sizeof(message), "case %zu: %s moves its image (`%s` then `%s`)", c, names[f], cases[c].pairs[f][0], cases[c].pairs[f][1]);
+            CHECK(line_follows(text, cases[c].pairs[f][0], cases[c].pairs[f][1]), message);
+        }
+        for (size_t i = 0; i < 3 && cases[c].absent[i]; i++)
+            check_absent(text, cases[c].absent[i], "a bitcast prints no form the CPU lacks and no copy across the files");
+        /* Linux keeps no floating temporary at MVS's offset: the image takes
+         * a frame doubleword of its own (a leaf's frame slots start at 0). */
+        if (cases[c].abi == ANVIL_ABI_SYSV && cases[c].cpu == ANVIL_CPU_ZARCH_Z900)
+            check_absent(text, ",144(%r15)", "the Linux image takes a slot of its own frame");
+        dump_on_failure(before, text);
+        free(text);
+        anvil_module_destroy(mod);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
+/* The image slot of a Linux frame over 4 KiB on the z900 (an array of 8192
+ * bytes before it): out of a displacement's reach, R1 addresses it, and the
+ * store and the load both go through it. */
+static void test_far_image_slot(void)
+{
+    int before = failures;
+    anvil_ctx_t *ctx = zarch_ctx(ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z900);
+    if (!ctx)
+        return;
+    anvil_module_t *mod = anvil_module_create(ctx, "far_image");
+    anvil_type_t *f64 = anvil_type_f64(ctx), *i64 = anvil_type_i64(ctx), *i8 = anvil_type_i8(ctx);
+    anvil_func_t *func = anvil_func_create(mod, "bits", anvil_type_func(ctx, i64, &f64, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+    anvil_value_t *area = anvil_build_alloca(ctx, anvil_type_array(ctx, i8, 8192), "area");
+    anvil_value_t *bytes = anvil_build_bitcast(ctx, area, anvil_type_ptr(ctx, i8), "bytes");
+    CHECK(anvil_build_store_ex(ctx, anvil_const_i8(ctx, 1), bytes, &(anvil_memory_access_t){0, true, NULL}), "the volatile store should build");
+    anvil_value_t *image = anvil_build_bitcast(ctx, anvil_func_get_param(func, 0), i64, "image");
+    anvil_build_ret(ctx, image);
+    char *text = codegen(mod, "a frame over 4 KiB with an image move should emit");
+    if (text) {
+        CHECK(line_follows(text, "\talgr\t%r1,%r15", "\tstd\t%f") && line_follows(text, ",0(%r1)", "\tlg\t%r2,0(%r1)"),
+              "the image passes through its slot, addressed by R1");
+        for (const char *at = strstr(text, "(%r15)"); at; at = strstr(at + 1, "(%r15)")) {
+            const char *digits = at;
+            while (digits > text && digits[-1] >= '0' && digits[-1] <= '9')
+                digits--;
+            CHECK(atoi(digits) < 4096, "no displacement from R15 past 4095");
+        }
+    }
+    dump_on_failure(before, text);
+    free(text);
+    anvil_module_destroy(mod);
+    anvil_ctx_destroy(ctx);
+}
+
 int main(void)
 {
     test_aggregate_argument_in_register();
     test_wrapping_arithmetic_never_interrupts();
+    test_images_between_register_files();
+    test_far_image_slot();
     test_operations_into_another_register();
     test_kept_forms();
     test_hfp_signs_from_their_source();

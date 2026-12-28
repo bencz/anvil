@@ -232,12 +232,29 @@ const char *systemz_vreg_reg_name(systemz_emit_t *emit, anvil_mir_vreg_t vreg)
     return info && info->reg_class == ANVIL_MIR_REG_FPR ? systemz_fpr(emit, reg) : systemz_gpr(emit, reg);
 }
 
+bool systemz_images_through_memory(const systemz_emit_t *emit)
+{
+    if (systemz_moves_image(emit->features))
+        return false;
+    for (size_t i = 0; i < anvil_mir_num_instrs(emit->mir); i++) {
+        anvil_mir_instr_info_t info;
+        if (!anvil_mir_get_instr_info(emit->mir, i, &info) || info.op != ANVIL_MIR_OP_BITCAST || info.num_uses != 1)
+            continue;
+        const anvil_mir_vreg_info_t *to = anvil_mir_get_vreg_info(emit->mir, info.def);
+        const anvil_mir_vreg_info_t *from = anvil_mir_get_vreg_info(emit->mir, anvil_mir_get_instr_use(emit->mir, i, 0));
+        if (to && from && to->reg_class != from->reg_class)
+            return true;
+    }
+    return false;
+}
+
 /* The arena frame: slots and spills from the local area, then the values
  * and the address list of the widest call; R11 is its base. */
 bool systemz_mvs_prepare_frame(systemz_emit_t *emit)
 {
     emit->frame_reg = 11;
     emit->fpr_save_offset = -1;
+    emit->image_temp_offset = (int)emit->desc->fp_temp_offset;
     size_t num_instrs = anvil_mir_num_instrs(emit->mir), num_frame, num_spills;
     int offset;
     anvil_mir_slot_rules_t rules = {1, emit->desc->stack_alignment, 0, emit->desc->stack_alignment, false, 0, 0};
@@ -574,25 +591,18 @@ static void systemz_emit_copy(systemz_emit_t *emit, anvil_mir_vreg_t dst, anvil_
     const anvil_mir_vreg_info_t *info = systemz_emit_vreg_info(emit, dst);
     if (!info)
         return;
-    const anvil_mir_vreg_info_t *from = systemz_emit_vreg_info(emit, src);
-    /* Between the general and floating registers (a bitcast) the bits go
-     * through the frame's floating temporary: the models before the z9
-     * have no direct move.  A short floating value is the left word of its
-     * FPR, where LE puts it and STE takes it. */
-    if (from && from->reg_class != info->reg_class) {
-        bool wide = info->size_bits == 64;
-        bool into_fpr = info->reg_class == ANVIL_MIR_REG_FPR;
-        const char *store = into_fpr ? (wide ? "STG" : "ST") : (wide ? "STD" : "STE");
-        const char *load = into_fpr ? (wide ? "LD" : "LE") : (wide ? "LG" : "L");
-        const char *base = systemz_gpr(emit, emit->frame_reg), *index = systemz_no_index(emit);
-        unsigned off = emit->desc->fp_temp_offset;
-        systemz_op(emit, store, "%s,%u(%s%s)", systemz_vreg_reg_name(emit, src), off, index, base);
-        systemz_op(emit, load, "%s,%u(%s%s)", systemz_vreg_reg_name(emit, dst), off, index, base);
-        return;
-    }
     /* Into its own register: nothing moves. */
     if (strcmp(systemz_vreg_reg_name(emit, dst), systemz_vreg_reg_name(emit, src)) == 0)
         return;
+    const anvil_mir_vreg_info_t *from = systemz_emit_vreg_info(emit, src);
+    /* A general register's copy stays among the general registers (an
+     * image between them and the floating ones moves by systemz_emit_image):
+     * a register name of the other file is a register number to the
+     * assembler, a wrong copy. */
+    if (!from || (from->reg_class == ANVIL_MIR_REG_GPR) != (info->reg_class == ANVIL_MIR_REG_GPR)) {
+        emit->code.failed = true;
+        return;
+    }
     if (info->reg_class == ANVIL_MIR_REG_VECTOR) {
         systemz_op(emit, "VLR", "%s,%s", systemz_vreg_reg_name(emit, dst), systemz_vreg_reg_name(emit, src));
     } else if (info->reg_class == ANVIL_MIR_REG_FPR) {
@@ -600,6 +610,62 @@ static void systemz_emit_copy(systemz_emit_t *emit, anvil_mir_vreg_t dst, anvil_
     } else {
         systemz_op(emit, systemz_register_form(emit, SYSTEMZ_COPY), "%s,%s", systemz_vreg_reg_name(emit, dst), systemz_vreg_reg_name(emit, src));
     }
+}
+
+/* dst = src's image: a copy within one register file; between a floating
+ * register and a general one LGDR or LDGR where the CPU has them in
+ * z/Architecture code (systemz_moves_image), a short float's image being
+ * the high word of its floating register (SRLG after, SLLG into R0 before),
+ * and a store and a load through the frame's floating temporary elsewhere.
+ * A 64-bit value on the 31-bit targets is a word pair, which the shared
+ * pair lowering moves through a frame object. */
+static void systemz_emit_image(systemz_emit_t *emit, anvil_mir_vreg_t dst, anvil_mir_vreg_t src)
+{
+    const anvil_mir_vreg_info_t *to = systemz_emit_vreg_info(emit, dst), *from = systemz_emit_vreg_info(emit, src);
+    if (!to || !from)
+        return;
+    if (to->reg_class == from->reg_class) {
+        systemz_emit_copy(emit, dst, src);
+        return;
+    }
+    if ((to->reg_class != ANVIL_MIR_REG_FPR && from->reg_class != ANVIL_MIR_REG_FPR) ||
+        (to->reg_class != ANVIL_MIR_REG_GPR && from->reg_class != ANVIL_MIR_REG_GPR)) {
+        emit->code.failed = true;
+        return;
+    }
+    const char *to_name = systemz_vreg_reg_name(emit, dst), *from_name = systemz_vreg_reg_name(emit, src);
+    bool word = to->size_bits <= 32;
+    if (!systemz_moves_image(emit->features)) {
+        /* Through the linkage's image temporary (prepare_frame): a short
+         * floating value is the left word of its FPR, where LE puts it and
+         * STE takes it. */
+        bool into_fpr = to->reg_class == ANVIL_MIR_REG_FPR;
+        const char *store = into_fpr ? (word ? "ST" : "STG") : (word ? "STE" : "STD");
+        const char *load = into_fpr ? (word ? "LE" : "LD") : (word ? "L" : "LG");
+        if (emit->image_temp_offset < 0) {
+            emit->code.failed = true;
+            return;
+        }
+        /* Past a displacement's reach (a Linux frame over 4 KiB keeps the
+         * slot at its end), R1 addresses it: no allocatable register. */
+        char operand[64];
+        const char *mem = systemz_frame_operand(emit, emit->image_temp_offset, 1, operand, sizeof(operand));
+        systemz_op(emit, store, "%s,%s", from_name, mem);
+        systemz_op(emit, load, "%s,%s", to_name, mem);
+        return;
+    }
+    if (to->reg_class == ANVIL_MIR_REG_GPR) {
+        systemz_op(emit, "LGDR", "%s,%s", to_name, from_name);
+        if (word)
+            systemz_op(emit, "SRLG", "%s,%s,32", to_name, to_name);
+        return;
+    }
+    if (word) {
+        const char *r0 = systemz_temp(emit, 0);
+        systemz_op(emit, "SLLG", "%s,%s,32", r0, from_name);
+        from_name = r0;
+    }
+    systemz_op(emit, "LDGR", "%s,%s", to_name, from_name);
 }
 
 static void systemz_emit_unsigned_divmod(systemz_emit_t *emit, anvil_mir_instr_info_t instr, anvil_mir_vreg_t lhs, anvil_mir_vreg_t rhs, bool wide)
@@ -1946,7 +2012,7 @@ static void systemz_emit_signed_int_to_fp(systemz_emit_t *emit, const char *dst,
     if (!systemz_use_ieee_fp(emit) && !(emit->features & ANVIL_FEATURE_ZARCH_HFP_EXT)) {
         const char *base = systemz_gpr(emit, emit->frame_reg), *index = systemz_no_index(emit);
         const char *r0 = systemz_temp(emit, 0), *r1 = systemz_temp(emit, 1), *r14 = systemz_temp(emit, 14);
-        unsigned off = emit->desc->fp_temp_offset;
+        int off = emit->image_temp_offset;
         char positive[SYSTEMZ_INTERNAL_LABEL_CAP];
         systemz_local_label(emit, positive, sizeof(positive), "IHFP_P_%u", emit->label_counter++);
         if (strcmp(src, r0) != 0)
@@ -1961,9 +2027,9 @@ static void systemz_emit_signed_int_to_fp(systemz_emit_t *emit, const char *dst,
         systemz_label(emit, positive);
         systemz_op(emit, "L", "%s,%s", r1, systemz_literal(emit, SYSTEMZ_LITERAL_BITS, 4, INT64_C(0x4E000000), NULL));
         systemz_op(emit, "OR", "%s,%s", r1, r14);
-        systemz_op(emit, "ST", "%s,%u(%s%s)", r1, off, index, base);
-        systemz_op(emit, "ST", "%s,%u(%s%s)", r0, off + 4, index, base);
-        systemz_op(emit, "LD", "%s,%u(%s%s)", dst, off, index, base);
+        systemz_op(emit, "ST", "%s,%d(%s%s)", r1, off, index, base);
+        systemz_op(emit, "ST", "%s,%d(%s%s)", r0, off + 4, index, base);
+        systemz_op(emit, "LD", "%s,%d(%s%s)", dst, off, index, base);
         /* The value is unnormalized (exponent X'4E'); a normalizing add of
          * zero fixes it before any rounding to short. */
         systemz_op(emit, "AD", "%s,%s", dst, systemz_literal(emit, SYSTEMZ_LITERAL_BITS, 8, 0, NULL));
@@ -2003,15 +2069,15 @@ static void systemz_emit_fp_to_signed_int(systemz_emit_t *emit, const char *dst,
         systemz_local_label(emit, end, sizeof(end), "HFI_E_%u", label);
         /* Shift counts travel in R14: base register 0 would mean no base.
          * The sign is tested in memory at the end. */
-        unsigned off = emit->desc->fp_temp_offset;
+        int off = emit->image_temp_offset;
         const char *base = systemz_gpr(emit, emit->frame_reg), *index = systemz_no_index(emit);
         const char *f0 = systemz_fpr(emit, 0), *r0 = systemz_temp(emit, 0), *r1 = systemz_temp(emit, 1), *r14 = systemz_temp(emit, 14);
         /* A short value in F0 itself passes through the temporary slot:
          * clearing F0's low half first would clear the value too. */
         if (src_bits == 32 && strcmp(src, f0) == 0) {
-            systemz_op(emit, "STE", "%s,%u(%s%s)", f0, off, index, base);
+            systemz_op(emit, "STE", "%s,%d(%s%s)", f0, off, index, base);
             systemz_op(emit, "SDR", "%s,%s", f0, f0);
-            systemz_op(emit, "LE", "%s,%u(%s%s)", f0, off, index, base);
+            systemz_op(emit, "LE", "%s,%d(%s%s)", f0, off, index, base);
         } else if (src_bits == 32) {
             systemz_op(emit, "SDR", "%s,%s", f0, f0);
             systemz_op(emit, "LER", "%s,%s", f0, src);
@@ -2021,14 +2087,14 @@ static void systemz_emit_fp_to_signed_int(systemz_emit_t *emit, const char *dst,
         /* The characteristic c (excess 64) decides the shift of the 56-bit
          * fraction, 4 * (78 - c) bits right: 56 or more leaves zero (a
          * magnitude below one), under 32 shifts across the two words. */
-        systemz_op(emit, "STD", "%s,%u(%s%s)", f0, off, index, base);
-        systemz_op(emit, "L", "%s,%u(%s%s)", r0, off, index, base);
+        systemz_op(emit, "STD", "%s,%d(%s%s)", f0, off, index, base);
+        systemz_op(emit, "L", "%s,%d(%s%s)", r0, off, index, base);
         systemz_op(emit, "SRL", "%s,24", r0);
         systemz_op(emit, "N", "%s,%s", r0, systemz_literal(emit, SYSTEMZ_LITERAL_BITS, 4, 0x7F, NULL));
         systemz_op(emit, "SLL", "%s,2", r0);
         systemz_op(emit, "LCR", "%s,%s", r0, r0);
         systemz_op(emit, "A", "%s,%s", r0, systemz_literal(emit, SYSTEMZ_LITERAL_INTEGER, 4, 312, NULL));
-        systemz_op(emit, "L", "%s,%u(%s%s)", dst, off, index, base);
+        systemz_op(emit, "L", "%s,%d(%s%s)", dst, off, index, base);
         systemz_op(emit, "N", "%s,%s", dst, systemz_literal(emit, SYSTEMZ_LITERAL_BITS, 4, 0x00FFFFFF, NULL));
         systemz_op(emit, "C", "%s,%s", r0, systemz_literal(emit, SYSTEMZ_LITERAL_INTEGER, 4, 56, NULL));
         systemz_branch(emit, SYSTEMZ_CC_ANY ^ SYSTEMZ_CC_LOW, zero);
@@ -2039,7 +2105,7 @@ static void systemz_emit_fp_to_signed_int(systemz_emit_t *emit, const char *dst,
         systemz_op(emit, "SRL", "%s,0(%s)", dst, r14);
         systemz_branch(emit, SYSTEMZ_CC_ANY, apply_sign);
         systemz_label(emit, less32);
-        systemz_op(emit, "L", "%s,%u(%s%s)", r1, off + 4, index, base);
+        systemz_op(emit, "L", "%s,%d(%s%s)", r1, off + 4, index, base);
         systemz_op(emit, "LR", "%s,%s", r14, r0);
         systemz_op(emit, "SRL", "%s,0(%s)", r1, r14);
         systemz_op(emit, "LCR", "%s,%s", r14, r0);
@@ -2051,7 +2117,7 @@ static void systemz_emit_fp_to_signed_int(systemz_emit_t *emit, const char *dst,
         systemz_op(emit, "XR", "%s,%s", dst, dst);
         systemz_label(emit, apply_sign);
         /* TM of the sign bit: condition code 3 when it is one. */
-        systemz_op(emit, "TM", "%u(%s%s),%u", off, index, base, SYSTEMZ_BYTE_SIGN);
+        systemz_op(emit, "TM", "%d(%s%s),%u", off, index, base, SYSTEMZ_BYTE_SIGN);
         systemz_branch(emit, SYSTEMZ_CC_ANY ^ SYSTEMZ_CC_THREE, end);
         systemz_negate(emit, dst, NULL, false);
         systemz_label(emit, end);
@@ -3287,8 +3353,10 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
         systemz_emit_mov(emit, instr);
         break;
     case ANVIL_MIR_OP_COPY:
-    case ANVIL_MIR_OP_BITCAST:
         systemz_emit_copy(emit, instr.def, u0);
+        break;
+    case ANVIL_MIR_OP_BITCAST:
+        systemz_emit_image(emit, instr.def, u0);
         break;
     case ANVIL_MIR_OP_ADD:
     case ANVIL_MIR_OP_SUB:

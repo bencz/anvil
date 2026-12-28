@@ -354,6 +354,12 @@ static bool elf_prepare_frame(systemz_emit_t *emit)
     emit->fpr_save_offset = count ? anvil_align_int(end, ELF_SLOT) : -1;
     if (count)
         end = emit->fpr_save_offset + (int)count * ELF_SLOT;
+    /* An image between the register files without LDGR/LGDR: a doubleword
+     * of the frame's own, which no other slot, save area or allocation
+     * shares. */
+    emit->image_temp_offset = systemz_images_through_memory(emit) ? anvil_align_int(end, ELF_SLOT) : -1;
+    if (emit->image_temp_offset >= 0)
+        end = emit->image_temp_offset + ELF_SLOT;
     emit->outgoing_values_offset = start;
     emit->outgoing_param_list_offset = -1;
     emit->frame_size = anvil_align_int(end, (int)emit->desc->stack_alignment);

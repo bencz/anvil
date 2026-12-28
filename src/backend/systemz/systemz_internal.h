@@ -275,6 +275,11 @@ struct systemz_emit {
      * the arena's frame base, or the stack pointer once the frame is
      * allocated. */
     int frame_reg;
+    /* The frame doubleword an image between the general and floating
+     * registers passes through where the CPU has no direct move, and the
+     * HFP conversions without the HFP-extension facility (prepare_frame;
+     * -1: none): MVS's floating temporary, a slot of its own under ELF. */
+    int image_temp_offset;
     /* ELF: where the callee-saved FPRs the function writes are kept (a
      * frame offset; -1: none), and those registers. */
     int fpr_save_offset;
@@ -769,6 +774,17 @@ bool systemz_emit_mir(anvil_ctx_t *ctx, const anvil_mir_func_t *mir, anvil_mainf
 bool systemz_emit_globals(anvil_strbuf_t *out, anvil_module_t *mod, anvil_fp_format_t fp_format, size_t pointer_size);
 
 bool anvil_systemz_mark_registerless(anvil_mir_func_t *mir, const anvil_mainframe_target_desc_t *desc, anvil_cpu_features_t features);
+/* Whether a CPU's features move a value's image between a floating and a
+ * general register (LDGR, LGDR: the FPR-GR-transfer facility, in
+ * z/Architecture mode). */
+static inline bool systemz_moves_image(anvil_cpu_features_t features)
+{
+    return (features & ANVIL_FEATURE_ZARCH_FPR_GR) && (features & ANVIL_FEATURE_ZARCH_64BIT);
+}
+/* Whether the function moves an image between the general and floating
+ * registers through memory: a BITCAST between them on a CPU without the
+ * direct moves. */
+bool systemz_images_through_memory(const systemz_emit_t *emit);
 /* anvil_mir_keeps_flags_fn of the printer (`user`: the printer, or NULL
  * before allocation). */
 bool systemz_keeps_flags(void *user, const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info);

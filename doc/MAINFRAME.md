@@ -504,6 +504,33 @@ take none of this, as their `LA` truncates the sum to the 24 or 31 bits of
 the addressing mode. A floating negation or absolute value
 names its source (`LCDBR`, `LPDBR`, the HFP `LCDR`, `LPDR` and short
 forms, on every family), as the integer negation does where the program mask is off.
+A bitcast between a floating register and a general one moves the image,
+never converting (HFP and BFP alike): an IR bitcast, or a frame store
+forwarded to a load into the other register file (doc/BACKENDS.md), is a
+MIR BITCAST, which `systemz_emit_image` prints. From the z9 (the
+FPR-GR-transfer facility, STFLE bit 41, `ANVIL_FEATURE_ZARCH_FPR_GR`; GCC
+gates the same instructions on its z9-EC DFP level) and in z/Architecture
+code it is `LGDR` or `LDGR`, a short float's image being the high word of
+its register (`LGDR` then `SRLG` by 32; `SLLG` by 32 into R0, then
+`LDGR`). Before the z9, and in S/390, S/370-XA and S/370 code, it is a store
+and a load through the linkage's image temporary (`image_temp_offset`, set
+by `prepare_frame`, which the HFP conversions also read): under MVS the
+frame's floating temporary (`fp_temp_offset` from R11), under Linux a
+doubleword at the end of the function's own frame, as no area of the ELF
+frame is free at a fixed offset (a leaf's slots start at 0, a variadic
+function's FPR arguments sit in the register save area), addressed through
+R1 past a 12-bit displacement's 4 KB, on every model (`systemz_frame_operand`:
+R1 from `LAY` where the long-displacement facility reaches the slot, from the
+offset loaded and added otherwise; `test_far_image_slot`): `STD` then `LG`, `STG` then
+`LD`, `STE` then `L`, `ST` then `LE` (a short floating value is the left
+word of its FPR). A double's image on the 31- and 24-bit targets is a
+register pair, through a frame object of the shared pair lowering
+(doc/BACKENDS.md). `systemz_elf_regression`
+`test_images_between_register_files` checks the z10 and z900 under both
+linkages, the z9 under MVS, and S/390 and S/370, in both directions and both
+widths; `tests/run_aggregate_abi.sh` executes both directions and widths under qemu
+on s390x's default z900 and on the z10.
+
 Conditions are branch masks over condition codes 0 (equal), 1 (low), 2
 (high) and 3 (unordered, BFP only: an HFP compare never sets it, so the
 unordered predicates of an HFP compare hold exactly where their ordered
@@ -551,17 +578,6 @@ register for all. The
 lowering, the MIR address folds and the legality
 verifier all read the facility from the function's CPU features
 (`anvil_mir_func_cpu_features`), so no form a CPU lacks reaches the printer.
-
-A BITCAST between a general and a floating register (an IR bitcast between
-an integer and a floating type, or a frame store forwarded to a load into
-the other register file, doc/BACKENDS.md) stores the source to the frame's
-floating temporary (`fp_temp_offset` from R11, which the HFP conversions
-also use) and loads it into the destination: `ST` and `LE` or `STE` and `L`
-for a word (a short floating value is the left word of its FPR), `STG` and
-`LD` or `STD` and `LG` for a doubleword on z/Architecture. A 64-bit value
-on the 31-bit targets is a word pair, which the shared pair lowering moves
-through a frame slot. The z9's direct moves (`LDGR`, `LGDR`) are not used:
-no CPU feature names the facility yet.
 
 Other forms follow the facilities the same way. With the general-instructions
 extension (z10), an integer compare that only the next branch reads is

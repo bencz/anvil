@@ -773,9 +773,9 @@ int main(int argc, char **argv)
     }
 
     /* unsigned long long anvil_double_bits(double), double anvil_bits_double(unsigned long long): a double's image
-     * both ways (a floating register's against a register pair on the 32-bit targets).  Not on z/Architecture, whose
-     * printer copies between the register files as if they were one (doc/REVIEW.md R341). */
-    if (arch != ANVIL_ARCH_ZARCH) {
+     * both ways (a floating register's against a register pair on the 32-bit targets); unsigned anvil_float_bits(float)
+     * and float anvil_bits_float(unsigned): a float's (the high word of a SystemZ floating register). */
+    {
         anvil_type_t *u64 = anvil_type_u64(g.ctx);
         anvil_type_t *double_p[] = { g.f64 }, *bits_p[] = { u64 };
         anvil_func_t *to_bits = function(&g, "anvil_double_bits", u64, double_p, NULL, 1, true);
@@ -784,6 +784,14 @@ int main(int argc, char **argv)
         anvil_func_t *from_bits = function(&g, "anvil_bits_double", g.f64, bits_p, NULL, 1, true);
         if (!from_bits || !anvil_build_ret(g.ctx, anvil_build_bitcast(g.ctx, anvil_func_get_param(from_bits, 0), g.f64, "value")))
             return fail("anvil_bits_double", g.ctx);
+        anvil_type_t *u32 = anvil_type_u32(g.ctx);
+        anvil_type_t *float_p[] = { g.f32 }, *word_p[] = { u32 };
+        anvil_func_t *to_word = function(&g, "anvil_float_bits", u32, float_p, NULL, 1, true);
+        if (!to_word || !anvil_build_ret(g.ctx, anvil_build_bitcast(g.ctx, anvil_func_get_param(to_word, 0), u32, "bits")))
+            return fail("anvil_float_bits", g.ctx);
+        anvil_func_t *from_word = function(&g, "anvil_bits_float", g.f32, word_p, NULL, 1, true);
+        if (!from_word || !anvil_build_ret(g.ctx, anvil_build_bitcast(g.ctx, anvil_func_get_param(from_word, 0), g.f32, "value")))
+            return fail("anvil_bits_float", g.ctx);
     }
 
     char *output = NULL;

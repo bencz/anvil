@@ -822,6 +822,7 @@ Athlon XP: CX8, MMX, CMOV, no SSE) and `athlon-xp` (`athlon` + SSE).
 | `ANVIL_FEATURE_ZARCH_VECTOR_PD`, `_ENH`, `_ENH2`, `_ENH3` | `vector-packed-decimal`, `-enhancement`, `-enhancement-2`, `-enhancement-3` | vector, then each the previous | planned (decimal arithmetic in vector registers) |
 | `ANVIL_FEATURE_ZARCH_64BIT` | `64bit` | | z/Architecture mode only: `LPGR`, `RLL`/`RLLG`, `FLOGR` and `POPCNT` (with their own features), `LRVR`/`LRVGR`/`LRV`/`LRVG`/`STRV`/`STRVG`, never for S/390 code |
 | `ANVIL_FEATURE_ZARCH_MISCEXT4` | `miscellaneous-extensions-4` | | planned (V12 `BDEPG`/`BEXTG`/`CLZG`) |
+| `ANVIL_FEATURE_ZARCH_FPR_GR` | `fpr-gr-transfer` | | `LDGR`/`LGDR` bitcasts between floating and general registers (z9 on, STFLE bit 41; z/Architecture code), a float's image through the high word; without it the linkage's image temporary (doc/MAINFRAME.md) |
 
 #### ARM64 Features
 

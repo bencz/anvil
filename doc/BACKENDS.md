@@ -891,7 +891,9 @@ in memory order (`anvil_ir_fp_to_words`, `anvil_ir_words_to_fp`, which
 ColdFire's double results in d0:d1 use too), as no instruction moves a
 floating register into two general ones on those targets), and loads and
 stores word by word in the target's byte order, their displacements folded
-where the target takes both.  The target only says which types are pairs (`pair_type`) and how
+where the target takes both.  A bitcast between a floating register and a
+general one of one width is a MIR BITCAST the printer moves between the
+files (SystemZ: doc/MAINFRAME.md).  The target only says which types are pairs (`pair_type`) and how
 the helpers are called; calls, returns and parameters stay with each ABI.
 SELECT is one lowering for every value (`anvil_ir_lower_select`): per word,
 the target's MIR SELECT in the classes it selects in (`select_classes`:

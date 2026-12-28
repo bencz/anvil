@@ -145,7 +145,9 @@ for opt in "" -O2; do
     emulated ppc64 powerpc64-linux-gnu ppc64 powerpc64-linux-gnu-ld -mabi=elfv1
     emulated ppc64le powerpc64le-linux-gnu ppc64le "$lld" -mabi=elfv2
     emulated s390x s390x-linux-gnu s390x "$lld"
-    # Every m68k CPU model on qemu's model of it (gnu_m68k_model).
+    # The FPR-GR transfers (LDGR, LGDR): the z10 model.
+emulated s390x-z10 s390x-linux-gnu s390x "$lld" -march=z10
+# Every m68k CPU model on qemu's model of it (gnu_m68k_model).
     for cpu in "${gnu_m68k_models[@]}"; do
         gnu_m68k_model "$cpu"
         gnu_emulated "m68k-$cpu" m68k-linux-gnu m68k "$qemu_model" "$soft_float" -mcpu="$cpu"
