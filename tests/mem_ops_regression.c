@@ -1186,7 +1186,8 @@ static void allocation_failures(void)
 }
 
 /* The loops of a variable-size fill and move, at O2 with no routine: where accesses advance their base, a loop
- * counts its passes and the late streams make it a counter loop of accesses that advance (`present`); where they
+ * counts its passes and the late streams make it a counter loop of accesses that advance (`present`; ARM64's
+ * forward loop, of four pairs a pass, advances once after them, its backward loop with its accesses); where they
  * fold an index, and for vectors wider than an access that advances (PPC64LE's VSX), the index is the byte offset,
  * with no shift per pass (`absent`). */
 static void loop_forms(void)
@@ -1199,7 +1200,7 @@ static void loop_forms(void)
         {ANVIL_ARCH_PPC32, {"\tbdnz ", "\tstwu ", "\tlwzu "}, NULL},
         {ANVIL_ARCH_PPC64, {"\tbdnz ", "\tstdu ", "\tldu "}, NULL},
         {ANVIL_ARCH_PPC64LE, {"\tstxvd2x ", "\tlxvd2x ", NULL}, NULL},
-        {ANVIL_ARCH_ARM64, {"\tstp q", "], #32", "], #-32"}, NULL},
+        {ANVIL_ARCH_ARM64, {"\tstp q", ", #96]", "], #-32"}, NULL},
         {ANVIL_ARCH_X86_64, {"\tmovups ", NULL, NULL}, "\tshl"},
         {ANVIL_ARCH_X86, {NULL, NULL, NULL}, "\tshl"},
         {ANVIL_ARCH_ZARCH, {NULL, NULL, NULL}, " SLLG "},
@@ -1220,6 +1221,49 @@ static void loop_forms(void)
         if (!ok && assembly)
             fprintf(stderr, "%s\n", assembly);
         free(assembly);
+        release(&f);
+    }
+}
+
+/* In the blocks named `name`: the stores and the loads. */
+static void body_accesses(const anvil_func_t *func, const char *name, size_t *stores, size_t *loads)
+{
+    *stores = *loads = 0;
+    for (const anvil_block_t *block = func->blocks; block; block = block->next) {
+        if (!block->name || strcmp(block->name, name) != 0)
+            continue;
+        for (const anvil_instr_t *instr = block->first; instr; instr = instr->next) {
+            *stores += instr->op == ANVIL_OP_STORE;
+            *loads += instr->op == ANVIL_OP_LOAD;
+        }
+    }
+}
+
+/* On PPC32 (the G3: a counter branch and no loop buffer, where runtime unrolling gives a loop of two to four
+ * accesses eight copies), a forward loop's step at -O2 is eight steps of two words, at -O0 two words as runtime
+ * unrolling is off there; a constant size's rest is chosen at lowering, with no test of its bits. */
+static void unrolled_loops(void)
+{
+    fixture_t f = fixture(ANVIL_ARCH_PPC32, anvil_type_void, "fill");
+    anvil_ctx_set_opt_level(f.ctx, ANVIL_OPT_STANDARD);
+    anvil_build_mem_fill(f.ctx, param(&f, 0), anvil_const_u8(f.ctx, 7), size_constant(&f, 1000), NULL);
+    anvil_build_ret_void(f.ctx);
+    size_t stores, loads;
+    CHECK(lower(&f, NULL), "a constant fill lowers");
+    body_accesses(f.func, "mem.body", &stores, &loads);
+    CHECK(stores == 16 && count_ops(f.func, ANVIL_OP_BR_COND) == 1, "a constant fill: 16 stores a pass, the loop's test alone (%zu, %zu)", stores,
+          count_ops(f.func, ANVIL_OP_BR_COND));
+    release(&f);
+
+    for (int level = 0; level < 2; level++) {
+        f = fixture(ANVIL_ARCH_PPC32, anvil_type_void, "copy");
+        anvil_ctx_set_opt_level(f.ctx, level ? ANVIL_OPT_STANDARD : ANVIL_OPT_NONE);
+        anvil_build_mem_copy(f.ctx, param(&f, 0), param(&f, 1), param(&f, 2), NULL);
+        anvil_build_ret_void(f.ctx);
+        CHECK(lower(&f, NULL), "a variable copy lowers");
+        body_accesses(f.func, "mem.body", &stores, &loads);
+        size_t accesses = level ? 16 : 2;
+        CHECK(stores == accesses && loads == accesses, "a variable copy: 16 loads and stores a pass at -O2, 2 at -O0 (%zu, %zu)", stores, loads);
         release(&f);
     }
 }
@@ -1265,6 +1309,7 @@ int main(void)
     passes_use_ranges();
     lowering_shapes();
     loop_forms();
+    unrolled_loops();
     defined_routine();
     lowering_locations();
     dse_trapping_cover();

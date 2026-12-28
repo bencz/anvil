@@ -639,7 +639,11 @@ straight expansion takes (0 when it takes more than 8):
   big-endian numbers (byte-reversed on a little-endian target), and orders
   the first that differs.  A size known only at run time, or too large,
   becomes a loop of two units per step, size / step times, and a tail of
-  each narrower power of two once, where the size has that bit; a move tests
+  each narrower power of two once, where the size has that bit (a constant
+  size's tail chosen at lowering, without the tests).  A forward loop's step
+  takes as many copies of the two units as runtime unrolling would give a
+  loop of their accesses (`anvil_opt_unroll_factor`), each two loaded before
+  they are stored; a move tests
   `dst - src < size` (unsigned) and copies backward when the destination
   starts inside the source; a compare loops over words while they are
   equal, then over bytes.  Where the target's accesses of the unit advance
@@ -647,7 +651,8 @@ straight expansion takes (0 when it takes more than 8):
   `address_increment_bytes`), the copy, move and fill loops count their
   passes and address pass * step, which codegen preparation's late loop
   strength reduction turns into accesses that advance and a counter (PowerPC
-  `stwu` and `bdnz`, ARM64 `stp q0, q1, [x0], #32`); elsewhere their index
+  `stwu` and `bdnz`, ARM64 `ldp q0, q1, [x1], #-32` in the backward move;
+  its unrolled forward loop advances once a pass); elsewhere their index
   is the byte offset, which the accesses fold (x86 `(%rdi,%rcx)`).
 - **routine**: a call of the module's routine for the operation
   (`anvil_module_set_mem_routine`); with none registered, or a declaration of

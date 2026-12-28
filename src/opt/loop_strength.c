@@ -40,7 +40,8 @@ enum { LS_STREAM_LIMIT = 8 };
 
 enum { LS_LATE_ROUNDS = 4 };
 
-enum { LS_STREAM_GEPS = 8 };
+/* The addresses one stream takes: a block memory loop's unrolled step's. */
+enum { LS_STREAM_GEPS = ANVIL_OPT_MEM_STEP_ACCESSES };
 
 /* An address as root + sum of variable indexes + constant, in elements of
  * one type (a chain of GEPs of that element type, as LICM and

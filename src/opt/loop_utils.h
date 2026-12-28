@@ -50,6 +50,11 @@ int64_t anvil_opt_constant_step(const anvil_instr_t *step, const anvil_value_t *
  * (anvil_cpu_loop_costs; doc/OPTIMIZATION.md, "Unroll Policy").  A
  * factor_limit is at most ANVIL_OPT_UNROLL_FACTOR_LIMIT. */
 enum { ANVIL_OPT_UNROLL_FACTOR_LIMIT = 8 };
+/* A block memory loop's step (src/opt/mem_lower.c): MEM_LOOP_UNITS
+ * accesses of each range, taken up to ANVIL_OPT_UNROLL_FACTOR_LIMIT times;
+ * loop strength reduction's streams take that many addresses, so the
+ * unrolled step's accesses advance their base. */
+enum { ANVIL_OPT_MEM_LOOP_UNITS = 2, ANVIL_OPT_MEM_STEP_ACCESSES = ANVIL_OPT_MEM_LOOP_UNITS * ANVIL_OPT_UNROLL_FACTOR_LIMIT };
 typedef struct {
     /* Most body copies per test, a power of two (1: no unrolling). */
     unsigned factor_limit;

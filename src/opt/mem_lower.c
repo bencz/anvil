@@ -5,6 +5,7 @@
  * the module's routine.  Every instruction and block is made first; the
  * function changes only once all of them exist. */
 #include "opt_utils.h"
+#include "loop_utils.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -12,8 +13,11 @@
 enum {
     /* The vector unit: 16 bytes, the vectors every target with vector loads takes. */
     MEM_VECTOR_BYTES = 16,
-    /* A loop step: two units, so that targets pairing neighbouring accesses do. */
-    MEM_LOOP_UNITS = 2,
+    /* A loop step: two units, so that targets pairing neighbouring accesses do;
+     * a forward loop's step takes copies of them as runtime unrolling would
+     * (mem_loop_copies). */
+    MEM_LOOP_UNITS = ANVIL_OPT_MEM_LOOP_UNITS,
+    MEM_STEP_UNITS = ANVIL_OPT_MEM_STEP_ACCESSES,
     /* The blocks an expansion's list starts with room for. */
     MEM_BLOCKS_INITIAL = 16,
 };
@@ -334,23 +338,39 @@ static anvil_value_t *mem_fill_value(mem_emit_t *e, mem_fill_t *fill, unsigned b
     return value;
 }
 
+/* The copies of a forward loop's step of MEM_LOOP_UNITS units, as runtime unrolling gives a loop of its accesses
+ * (anvil_opt_unroll_factor): a copy's or a move's loads and stores, a fill's stores; one below ANVIL_OPT_STANDARD,
+ * where runtime unrolling does not run. */
+static unsigned mem_loop_copies(const mem_target_t *t, anvil_op_t op)
+{
+    if (anvil_ctx_get_opt_level(t->ctx) < ANVIL_OPT_STANDARD)
+        return 1;
+    anvil_unroll_policy_t policy = anvil_opt_unroll_policy(t->ctx);
+    return anvil_opt_unroll_factor(&policy, op == ANVIL_OP_MEM_FILL ? MEM_LOOP_UNITS : 2 * MEM_LOOP_UNITS);
+}
+
 /* One step of a copy, a move or a fill: `bytes` (a power of two) at `offset` (an iptr value) of both ranges, in the
- * widest accesses of the operation; every load before the stores. */
+ * widest accesses of the operation, MEM_LOOP_UNITS at a time from the lowest address, every load of each group
+ * before its stores.  A backward move's steps are one group (its destination may overlap the source a step reads);
+ * a forward move's destination lies below its source, so a group's stores reach no byte a later group reads. */
 static void mem_step(mem_emit_t *e, anvil_op_t op, anvil_value_t *dst, anvil_value_t *src, mem_fill_t *fill, anvil_value_t *offset, unsigned bytes)
 {
     unsigned width = mem_access_width(e->t, bytes, mem_unit(e->t, op) == MEM_VECTOR_BYTES);
     unsigned count = bytes / width;
-    if (count > MEM_LOOP_UNITS) {
-        mem_defect(e, "a step of more than MEM_LOOP_UNITS accesses");
+    if (count > MEM_STEP_UNITS) {
+        mem_defect(e, "a step of more accesses than its loop takes");
         return;
     }
-    anvil_value_t *offsets[MEM_LOOP_UNITS], *values[MEM_LOOP_UNITS];
-    for (unsigned i = 0; i < count; i++) {
-        offsets[i] = mem_offset(e, offset, (uint64_t)i * width);
-        values[i] = op == ANVIL_OP_MEM_FILL ? mem_fill_value(e, fill, width) : mem_load(e, src, offsets[i], width);
+    for (unsigned first = 0; first < count; first += MEM_LOOP_UNITS) {
+        anvil_value_t *offsets[MEM_LOOP_UNITS], *values[MEM_LOOP_UNITS];
+        unsigned group = count - first < MEM_LOOP_UNITS ? count - first : MEM_LOOP_UNITS;
+        for (unsigned i = 0; i < group; i++) {
+            offsets[i] = mem_offset(e, offset, (uint64_t)(first + i) * width);
+            values[i] = op == ANVIL_OP_MEM_FILL ? mem_fill_value(e, fill, width) : mem_load(e, src, offsets[i], width);
+        }
+        for (unsigned i = 0; i < group; i++)
+            mem_store(e, values[i], dst, offsets[i], width);
     }
-    for (unsigned i = 0; i < count; i++)
-        mem_store(e, values[i], dst, offsets[i], width);
 }
 
 /* The chunks of a copy, a move or a fill, straight: a copy's in pairs (each pair's loads, then its stores), a move's
@@ -439,6 +459,15 @@ static anvil_value_t *mem_compare_ordered(mem_emit_t *e, anvil_value_t *a, anvil
     return result ? result->result : NULL;
 }
 
+/* The size operand as an iptr, its value when constant. */
+static bool mem_constant_size(const anvil_value_t *size, uint64_t *bytes)
+{
+    if (!anvil_opt_is_const_int(size))
+        return false;
+    *bytes = anvil_const_int_bits(size);
+    return true;
+}
+
 /* Whether `size` has bit `bytes` (a power of two): after the whole steps
  * of twice as many, whether a part of `bytes` remains. */
 static anvil_value_t *mem_size_bit(mem_emit_t *e, anvil_value_t *size, unsigned bytes)
@@ -472,7 +501,8 @@ static anvil_value_t *mem_index_offset(mem_emit_t *e, bool counted, anvil_value_
 
 /* A forward loop over the `size` bytes: size / step steps of `step` bytes (a power of two) from the start, whose
  * index (mem_counted) only the test and the offsets read; then the rest in steps of half as many and less, each
- * where the size has its bit; continues in `rest`.  The loop starts in the current block. */
+ * where the size has its bit (a constant size's bits chosen here); continues in `rest`.  The loop starts in the
+ * current block. */
 static void mem_forward_loop(mem_emit_t *e, anvil_op_t op, anvil_value_t *dst, anvil_value_t *src, mem_fill_t *fill, anvil_value_t *size,
                              unsigned step, anvil_block_t *rest)
 {
@@ -483,8 +513,13 @@ static void mem_forward_loop(mem_emit_t *e, anvil_op_t op, anvil_value_t *dst, a
         mem_fill_value(e, fill, mem_access_width(e->t, bytes, vector));
     bool counted = mem_counted(e->t, op, step);
     int shift = mem_step_shift(e, step);
-    anvil_value_t *whole = mem_binary(e, ANVIL_OP_AND, e->t->iptr, size, mem_const(e, e->t->iptr, -(int64_t)step));
-    anvil_value_t *limit = counted ? mem_binary(e, ANVIL_OP_SHR, e->t->iptr, size, mem_const(e, e->t->iptr, shift)) : whole;
+    uint64_t known = 0;
+    bool constant = mem_constant_size(size, &known);
+    anvil_value_t *whole = constant ? mem_const(e, e->t->iptr, (int64_t)(known & -(uint64_t)step))
+                                    : mem_binary(e, ANVIL_OP_AND, e->t->iptr, size, mem_const(e, e->t->iptr, -(int64_t)step));
+    anvil_value_t *limit = !counted ? whole
+                           : constant ? mem_const(e, e->t->iptr, (int64_t)(known >> shift))
+                                      : mem_binary(e, ANVIL_OP_SHR, e->t->iptr, size, mem_const(e, e->t->iptr, shift));
     anvil_block_t *entry = e->block, *head = mem_block(e, "mem.loop"), *body = mem_block(e, "mem.body");
     mem_branch(e, head);
     anvil_instr_t *index = mem_phi(e, head, e->t->iptr, 2);
@@ -502,6 +537,18 @@ static void mem_forward_loop(mem_emit_t *e, anvil_op_t op, anvil_value_t *dst, a
     anvil_block_t *from_test = head, *from_step = NULL;
     anvil_value_t *tested = whole, *stepped = NULL;
     e->block = tail;
+    if (constant) {
+        uint64_t offset = known & -(uint64_t)step;
+        for (unsigned bytes = step / 2; bytes && !e->failed; bytes /= 2) {
+            if (known & bytes) {
+                mem_step(e, op, dst, src, fill, mem_const(e, e->t->iptr, (int64_t)offset), bytes);
+                offset += bytes;
+            }
+        }
+        mem_branch(e, rest);
+        e->block = rest;
+        return;
+    }
     for (unsigned bytes = step / 2; bytes && !e->failed; bytes /= 2) {
         anvil_value_t *offset = tested;
         if (from_step) {
@@ -738,15 +785,6 @@ static void mem_commit_straight(mem_emit_t *e, anvil_instr_t *op, anvil_block_t 
     anvil_opt_erase_instr(op);
 }
 
-/* The size operand as an iptr, its value when constant. */
-static bool mem_constant_size(const anvil_value_t *size, uint64_t *bytes)
-{
-    if (!anvil_opt_is_const_int(size))
-        return false;
-    *bytes = anvil_const_int_bits(size);
-    return true;
-}
-
 bool anvil_opt_erase_empty_mem_op(anvil_func_t *func, anvil_instr_t *instr)
 {
     if (instr->result) {
@@ -836,7 +874,7 @@ static bool mem_lower_one(const mem_target_t *t, anvil_func_t *func, anvil_instr
         mem_straight(&e, op->op, dst, src, &fill, chunks, count);
     } else {
         anvil_value_t *length = mem_resize(&e, size, t->iptr);
-        unsigned step = MEM_LOOP_UNITS * unit;
+        unsigned step = MEM_LOOP_UNITS * unit, forward_step = step * mem_loop_copies(t, op->op);
         if (op->op == ANVIL_OP_MEM_COMPARE) {
             result = mem_compare_loop(&e, dst, src, length, rest);
         } else if (op->op == ANVIL_OP_MEM_MOVE) {
@@ -849,9 +887,9 @@ static bool mem_lower_one(const mem_target_t *t, anvil_func_t *func, anvil_instr
             e.block = backward;
             mem_backward_loop(&e, dst, src, length, step, rest);
             e.block = forward;
-            mem_forward_loop(&e, op->op, dst, src, NULL, length, step, rest);
+            mem_forward_loop(&e, op->op, dst, src, NULL, length, forward_step, rest);
         } else {
-            mem_forward_loop(&e, op->op, dst, src, &fill, length, step, rest);
+            mem_forward_loop(&e, op->op, dst, src, &fill, length, forward_step, rest);
         }
     }
     /* Each expansion with blocks of its own ends every one of them, the last ones branching to `rest`. */
