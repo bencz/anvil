@@ -3,6 +3,7 @@
  * branch (ARM64 tbz/tbnz reach 32 KiB, b.cond and cbz/cbnz 1 MiB; PowerPC
  * bc 32 KiB), and leave the branches that reach as they are; the
  * relaxation (anvil_branch_reach) is also checked on its own. */
+#include "asm_text.h"
 #include "anvil/anvil.h"
 #include "anvil/anvil_opt.h"
 #include "../src/backend/common/branch_reach.h"
@@ -22,14 +23,6 @@ static int failures = 0;
 
 /* About 40 KiB of calls between the tests and the block they leave to. */
 enum { CALLS = 5000 };
-
-static size_t occurrences(const char *text, const char *needle)
-{
-    size_t count = 0;
-    for (const char *at = strstr(text, needle); at; at = strstr(at + 1, needle))
-        count++;
-    return count;
-}
 
 /* name(x): x < 0, x == 7 and x == 0 each branch to `out` (a call), past
  * `calls` calls when none holds; with `back`, the calls repeat while more()
@@ -102,7 +95,7 @@ static void test_far_branches(void)
         for (int back = 0; back < 2; back++) {
             char *assembly = far_function(cases[c].arch, back, CALLS, "f");
             size_t expected = back ? cases[c].with_back : cases[c].forward;
-            bool valid = assembly && occurrences(assembly, "_reach_") == 2 * expected && strstr(assembly, cases[c].opposite);
+            bool valid = assembly && count_occurrences(assembly, "_reach_") == 2 * expected && strstr(assembly, cases[c].opposite);
             char message[160];
             snprintf(message, sizeof(message), "%s: %zu conditional branches beyond their reach print over a b%s", cases[c].name, expected,
                      back ? " (one branching back)" : "");
@@ -180,7 +173,7 @@ static void test_relaxation(void)
         anvil_strbuf_t code = text_of(lines, count, &reach, label_line, label_block, 2, site_line, site_target, 2);
         bool applied = anvil_branch_reach_apply(&reach, &code, 4);
         size_t expected = shape == 1 ? 0 : shape == 0 ? 2 : 1;
-        bool valid = applied && !code.failed && occurrences(code.data, "\tbeq .Lt_reach_") == expected;
+        bool valid = applied && !code.failed && count_occurrences(code.data, "\tbeq .Lt_reach_") == expected;
         if (shape == 0)
             valid = valid && strstr(code.data, "\tbeq .Lt_reach_0\n\tb .Lnine\n.Lt_reach_0:\n") && strstr(code.data, "\tbeq .Lt_reach_1\n\tb .Leight\n");
         if (shape == 2)

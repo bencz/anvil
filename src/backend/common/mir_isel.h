@@ -469,6 +469,22 @@ enum {
 anvil_mir_block_t anvil_mir_counter_targets(anvil_mir_opcode_t test, const anvil_mir_instr_info_t *branch, anvil_mir_block_t *at_zero);
 bool anvil_mir_counter_loops(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, bool calls_clobber_counter, bool counts_in_place,
                              unsigned counter_bits, unsigned narrowest_counter, uint8_t *roles);
+
+/* Lane widenings whose lanes need no order: `order_free` (one entry per
+ * instruction) is true for a WIDEN_LOW or WIDEN_HIGH of an integer
+ * extension whose result may be held with its lanes permuted in whole units
+ * of `unit_bits`, the same permutation for every such widening.  That holds
+ * when the vectors those results reach (through copies, integer lane-wise
+ * operations and dot products, whose lane groups fit a unit) come from such
+ * widenings or are uniform (splats), and are read in the end only by
+ * integer reductions of every lane: a reduction sums (ands, ors, ...) the
+ * same lanes in any order, and both operands of every operation are
+ * permuted alike, so each lane meets its own partners.  A vector read or
+ * made any other way (a load, a store, an extract, an FP operation, a
+ * call's result, a parameter or any other vector with no definition in the
+ * function) keeps every widening it meets in order.  False only on
+ * allocation failure. */
+bool anvil_mir_lane_order_free(const anvil_mir_func_t *mir, unsigned unit_bits, bool *order_free);
 /* What a counter loop's INIT `info` (instruction `index`) negates: x of
  * j = -x at j's width, whose count -j is x itself; NO_VREG otherwise. */
 anvil_mir_vreg_t anvil_mir_counter_negated(const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info);

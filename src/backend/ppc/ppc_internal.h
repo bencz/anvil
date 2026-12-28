@@ -135,6 +135,9 @@ typedef struct {
     int32_t *update_disps;
     /* anvil_mir_counter_loops roles: counters kept in CTR. */
     uint8_t *counter_roles;
+    /* Little-endian: anvil_mir_lane_order_free, per instruction (NULL on
+     * big-endian, whose widenings need no reordering). */
+    bool *order_free;
     /* Whether the code reads r2 (the TOC): calls, runtime helpers, symbol
      * addresses and pooled constants; the ELFv2 global entry sets it up
      * only then (PC-relative code reads no TOC: there only `calls` marks
@@ -514,6 +517,9 @@ enum { PPC_BO_BIT_SET = 12, PPC_BO_BIT_CLEAR = 4 };
  * preserved by calls, the rest volatile), spill scratch, and the printer's
  * temporaries v0/v1; a vector register's bytes. */
 enum { PPC_NUM_ALLOC_VECTOR_REGS = 28, PPC_NUM_SCRATCH_VECTOR_REGS = 2, PPC_VECTOR_TEMP = 0, PPC_VECTOR_TEMP2 = 1, PPC_VECTOR_BYTES = 16 };
+/* The unit lxvd2x and stxvd2x keep in memory order and the little-endian
+ * fixups swap: a doubleword. */
+enum { PPC_DOUBLEWORD_BITS = 64 };
 extern const int ppc_alloc_vector_regs[PPC_NUM_ALLOC_VECTOR_REGS];
 extern const int ppc_scratch_vector_regs[PPC_NUM_SCRATCH_VECTOR_REGS];
 extern const anvil_ppc_target_desc_t ppc32_target_desc;

@@ -288,9 +288,81 @@ static bool run_loop(anvil_arch_t arch, anvil_cpu_model_t cpu, size_t loop, cons
     return ok;
 }
 
+enum { ORDER_FREE, ORDER_STORED_LANES, ORDER_STORED_SUM, ORDER_MIXED, ORDER_PARAMETER, ORDER_CASES };
+
+/* r(a, b, c, out): the sum of the products of a's and b's bytes, widened
+ * (low and high halves) and summed in pairs into an i32x4 that starts at
+ * zero.  ORDER_FREE returns its lanes' sum; ORDER_STORED_LANES also stores
+ * a's low widened half, ORDER_STORED_SUM stores the sum vector instead of
+ * reducing it, ORDER_MIXED adds c (halfwords loaded as they are) to a's low
+ * half first, ORDER_PARAMETER adds the vector parameter v instead (it
+ * arrives in the register order, defined by no instruction).  On little-endian PowerPC the widenings of the first need no
+ * doubleword swap (their lanes only meet each other and a sum of every
+ * lane); every other case keeps all four. */
+static bool lane_order_case(anvil_arch_t arch, int shape, size_t *swaps)
+{
+    anvil_ctx_t *ctx = target_context(arch, ANVIL_CPU_PPC64_POWER8);
+    anvil_module_t *module = anvil_module_create(ctx, "order");
+    anvil_type_t *i8 = anvil_type_i8(ctx), *i16 = anvil_type_i16(ctx), *i32 = anvil_type_i32(ctx);
+    anvil_type_t *bytes = anvil_type_vector(ctx, i8, 16), *halves = anvil_type_vector(ctx, i16, 8), *words = anvil_type_vector(ctx, i32, 4);
+    anvil_type_t *params[] = {anvil_type_ptr(ctx, bytes), anvil_type_ptr(ctx, bytes), anvil_type_ptr(ctx, halves), anvil_type_ptr(ctx, words), halves};
+    anvil_func_t *func = anvil_func_create(module, "r", anvil_type_func(ctx, i32, params, 5, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, func->entry);
+    anvil_value_t *a = anvil_build_load(ctx, bytes, anvil_func_get_param(func, 0), "a"), *b = anvil_build_load(ctx, bytes, anvil_func_get_param(func, 1), "b");
+    anvil_value_t *low_a = anvil_build_widen(ctx, ANVIL_OP_SEXT, a, false, halves, "la"), *high_a = anvil_build_widen(ctx, ANVIL_OP_SEXT, a, true, halves, "ha");
+    anvil_value_t *low_b = anvil_build_widen(ctx, ANVIL_OP_SEXT, b, false, halves, "lb"), *high_b = anvil_build_widen(ctx, ANVIL_OP_SEXT, b, true, halves, "hb");
+    if (shape == ORDER_MIXED)
+        low_a = anvil_build_add(ctx, low_a, anvil_build_load(ctx, halves, anvil_func_get_param(func, 2), "c"), "mixed");
+    if (shape == ORDER_PARAMETER)
+        low_a = anvil_build_add(ctx, low_a, anvil_func_get_param(func, 4), "parameter");
+    if (shape == ORDER_STORED_LANES)
+        anvil_build_store(ctx, low_a, anvil_func_get_param(func, 2));
+    anvil_value_t *sum = anvil_build_splat(ctx, anvil_const_i32(ctx, 0), words, "zero");
+    sum = anvil_build_dot_accumulate(ctx, ANVIL_OP_DOT_SEXT, sum, low_a, low_b, "low");
+    sum = anvil_build_dot_accumulate(ctx, ANVIL_OP_DOT_SEXT, sum, high_a, high_b, "high");
+    if (shape == ORDER_STORED_SUM) {
+        anvil_build_store(ctx, sum, anvil_func_get_param(func, 3));
+        anvil_build_ret(ctx, anvil_const_i32(ctx, 0));
+    } else {
+        anvil_build_ret(ctx, anvil_build_reduce(ctx, ANVIL_OP_REDUCE_ADD, sum, "total"));
+    }
+    char *text = NULL;
+    size_t length = 0;
+    bool ok = anvil_module_codegen(module, &text, &length) == ANVIL_OK && text;
+    *swaps = ok ? count_occurrences(text, "xxpermdi") + count_occurrences(text, "xxswapd") : 0;
+    /* The zero accumulator is one instruction, no GPR moved in. */
+    ok = ok && count_occurrences(text, "mtvsrwz") == 0;
+    if (!ok)
+        fprintf(stderr, "lane order: arch %d shape %d: %s\n", (int)arch, shape, text ? text : anvil_ctx_get_error(ctx));
+    free(text);
+    anvil_ctx_destroy(ctx);
+    return ok;
+}
+
+/* Little-endian PowerPC drops the four widenings' swaps where the lanes
+ * need no order and keeps them otherwise; big-endian PowerPC (64- and
+ * 32-bit) prints the same code as before, no swap after a widening. */
+static bool check_lane_order(void)
+{
+    bool ok = true;
+    for (int shape = 0; shape < ORDER_CASES; shape++) {
+        size_t little = 0, big = 0, big32 = 0;
+        /* 32-bit PowerPC has no reduction into a general register. */
+        bool reduced = shape != ORDER_STORED_SUM;
+        ok = lane_order_case(ANVIL_ARCH_PPC64LE, shape, &little) && lane_order_case(ANVIL_ARCH_PPC64, shape, &big) &&
+             (reduced || lane_order_case(ANVIL_ARCH_PPC32, shape, &big32)) && ok;
+        size_t expected = big + (shape == ORDER_FREE ? 0 : 4);
+        if (little != expected || (!reduced && big != big32)) {
+            fprintf(stderr, "lane order shape %d: %zu swaps on PPC64LE (expected %zu), %zu on PPC64, %zu on PPC32\n", shape, little, expected, big, big32);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
 int main(void)
 {
-    bool ok = check_types();
+    bool ok = check_types() && check_lane_order();
     for (size_t at = 0; at < sizeof(targets) / sizeof(targets[0]); at++) {
         for (size_t form = 0; form < FORMS; form++)
             ok = check_form(&targets[at], form) && ok;

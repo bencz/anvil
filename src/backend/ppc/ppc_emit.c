@@ -1311,6 +1311,9 @@ static bool ppc_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_i
 {
     const ppc_mir_emit_t *emit = ctx;
     const anvil_mir_vreg_info_t *def = info->def != ANVIL_MIR_NO_VREG ? anvil_mir_get_vreg_info(emit->mir, info->def) : NULL;
+    /* A splat of zero clears the vector (ppc_emit_vector_splat). */
+    if (info->op == ANVIL_MIR_OP_VECTOR && info->ir_op == ANVIL_OP_SPLAT && use == 0 && value == 0)
+        return def && def->reg_class == ANVIL_MIR_REG_VECTOR;
     if (info->op == ANVIL_MIR_OP_SELECT)
         return def && def->reg_class == ANVIL_MIR_REG_GPR && info->num_uses == 3 && (use == 1 || use == 2) &&
                ppc_select_takes_constant(emit, def, ppc_imm_in_width(value, ppc_operand_wide(emit, info->def)),
@@ -2512,17 +2515,24 @@ static void ppc_vector_permdi(ppc_mir_emit_t *emit, int t, int a, int b, int sel
     anvil_strbuf_appendf(&emit->code, "\txxpermdi %s, %s, %s, %d\n", ppc_vector_vsr(t), ppc_vector_vsr(a), ppc_vector_vsr(b), selector);
 }
 
+static void ppc_vector_three(ppc_mir_emit_t *emit, bool vsx, const char *op, int dst, int a, int b);
+
 /* Broadcast of a scalar.  An FPR holds doubleword 0 of its VSR in double
  * format: f64 lanes take that doubleword twice, f32 lanes convert it to
  * single (words 0 and 2) and splat word 0.  A GPR moves into v0 (word 1 or
  * doubleword 0, big-endian element numbering on both endiannesses) and
- * splats from there. */
+ * splats from there; an integer zero clears the vector instead. */
 static void ppc_emit_vector_splat(ppc_mir_emit_t *emit, const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info,
                                   anvil_mir_vreg_t scalar)
 {
     const anvil_regalloc_assignment_t *d = ppc_assignment_checked(emit, info->def);
-    const anvil_regalloc_assignment_t *s = ppc_assignment_checked(emit, scalar);
     const anvil_mir_vreg_info_t *source = ppc_vreg_info_checked(emit, scalar);
+    int64_t value = 1;
+    if (d && source && source->reg_class == ANVIL_MIR_REG_GPR && anvil_mir_isel_constant(&emit->isel, scalar, &value) && value == 0) {
+        ppc_vector_three(emit, false, "vxor", d->phys_reg, d->phys_reg, d->phys_reg);
+        return;
+    }
+    const anvil_regalloc_assignment_t *s = ppc_assignment_checked(emit, scalar);
     if (!d || !s || !source)
         return;
     const char *dst = ppc_vector_operand(ppc_row_vsx(isa), d->phys_reg);
@@ -2744,10 +2754,12 @@ static void ppc_emit_scalar(ppc_mir_emit_t *emit, size_t instr_index, const anvi
  * big-endian forms, where the first lanes are the high (left) half.  On
  * little-endian (lxvd2x keeps each doubleword's lanes in reverse) the same
  * forms hold the result's doublewords swapped: a widening swaps them after,
+ * unless its lanes need no order (anvil_mir_lane_order_free, `order_free`),
  * a pack swaps each input's before.  Conversions of doublewords to words
  * pair the even and odd doublewords (in each endianness' order), convert
  * each pair into words 0 and 2, and merge those. */
-static void ppc_vector_convert(ppc_mir_emit_t *emit, const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info, int d, int a, int b)
+static void ppc_vector_convert(ppc_mir_emit_t *emit, const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info, bool order_free, int d, int a,
+                               int b)
 {
     const char *m = isa->mnemonic;
     int t = PPC_VECTOR_TEMP, t2 = PPC_VECTOR_TEMP2;
@@ -2781,7 +2793,7 @@ static void ppc_vector_convert(ppc_mir_emit_t *emit, const anvil_vector_isa_t *i
         ppc_vector_three(emit, true, high ? "xxmrglw" : "xxmrghw", t, a, a);
         anvil_strbuf_appendf(&emit->code, "\t%s %s, %s\n", m, ppc_vector_vsr(d), ppc_vector_vsr(t));
     }
-    if (little)
+    if (little && !order_free)
         ppc_vector_permdi(emit, d, d, d, 2);
 }
 
@@ -2844,7 +2856,7 @@ static void ppc_emit_vector(ppc_mir_emit_t *emit, size_t instr_index, const anvi
     const anvil_regalloc_assignment_t *b = rhs == ANVIL_MIR_NO_VREG ? NULL : ppc_assignment_checked(emit, rhs);
     const char *m = isa->mnemonic;
     if (d && a && (info->vector_shape == ANVIL_VECTOR_SHAPE_WIDEN_LOW || info->vector_shape == ANVIL_VECTOR_SHAPE_WIDEN_HIGH)) {
-        ppc_vector_convert(emit, isa, info, d->phys_reg, a->phys_reg, -1);
+        ppc_vector_convert(emit, isa, info, emit->order_free && emit->order_free[instr_index], d->phys_reg, a->phys_reg, -1);
         return;
     }
     if (d && a && info->num_uses == 1) {
@@ -2870,7 +2882,7 @@ static void ppc_emit_vector(ppc_mir_emit_t *emit, size_t instr_index, const anvi
         return;
     }
     if (info->vector_shape == ANVIL_VECTOR_SHAPE_NARROW) {
-        ppc_vector_convert(emit, isa, info, d->phys_reg, a->phys_reg, b->phys_reg);
+        ppc_vector_convert(emit, isa, info, false, d->phys_reg, a->phys_reg, b->phys_reg);
         return;
     }
     if (anvil_op_is_dot(info->ir_op)) {
@@ -4096,19 +4108,22 @@ bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant
 
     size_t num_instrs = anvil_mir_num_instrs(mir) ? anvil_mir_num_instrs(mir) : 1;
     emit.counter_roles = malloc(num_instrs);
+    emit.order_free = desc->little_endian ? malloc(num_instrs * sizeof(*emit.order_free)) : NULL;
     emit.update_disps = malloc(num_instrs * sizeof(*emit.update_disps));
     for (size_t i = 0; emit.update_disps && i < num_instrs; i++)
         emit.update_disps[i] = PPC_NO_UPDATE;
     /* The facts first: the frame saves the registers printed code writes,
      * and keeps CTR (which calls clobber) where a counter loop's cold calls
      * do. */
-    if (!emit.counter_roles || !emit.update_disps || !anvil_mir_isel_facts_build(&emit.isel, mir, ppc_takes_immediate, ppc_takes_symbol, ppc_load_zero_extends, &emit) ||
+    if (!emit.counter_roles || !emit.update_disps || (desc->little_endian && (!emit.order_free || !anvil_mir_lane_order_free(mir, PPC_DOUBLEWORD_BITS, emit.order_free))) ||
+        !anvil_mir_isel_facts_build(&emit.isel, mir, ppc_takes_immediate, ppc_takes_symbol, ppc_load_zero_extends, &emit) ||
         !anvil_mir_isel_low_parts_build(&emit.isel, ppc_takes_low_part, &emit) || !ppc_word_reads_build(&emit) ||
         !anvil_mir_counter_loops(mir, &emit.isel, true, false, emit.desc->word_size * 8, 0, emit.counter_roles) || !ppc_prepare_frame(&emit) ||
         !anvil_mir_layout_build(&emit.layout, mir)) {
         anvil_mir_layout_destroy(&emit.layout);
         anvil_branch_reach_destroy(&emit.reach);
         free(emit.counter_roles);
+        free(emit.order_free);
         free(emit.update_disps);
         free(emit.read_wide);
         anvil_strbuf_destroy(&emit.code);
@@ -4174,6 +4189,7 @@ bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant
     anvil_mir_isel_facts_destroy(&emit.isel);
     anvil_mir_layout_destroy(&emit.layout);
     free(emit.counter_roles);
+    free(emit.order_free);
     free(emit.update_disps);
     free(emit.read_wide);
 

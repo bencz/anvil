@@ -1332,14 +1332,6 @@ static void test_known_index_extension(void)
  * targets: the loop's compare, read only by its branch, is branches on the
  * high words, then the low words, never a boolean (i386: no setcc; ppc32:
  * no condition register copied out for it; S/390: it builds). */
-static size_t occurrences(const char *text, const char *needle)
-{
-    size_t count = 0;
-    for (const char *at = text ? strstr(text, needle) : NULL; at; at = strstr(at + 1, needle))
-        count++;
-    return count;
-}
-
 /* The selects an x86 printer wrote: conditional moves, and branches over
  * the move of a constant arm (to a `_skip_` label, one per select). */
 static size_t x86_selects(const char *text)
@@ -1351,7 +1343,7 @@ static size_t x86_selects(const char *text)
             end++;
         labels += *end == ':';
     }
-    return occurrences(text, "\tcmov") + labels;
+    return count_occurrences(text, "\tcmov") + labels;
 }
 
 static bool pair_branch_case(anvil_arch_t arch, const char *absent, size_t most)
@@ -1379,7 +1371,7 @@ static bool pair_branch_case(anvil_arch_t arch, const char *absent, size_t most)
     anvil_build_ret(ctx, n);
     char *assembly = NULL;
     size_t length = 0;
-    bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && (!absent || occurrences(assembly, absent) <= most);
+    bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && (!absent || count_occurrences(assembly, absent) <= most);
     if (!valid && assembly)
         fprintf(stderr, "%s\n", assembly);
     free(assembly);
@@ -2329,7 +2321,7 @@ static void test_wide_multiply(void)
         bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && strstr(assembly, cases[c].expected) &&
                      (!cases[c].absent || !strstr(assembly, cases[c].absent)) && x86_selects(assembly) == cases[c].selects;
         if (valid && cases[c].arch == ANVIL_ARCH_X86 && cases[c].shape == WIDE_SELECTED_ZERO)
-            valid = occurrences(assembly, "\timull ") == 1;
+            valid = count_occurrences(assembly, "\timull ") == 1;
         char message[128];
         snprintf(message, sizeof(message), "arch %d shape %d: 64-bit product %s", (int)cases[c].arch, cases[c].shape, cases[c].expected);
         CHECK(valid, message);
@@ -3675,7 +3667,7 @@ static void test_systemz_arguments_in_place(void)
             valid = base && end && base < end && argument_address_loaded(assembly, line, base, displacement);
         } else if (valid) {
             /* Both arguments' values are loaded through R14. */
-            valid = occurrences(assembly, ",0(,R14)\n") == 2;
+            valid = count_occurrences(assembly, ",0(,R14)\n") == 2;
         }
         char message[128];
         snprintf(message, sizeof(message), "SystemZ arch %d cpu %d shape %d: the argument %s", (int)test->arch, (int)test->cpu, (int)shape,
@@ -3752,7 +3744,7 @@ static void test_systemz_widening_or_load(void)
     char *assembly = NULL;
     size_t length = 0;
     bool valid = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly &&
-                 (occurrences(assembly, "         ALGFR ") + occurrences(assembly, "         LLGFR ") + occurrences(assembly, "         LLGF  ")) >= 1;
+                 (count_occurrences(assembly, "         ALGFR ") + count_occurrences(assembly, "         LLGFR ") + count_occurrences(assembly, "         LLGF  ")) >= 1;
     CHECK(valid, "z/Architecture: a widened word added to a load is zero-extended");
     if (!valid && assembly)
         fprintf(stderr, "%s\n", assembly);

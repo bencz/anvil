@@ -2,6 +2,7 @@
  * Regression tests for the shared IBM mainframe -> MachineIR backend path.
  */
 
+#include "asm_text.h"
 #include <anvil/anvil.h>
 #include <anvil/anvil_machine.h>
 #include <anvil/anvil_mainframe_mir.h>
@@ -23,18 +24,6 @@ static int failures = 0;
 static void check_contains(const char *text, const char *needle, const char *msg)
 {
     CHECK(text && needle && strstr(text, needle) != NULL, msg);
-}
-
-static size_t count_occurrences(const char *text, const char *needle)
-{
-    size_t count = 0;
-    size_t needle_len = needle ? strlen(needle) : 0;
-    if (!text || needle_len == 0) return 0;
-    while ((text = strstr(text, needle)) != NULL) {
-        count++;
-        text += needle_len;
-    }
-    return count;
 }
 
 static int hlasm_dynamic_frame_size(const char *text)

@@ -34,18 +34,6 @@ static void check_not_contains(const char *text, const char *needle, const char 
     CHECK(text && needle && strstr(text, needle) == NULL, msg);
 }
 
-static size_t count_occurrences(const char *text, const char *needle)
-{
-    size_t count = 0;
-    size_t needle_len = needle ? strlen(needle) : 0;
-    if (!text || needle_len == 0) return 0;
-    while ((text = strstr(text, needle)) != NULL) {
-        count++;
-        text += needle_len;
-    }
-    return count;
-}
-
 static anvil_ctx_t *new_ppc_ctx(anvil_arch_t arch)
 {
     anvil_ctx_t *ctx = anvil_ctx_create();

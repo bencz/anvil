@@ -841,6 +841,135 @@ bool anvil_mir_counter_loops(const anvil_mir_func_t *mir, const anvil_mir_isel_f
     return true;
 }
 
+/* The integer operations lane_order_free passes lanes through, each lane
+ * of the result from the same lane of every operand. */
+static bool lane_wise(anvil_op_t op)
+{
+    switch (op) {
+    case ANVIL_OP_ADD:
+    case ANVIL_OP_SUB:
+    case ANVIL_OP_MUL:
+    case ANVIL_OP_AND:
+    case ANVIL_OP_OR:
+    case ANVIL_OP_XOR:
+    case ANVIL_OP_SHL:
+    case ANVIL_OP_SHR:
+    case ANVIL_OP_SAR:
+    case ANVIL_OP_NEG:
+    case ANVIL_OP_NOT:
+    case ANVIL_OP_SMIN:
+    case ANVIL_OP_SMAX:
+    case ANVIL_OP_UMIN:
+    case ANVIL_OP_UMAX:
+    case ANVIL_OP_SELECT:
+        return true;
+    default:
+        return anvil_op_is_compare(op);
+    }
+}
+
+static size_t order_root(size_t *parent, size_t vreg)
+{
+    while (parent[vreg] != vreg) {
+        parent[vreg] = parent[parent[vreg]];
+        vreg = parent[vreg];
+    }
+    return vreg;
+}
+
+enum { ORDER_WIDENED = 1, ORDER_KEPT = 2 };
+
+bool anvil_mir_lane_order_free(const anvil_mir_func_t *mir, unsigned unit_bits, bool *order_free)
+{
+    size_t count = anvil_mir_num_instrs(mir), vregs = anvil_mir_num_vregs(mir);
+    size_t *parent = malloc((vregs ? vregs : 1) * sizeof(*parent));
+    uint8_t *marks = calloc(vregs ? vregs : 1, sizeof(*marks));
+    if (!parent || !marks) {
+        free(parent);
+        free(marks);
+        return false;
+    }
+    for (size_t v = 0; v < vregs; v++)
+        parent[v] = v;
+    for (size_t i = 0; i < count; i++)
+        order_free[i] = false;
+    /* The vregs each instruction joins (one web), or marks. */
+    for (size_t i = 0; i < count; i++) {
+        anvil_mir_instr_info_t info;
+        if (!anvil_mir_get_instr_info(mir, i, &info))
+            continue;
+        const anvil_mir_vreg_info_t *def = info.def != ANVIL_MIR_NO_VREG ? anvil_mir_get_vreg_info(mir, info.def) : NULL;
+        bool vector_def = def && def->reg_class == ANVIL_MIR_REG_VECTOR;
+        bool lanes_fit = info.op == ANVIL_MIR_OP_VECTOR && info.imm > 0 && info.imm <= (int64_t)unit_bits && unit_bits % (uint64_t)info.imm == 0;
+        bool joins = false, widens = false, reads_freely = false, uniform = false;
+        if (info.op == ANVIL_MIR_OP_COPY) {
+            joins = vector_def;
+        } else if (info.op == ANVIL_MIR_OP_VECTOR) {
+            bool integer_extension = info.ir_op == ANVIL_OP_SEXT || info.ir_op == ANVIL_OP_ZEXT;
+            bool widening = info.vector_shape == ANVIL_VECTOR_SHAPE_WIDEN_LOW || info.vector_shape == ANVIL_VECTOR_SHAPE_WIDEN_HIGH;
+            uniform = info.ir_op == ANVIL_OP_SPLAT;
+            widens = widening && integer_extension && lanes_fit;
+            reads_freely = anvil_op_is_reduction(info.ir_op) && info.ir_op != ANVIL_OP_REDUCE_FADD && info.widening == 0;
+            /* A dot product sums the products of each group of `widening`
+             * lanes into one lane of the accumulator's width (`imm`). */
+            joins = vector_def && info.vector_shape == ANVIL_VECTOR_SHAPE_LANES &&
+                    ((anvil_op_is_dot(info.ir_op) && lanes_fit) || (lane_wise(info.ir_op) && info.widening == 0));
+        }
+        if (uniform || reads_freely)
+            continue;
+        if (widens) {
+            marks[info.def] |= ORDER_WIDENED;
+            anvil_mir_vreg_t source = anvil_mir_get_instr_use(mir, i, 0);
+            if (source != ANVIL_MIR_NO_VREG)
+                marks[source] |= ORDER_KEPT;
+            continue;
+        }
+        for (size_t u = 0; u < info.num_uses; u++) {
+            anvil_mir_vreg_t use = anvil_mir_get_instr_use(mir, i, u);
+            const anvil_mir_vreg_info_t *used = use != ANVIL_MIR_NO_VREG ? anvil_mir_get_vreg_info(mir, use) : NULL;
+            if (!used || used->reg_class != ANVIL_MIR_REG_VECTOR)
+                continue;
+            if (joins)
+                parent[order_root(parent, use)] = order_root(parent, info.def);
+            else
+                marks[use] |= ORDER_KEPT;
+        }
+        if (vector_def && !joins)
+            marks[info.def] |= ORDER_KEPT;
+    }
+    /* A vector with no definition here (a parameter, any live-in) enters
+     * in the register order, as does one a definition above keeps. */
+    bool *defined = calloc(vregs ? vregs : 1, sizeof(*defined));
+    if (!defined) {
+        free(parent);
+        free(marks);
+        return false;
+    }
+    for (size_t i = 0; i < count; i++) {
+        anvil_mir_instr_info_t info;
+        if (anvil_mir_get_instr_info(mir, i, &info) && info.def != ANVIL_MIR_NO_VREG && info.def < vregs)
+            defined[info.def] = true;
+    }
+    for (size_t v = 0; v < vregs; v++) {
+        const anvil_mir_vreg_info_t *vreg = anvil_mir_get_vreg_info(mir, (anvil_mir_vreg_t)v);
+        if (vreg && vreg->reg_class == ANVIL_MIR_REG_VECTOR && (vreg->is_live_in || !defined[v]))
+            marks[v] |= ORDER_KEPT;
+    }
+    free(defined);
+    for (size_t v = 0; v < vregs; v++)
+        marks[order_root(parent, v)] |= marks[v];
+    for (size_t i = 0; i < count; i++) {
+        anvil_mir_instr_info_t info;
+        if (!anvil_mir_get_instr_info(mir, i, &info) || info.op != ANVIL_MIR_OP_VECTOR || info.def == ANVIL_MIR_NO_VREG ||
+            (info.vector_shape != ANVIL_VECTOR_SHAPE_WIDEN_LOW && info.vector_shape != ANVIL_VECTOR_SHAPE_WIDEN_HIGH))
+            continue;
+        order_free[i] = (marks[order_root(parent, info.def)] & (ORDER_WIDENED | ORDER_KEPT)) == ORDER_WIDENED;
+    }
+    free(parent);
+    free(marks);
+    return true;
+}
+
 anvil_mir_vreg_t anvil_mir_counter_negated(const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
 {
     if (info->op != ANVIL_MIR_OP_NEG || info->num_uses != 1 || info->def == ANVIL_MIR_NO_VREG)

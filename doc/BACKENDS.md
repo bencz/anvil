@@ -725,6 +725,23 @@ register 77 + n, the numbering of ELFv2's table, which GCC, LLVM and
 libgcc's unwinder use in every PowerPC ELF ABI), and restores it with
 `lxvd2x`. VRSAVE is not maintained,
 as LLVM does not on Linux.
+On little-endian, vector registers hold the `lxvd2x` lane order, each
+doubleword's lanes in memory order but the two doublewords swapped; a lane
+widening (`vupkhsb` and the like, big-endian forms) swaps the doublewords
+of its result back to that order with `xxpermdi`. Where the widened lanes
+need no order, the swap is left out: `anvil_mir_lane_order_free`
+(`src/backend/common/mir_isel.h`) marks the widenings whose results reach,
+through copies, integer lane-wise operations and dot products, only other
+such results and uniform vectors, and end in integer reductions of every
+lane, so the lanes all stay in one doubleword-swapped order, each meets its
+own partners and the sums are those of the same lanes (the idea of LLVM's
+PPCVSXSwapRemoval). A web that also holds a load, a store, an extract, an
+FP operation, a call's result, a parameter or any other vector with no
+definition in the function keeps its swaps. `dot8`'s loop on POWER8 loses eight
+`xxpermdi`, 26 instructions per 32 bytes to 18. Big-endian PowerPC and the
+other targets keep the register lane order of memory and print no such
+fixup, so they have no use for the fact. A splat of the integer zero clears
+the register with `vxor` instead of moving a zero in from a GPR.
 With `ANVIL_FEATURE_PPC_PCREL` (POWER10) the ELFv2 ABI ops (`abi/elfv2.c`)
 print PC-relative code as the ELFv2 ABI 1.5 defines it: no TOC pointer is
 set up at the global entry; a function that calls says `.localentry name,

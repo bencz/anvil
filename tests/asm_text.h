@@ -25,6 +25,16 @@ static inline size_t count_lines(const char *text, const char *start, const char
     return count;
 }
 
+/* How many times `needle` occurs in `text`, apart from each other (0 for a
+ * NULL text or an empty needle). */
+static inline size_t count_occurrences(const char *text, const char *needle)
+{
+    size_t count = 0, length = needle ? strlen(needle) : 0;
+    for (const char *at = text && length ? strstr(text, needle) : NULL; at; at = strstr(at + length, needle))
+        count++;
+    return count;
+}
+
 /* Whether a line of `text` starts with `start` and holds `holding`. */
 static inline bool has_line(const char *text, const char *start, const char *holding)
 {
