@@ -44,7 +44,9 @@ void anvil_dump_global(FILE *out, anvil_global_t *global);
 void anvil_dump_module(FILE *out, anvil_module_t *mod);
 
 /* After register allocation, write each function's MachineIR with its
- * assignments to `out` (anvil_mir_dump_func); NULL turns it off. */
+ * assignments to `out` (anvil_mir_dump_func), after a line
+ * "; scheduled after allocation" when the scheduling after allocation gave
+ * it a new order; NULL turns it off. */
 void anvil_ctx_set_mir_dump(anvil_ctx_t *ctx, FILE *out);
 
 /* ============================================================================

@@ -541,7 +541,6 @@ static bool compare_takes_immediate(const x86_gas_t *gas, int bytes, anvil_mir_o
     return !x86_tuning_immediate_stalls(gas->length_changing_prefixes, bytes, compare_immediate(gas, bytes, imm, &op), false);
 }
 
-
 /* Whether the integer operation `op` takes its constant left operand as
  * the immediate (c OP x printed as x OP c), given whether its right
  * operand is in place (`right_in_place`: an immediate, in no register):

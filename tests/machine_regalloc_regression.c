@@ -9,6 +9,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 #include "asm_text.h"
 
@@ -2222,8 +2225,28 @@ static void test_select_compares_are_registerless(void)
  * edge.  Copies sit in landing blocks of the conditional edges, so the path
  * that skips the loop runs none.  A constant recomputed in one instruction
  * (shape 2) stays as it is. */
+/* Whether every value from `first` on, the ones the allocation added
+ * (loop-split copies, reload and spill temporaries), carries only its class
+ * and register: not live in, not known extended, no fixed register beyond
+ * the one it was given. */
+static bool added_values_are_clean(const anvil_mir_func_t *fn, size_t first)
+{
+    for (size_t v = first; v < anvil_mir_num_vregs(fn); v++) {
+        const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(fn, (anvil_mir_vreg_t)v);
+        if (!info || info->is_live_in || info->registerless || info->extended_bits != 0 || info->extended_signed ||
+            (!info->has_fixed_reg && info->fixed_phys_reg != -1))
+            return false;
+    }
+    return true;
+}
+
 static void test_spilled_values_keep_registers_in_loops(void)
 {
+#ifdef __GLIBC__
+    /* Fresh and freed heap memory is filled, so a field the allocation
+     * leaves unset in a value it adds is not zero by chance. */
+    mallopt(M_PERTURB, 0xa5);
+#endif
     for (int shape = 0; shape < 3; shape++) {
         anvil_mir_func_t *fn = anvil_mir_func_create("mir_loop_split");
         anvil_mir_block_t entry = anvil_mir_current_block(fn), guard = anvil_mir_add_block(fn, "guard"), body = anvil_mir_add_block(fn, "body"),
@@ -2255,7 +2278,9 @@ static void test_spilled_values_keep_registers_in_loops(void)
         anvil_regalloc_class_config_t configs[] = {{.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 4, .phys_regs = alloc_regs}};
         anvil_regalloc_class_config_t scratch[] = {{.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 2, .phys_regs = scratch_regs}};
         char error[256] = {0};
+        size_t values = anvil_mir_num_vregs(fn);
         CHECK(anvil_regalloc_allocate(fn, configs, 1, scratch, 1) && anvil_mir_verify(fn, error, sizeof(error)), "loop-split MIR allocates and verifies");
+        CHECK(anvil_mir_num_vregs(fn) > values && added_values_are_clean(fn, values), "the values the allocation adds carry no stale facts");
         /* The loop: the block that branches to itself. */
         anvil_mir_block_t loop = ANVIL_MIR_NO_BLOCK;
         size_t in_loop = 0, recomputed = 0, stores_outside = 0, guard_spills = 0, landing = 0;
@@ -2289,6 +2314,9 @@ static void test_spilled_values_keep_registers_in_loops(void)
                       stores_outside == (size_t)(shape == 1), message);
         anvil_mir_func_destroy(fn);
     }
+#ifdef __GLIBC__
+    mallopt(M_PERTURB, 0);
+#endif
 }
 
 /* Runs a function of moves, adds, subtracts, compares and branches with
@@ -3335,6 +3363,37 @@ static void test_frame_addresses_leave_loops_without_calls(void)
     }
 }
 
+/* v, fixed in register 3, lives across an instruction whose printer
+ * scratch is register 3 (the printer would overwrite v): the allocation
+ * refuses it; across scratch in register 4, or read from register 3 as the
+ * operand register of the instruction whose scratch it is, the allocation
+ * succeeds and verifies. */
+static void test_fixed_values_in_printer_scratch(void)
+{
+    for (int shape = 0; shape < 3; shape++) {
+        anvil_mir_func_t *fn = anvil_mir_func_create("mir_scratch_verify");
+        anvil_mir_vreg_t v = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64), a = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t b = anvil_mir_add_vreg_ex(fn, ANVIL_MIR_REG_GPR, 64);
+        anvil_mir_vreg_t av[] = {a, v}, bv[] = {b, v};
+        int regs[] = {0, 1, 2, 3, 4};
+        anvil_regalloc_class_config_t configs[] = {{.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = 5, .phys_regs = regs}};
+        bool ok = anvil_mir_set_fixed_reg(fn, v, 3) && anvil_mir_set_live_in(fn, v, true) && anvil_mir_add_instr_imm(fn, ANVIL_MIR_OP_MOV, a, 5) &&
+                  anvil_mir_set_instr_scratch(fn, 0, ANVIL_MIR_REG_GPR, UINT64_C(1) << (shape == 0 ? 3 : 4)) &&
+                  anvil_mir_add_instr(fn, ANVIL_MIR_OP_ADD, b, av, 2) &&
+                  (shape != 2 || (anvil_mir_set_instr_scratch(fn, 1, ANVIL_MIR_REG_GPR, UINT64_C(1) << 3) && anvil_mir_set_instr_operand_reg(fn, 1, 1, 3))) &&
+                  anvil_mir_add_instr(fn, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, bv, 1);
+        CHECK(ok, "printer-scratch verification MIR should build");
+        char error[256] = {0};
+        bool allocated = anvil_regalloc_allocate(fn, configs, 1, configs, 0);
+        bool valid = allocated && anvil_mir_verify(fn, error, sizeof(error));
+        if (shape == 0)
+            CHECK(!allocated, "a fixed value live across its register's printer scratch is refused");
+        else
+            CHECK(valid, shape == 1 ? "printer scratch in another register verifies" : "an operand read from its reader's scratch register verifies");
+        anvil_mir_func_destroy(fn);
+    }
+}
+
 /* q = a / b with the printer's result in register 3 (among its scratch
  * registers): the allocator gives q register 3, which saves the copy out. */
 static void test_results_born_in_a_fixed_register_take_it(void)
@@ -3508,6 +3567,7 @@ int main(void)
     test_unbundled_select_compare_gets_a_register();
     test_select_compares_are_registerless();
     test_spilled_values_keep_registers_in_loops();
+    test_fixed_values_in_printer_scratch();
     test_loop_splits_on_irregular_shapes();
     test_hex_loop_keeps_its_values_in_registers();
     test_systemz_arguments_survive_calls();

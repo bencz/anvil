@@ -11,9 +11,9 @@
  * stays behind a store through a pointer it may share; pressure rises past the source
  * order's peak only into registers the function need not save; the order
  * is deterministic; a failed allocation leaves the function as it was;
- * and modules
- * compile on every target with scheduling forced on and off, an in-order
- * ARM64 core reordering a load. */
+ * modules compile on every target with scheduling forced on and off, an
+ * in-order ARM64 core reordering a load; and every in-order model, through
+ * its backend, takes a new order after allocation. */
 #include "anvil/anvil_arm64_mir.h"
 #include "anvil/anvil_internal.h"
 #include "anvil/anvil_machine.h"
@@ -565,6 +565,94 @@ static void shared_countdown(void)
     }
 }
 
+/* Forty loads, more than any target's registers, and quotients,
+ * remainders, products and conversions through doubles of them, summed,
+ * compiled for `cpu` by default scheduling with the MachineIR dump in
+ * `dump`: whether code generation succeeded. */
+static bool compile_divisions(anvil_arch_t arch, anvil_cpu_model_t cpu, char **assembly, char **dump)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    *assembly = NULL;
+    *dump = NULL;
+    if (!ctx)
+        return false;
+    anvil_ctx_set_cpu(ctx, cpu);
+    anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+    size_t dump_size = 0;
+    FILE *out = open_memstream(dump, &dump_size);
+    if (!out) {
+        anvil_ctx_destroy(ctx);
+        return false;
+    }
+    anvil_ctx_set_mir_dump(ctx, out);
+    anvil_type_t *i32 = anvil_type_i32(ctx), *ptr = anvil_type_ptr(ctx, i32), *f64 = anvil_type_f64(ctx);
+    anvil_type_t *params[2] = {ptr, i32};
+    anvil_module_t *module = anvil_module_create(ctx, "divisions");
+    anvil_func_t *func = anvil_func_create(module, "mix", anvil_type_func(ctx, i32, params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_value_t *p = anvil_func_get_param(func, 0), *divisor = anvil_func_get_param(func, 1);
+    anvil_set_insert_point(ctx, func->entry);
+    enum { VALUES = 40 };
+    anvil_value_t *values[VALUES], *sum = anvil_const_i32(ctx, 0);
+    for (int k = 0; k < VALUES; k++) {
+        anvil_value_t *index = anvil_const_i32(ctx, k);
+        values[k] = anvil_build_load(ctx, i32, anvil_build_gep(ctx, i32, p, &index, 1, "pk"), "v");
+    }
+    for (int k = 0; k < VALUES; k++) {
+        anvil_value_t *next = values[(k + 1) % VALUES];
+        anvil_value_t *half = anvil_build_fmul(ctx, anvil_build_sitofp(ctx, values[k], f64, "d"), anvil_const_f64(ctx, 0.5), "h");
+        anvil_value_t *term = k % 4 == 0   ? anvil_build_sdiv(ctx, values[k], divisor, "q")
+                              : k % 4 == 1 ? anvil_build_smod(ctx, values[k], anvil_build_or(ctx, next, anvil_const_i32(ctx, 1), "odd"), "r")
+                              : k % 4 == 2 ? anvil_build_mul(ctx, values[k], next, "m")
+                                           : anvil_build_fptosi(ctx, half, i32, "c");
+        sum = anvil_build_add(ctx, anvil_build_xor(ctx, sum, term, "x"), values[(k + 5) % VALUES], "s");
+    }
+    anvil_build_ret(ctx, sum);
+    size_t length = 0;
+    bool generated = anvil_module_codegen(module, assembly, &length) == ANVIL_OK;
+    fclose(out);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return generated;
+}
+
+/* Whether `dump` marks every function scheduled after allocation and
+ * moves spill code. */
+static bool rescheduled_spills(const char *dump)
+{
+    return dump && strstr(dump, "; scheduled after allocation\n") && strstr(dump, "SPILL_");
+}
+
+/* Every in-order model, by default scheduling through its backend (x86's
+ * division registers, SystemZ's even-odd pairs, PowerPC's conversion
+ * temporaries, the spill code), takes a new order after allocation,
+ * verified again, and gives one output for one input. */
+static void allocated_targets(void)
+{
+    static const anvil_arch_t arches[] = {ANVIL_ARCH_X86,   ANVIL_ARCH_X86_64, ANVIL_ARCH_S370,  ANVIL_ARCH_S370_XA, ANVIL_ARCH_S390,
+                                          ANVIL_ARCH_ZARCH, ANVIL_ARCH_PPC32,  ANVIL_ARCH_PPC64, ANVIL_ARCH_PPC64LE, ANVIL_ARCH_ARM64};
+    size_t tested = 0;
+    for (size_t a = 0; a < sizeof(arches) / sizeof(arches[0]); a++) {
+        for (int index = 0; index < ANVIL_CPU_COUNT; index++) {
+            anvil_cpu_model_t cpu = (anvil_cpu_model_t)index, found;
+            const anvil_sched_model_t *model = anvil_cpu_sched_model(cpu);
+            const char *name = anvil_cpu_model_name(cpu);
+            if (!model || !model->in_order || !name || !anvil_cpu_model_lookup(arches[a], name, &found) || found != cpu)
+                continue;
+            tested++;
+            char *assembly = NULL, *dump = NULL, *again = NULL, *again_dump = NULL;
+            bool ok = compile_divisions(arches[a], cpu, &assembly, &dump) && compile_divisions(arches[a], cpu, &again, &again_dump);
+            char message[112];
+            snprintf(message, sizeof(message), "a new order after allocation, spill code included (%s, arch %d)", name, (int)arches[a]);
+            CHECK(ok && rescheduled_spills(dump) && rescheduled_spills(again_dump) && strcmp(assembly, again) == 0, message);
+            free(assembly);
+            free(dump);
+            free(again);
+            free(again_dump);
+        }
+    }
+    CHECK(tested > 0, "in-order models compiled through their backends");
+}
+
 /* The context's allocation countdown reaches the MachineIR passes (the
  * scheduler, its driver's glue, the flag-reader gathering): code
  * generation for an in-order default, failed at each allocation in turn,
@@ -746,16 +834,18 @@ static anvil_mir_schedule_target_t declared(int pool)
 }
 
 /* The shadow shape allocated with the loads' results in registers `a_reg`
- * and `c_reg` (-1: the allocator's choice): whether the second load rose
- * past the first one's reader once scheduled after allocation (and the
- * pass said so). */
-static bool allocated_rises(int a_reg, int c_reg, anvil_cpu_model_t cpu, bool *ok)
+ * and `c_reg` (-1: the allocator's choice) and the second load's printer
+ * scratch in `scratch_reg` (-1: none): whether that load rose past the
+ * first one's reader once scheduled after allocation (and the pass said
+ * so). */
+static bool allocated_rises(int a_reg, int c_reg, int scratch_reg, anvil_cpu_model_t cpu, bool *ok)
 {
     built_t built = build(SHAPE_SHADOW, false, false);
     *ok = built.func != NULL;
     if (!built.func)
         return false;
     *ok = (a_reg < 0 || anvil_mir_set_fixed_reg(built.func, built.a, a_reg)) && (c_reg < 0 || anvil_mir_set_fixed_reg(built.func, built.c, c_reg)) &&
+          (scratch_reg < 0 || anvil_mir_set_instr_scratch(built.func, load_through(built.func, built.q), ANVIL_MIR_REG_GPR, UINT64_C(1) << scratch_reg)) &&
           allocate(built.func, 16);
     size_t first = load_through(built.func, built.p), second = load_through(built.func, built.q);
     anvil_mir_func_set_sched_model(built.func, anvil_cpu_sched_model(cpu));
@@ -770,18 +860,21 @@ static bool allocated_rises(int a_reg, int c_reg, anvil_cpu_model_t cpu, bool *o
 
 /* After allocation the registers order the instructions: the second load
  * rises into the first one's shadow in a register of its own, not into
- * the register the first load's reader still reads, nor from a register
- * the printer may write undeclared, nor for an out-of-order model. */
+ * the register the first load's reader still reads, nor over it with
+ * printer scratch in that register, nor from a register the printer may
+ * write undeclared, nor for an out-of-order model. */
 static void allocated(void)
 {
     bool ok;
-    bool rose = allocated_rises(6, 7, ANVIL_CPU_ARM64_CORTEX_A53, &ok);
+    bool rose = allocated_rises(6, 7, -1, ANVIL_CPU_ARM64_CORTEX_A53, &ok);
     CHECK(ok && rose, "after allocation a load in a register of its own rises into the shadow");
-    rose = allocated_rises(6, 6, ANVIL_CPU_ARM64_CORTEX_A53, &ok);
+    rose = allocated_rises(6, 6, -1, ANVIL_CPU_ARM64_CORTEX_A53, &ok);
     CHECK(ok && !rose, "a load stays behind the reader of the register it overwrites");
-    rose = allocated_rises(6, 20, ANVIL_CPU_ARM64_CORTEX_A53, &ok);
+    rose = allocated_rises(6, 7, 6, ANVIL_CPU_ARM64_CORTEX_A53, &ok);
+    CHECK(ok && !rose, "a load stays behind the reader of the register its printer scratch overwrites");
+    rose = allocated_rises(6, 20, -1, ANVIL_CPU_ARM64_CORTEX_A53, &ok);
     CHECK(ok && !rose, "a value in an undeclared register keeps its instruction in place");
-    rose = allocated_rises(6, 7, ANVIL_CPU_ARM64_CORTEX_A72, &ok);
+    rose = allocated_rises(6, 7, -1, ANVIL_CPU_ARM64_CORTEX_A72, &ok);
     CHECK(ok && !rose, "no scheduling after allocation for an out-of-order model");
 }
 
@@ -965,6 +1058,7 @@ int main(void)
     targets();
     context_failure();
     shared_countdown();
+    allocated_targets();
     if (failures) {
         fprintf(stderr, "schedule_regression: %d failure(s)\n", failures);
         return 1;

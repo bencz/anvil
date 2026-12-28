@@ -1297,7 +1297,8 @@ model only)  ->  verify-legal (when an order changed)
   when the model counts fewer cycles, and when a region took a new order
   (the pass's `changed`) the allocation is verified again
   (`anvil_mir_verify_registers` through the target's check) before
-  printing.
+  printing, and the MachineIR dump (`anvil_ctx_set_mir_dump`) marks the
+  function `; scheduled after allocation`.
 - **Flag-reader gathering** (`anvil_mir_gather_flag_readers`, called by
   each printer before the registerless marking with its
   `anvil_mir_keeps_flags_fn`): each instruction between a compare and its

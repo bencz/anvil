@@ -288,9 +288,14 @@ bool anvil_mir_verify_legal(const anvil_mir_legal_target_t *target, const anvil_
     return true;
 }
 
-static bool mir_dump_allocated(const anvil_mir_func_t *mir)
+/* The allocated function, marked when the scheduling after allocation
+ * gave it a new order. */
+static bool mir_dump_allocated(const anvil_mir_func_t *mir, bool rescheduled)
 {
-    anvil_mir_dump_func(anvil_mir_func_dump(mir), mir);
+    FILE *out = anvil_mir_func_dump(mir);
+    if (out && rescheduled)
+        fprintf(out, "; scheduled after allocation\n");
+    anvil_mir_dump_func(out, mir);
     return true;
 }
 
@@ -338,7 +343,7 @@ static bool mir_schedule(anvil_mir_func_t *mir, const anvil_mir_allocation_t *ta
  * printer writes only where an instruction declares it are the pool and
  * the spill scratch that says so.  The allocation is verified again when
  * an order changed. */
-static bool mir_schedule_allocated(anvil_mir_func_t *mir, const anvil_mir_allocation_t *target)
+static bool mir_schedule_allocated(anvil_mir_func_t *mir, const anvil_mir_allocation_t *target, bool *changed)
 {
     if (!anvil_mir_func_sched_model(mir))
         return true;
@@ -349,13 +354,13 @@ static bool mir_schedule_allocated(anvil_mir_func_t *mir, const anvil_mir_alloca
         if ((size_t)config->reg_class < ANVIL_MIR_REG_CLASS_COUNT && (pool || config->printer_declares_writes))
             schedule.declared[config->reg_class] |= anvil_regalloc_config_mask(config);
     }
-    bool changed = false;
-    return mir_schedule_glued(mir, target, &schedule, true, &changed) && (!changed || target->verify(mir, target->user));
+    return mir_schedule_glued(mir, target, &schedule, true, changed) && (!*changed || target->verify(mir, target->user));
 }
 
 bool anvil_mir_allocate(anvil_mir_func_t *mir, const anvil_mir_allocation_t *target)
 {
     const void *user = target->user;
+    bool rescheduled = false;
     anvil_mir_func_set_incoming_args_reloadable(mir, target->incoming_args_reloadable);
     anvil_mir_func_set_recompute_costs(mir, target->expensive_constant, target->mir_user, target->symbol_addresses_expensive);
     anvil_mir_func_set_frame_reach(mir, target->frame_reach);
@@ -366,5 +371,5 @@ bool anvil_mir_allocate(anvil_mir_func_t *mir, const anvil_mir_allocation_t *tar
            (!target->annotate_printer || target->annotate_printer(mir, user)) && anvil_mir_materialize_frame_addresses(mir) &&
            target->verify(mir, user) && target->mark_registerless(mir, user) && anvil_mir_hoist_materialized_constants(mir) && anvil_mir_merge_block_constants(mir) &&
            anvil_regalloc_allocate(mir, target->configs, target->num_configs, target->scratch_configs, target->num_scratch_configs) && target->verify(mir, user) &&
-           mir_schedule_allocated(mir, target) && mir_dump_allocated(mir);
+           mir_schedule_allocated(mir, target, &rescheduled) && mir_dump_allocated(mir, rescheduled);
 }
