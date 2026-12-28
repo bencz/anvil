@@ -39,6 +39,17 @@ typedef struct
     /* An unnamed bit-field's declared type raises the record's alignment
      * as a named one does (AAPCS64; elsewhere it is only padding). */
     bool unnamed_bitfields_align;
+    /* A bit-field's declared type neither keeps it within one of its
+     * alignment units nor aligns the record: it starts where the member
+     * before ended (GCC's m68k, which does not define
+     * PCC_BITFIELD_TYPE_MATTERS).  A zero-width one then moves to a
+     * boundary of empty_bitfield_align bytes whatever its type and aligns
+     * the record to it (GCC's EMPTY_FIELD_BOUNDARY), and one as wide as an
+     * integer type (8, 16, 32 or 64 bits) at a multiple of that type's
+     * alignment, named or not, is laid out as such an integer, aligning the
+     * record. */
+    bool bitfield_type_ignored;
+    size_t empty_bitfield_align;
     /* A volatile bit-field is read and written through the naturally
      * aligned unit of its declared type holding it, where no other member
      * shares that unit (AAPCS64 8.1.8.5). */

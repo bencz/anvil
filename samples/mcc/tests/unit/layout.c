@@ -161,7 +161,9 @@ static int check_arch(mcc_arch_t mcc_arch, anvil_arch_t anvil_arch)
      * unsigned unit at byte 0 and starts at the next one (byte 4); under
      * #pragma pack(1) it starts right after a, at bit 12.  In Microsoft's
      * rules a starts a unit of its own after c (byte 4, or 1 under pack 1)
-     * and b the next one. */
+     * and b the next one.  Where the declared type is ignored (m68k), b
+     * starts right after a, as under pack(1), and the record is aligned by
+     * its char alone. */
     mcc_struct_field_t bits[3] = {0};
     bits[0].name = "c";
     bits[0].type = mcc_type_char(types);
@@ -177,17 +179,19 @@ static int check_arch(mcc_arch_t mcc_arch, anvil_arch_t anvil_arch)
     bits[2].type = mcc_type_bitfield(types, mcc_type_uint(types), 30);
     mcc_type_t bit_record = {0};
     bit_record.kind = TYPE_STRUCT;
-    bool ms = types->ms_bitfields;
+    bool ms = types->ms_bitfields, ignored = types->bitfield_type_ignored;
     CHECK(mcc_type_complete_struct(types, &bit_record, bits, 3, 0) && bits[1].bit_offset == (ms ? 32u : 8u) &&
-          bits[2].bit_offset == (ms ? 64u : 32u) && bit_record.size == (ms ? 12u : 8u) && bit_record.align == 4, 24);
+          bits[2].bit_offset == (ms ? 64u : ignored ? 12u : 32u) && bit_record.size == (ms ? 12u : ignored ? 6u : 8u) &&
+          bit_record.align == (ignored ? 1u : 4u), 24);
     mcc_type_t packed_record = {0};
     packed_record.kind = TYPE_STRUCT;
     CHECK(mcc_type_complete_struct(types, &packed_record, bits, 3, 1) && bits[1].bit_offset == 8 && bits[2].bit_offset == (ms ? 40u : 12u) &&
           packed_record.size == (ms ? 9u : 6u) && packed_record.align == 1 && mcc_type_promote(types, bits[1].type) == mcc_type_int(types) &&
           mcc_type_promote(types, mcc_type_bitfield(types, mcc_type_uint(types), 32)) == mcc_type_uint(types), 27);
     /* { char a : 3; int : 0; char c; }: the zero-width field moves c to
-     * byte 4 everywhere; it aligns the record only where an unnamed
-     * bit-field does (Microsoft's rules, AAPCS64). */
+     * the next boundary of an int (byte 4, byte 2 on m68k); it aligns the
+     * record only where an unnamed bit-field does (Microsoft's rules,
+     * AAPCS64) or where the declared type is ignored but for it. */
     mcc_struct_field_t zero[3] = {0};
     zero[0].name = "a";
     zero[0].is_bitfield = true;
@@ -201,17 +205,49 @@ static int check_arch(mcc_arch_t mcc_arch, anvil_arch_t anvil_arch)
     zero[2].type = mcc_type_char(types);
     mcc_type_t zero_record = {0};
     zero_record.kind = TYPE_STRUCT;
-    bool unnamed_aligns = types->ms_bitfields || types->unnamed_bitfields_align;
-    CHECK(mcc_type_complete_struct(types, &zero_record, zero, 3, 0) && zero[2].offset == 4 && zero_record.size == (unnamed_aligns ? 8u : 5u) &&
-          zero_record.align == (unnamed_aligns ? 4u : 1u), 28);
+    bool unnamed_aligns = types->ms_bitfields || types->unnamed_bitfields_align || ignored;
+    size_t int_align = mcc_type_alignof(mcc_type_int(types)), llong_align = mcc_type_alignof(mcc_type_llong(types));
+    CHECK(mcc_type_complete_struct(types, &zero_record, zero, 3, 0) && zero[2].offset == int_align &&
+          zero_record.size == (unnamed_aligns ? align_up(int_align + 1, int_align) : int_align + 1) && zero_record.align == (unnamed_aligns ? int_align : 1u),
+          28);
     /* union { int a : 3; long long : 0; char c; }: in Microsoft's rules
      * the zero-width field after a bit-field takes its type's size, in
-     * AAPCS64 it aligns the union. */
+     * AAPCS64 and on m68k it aligns the union. */
     mcc_type_t zero_union = {0};
     zero_union.kind = TYPE_UNION;
     zero[0].type = mcc_type_bitfield(types, mcc_type_int(types), 3);
     zero[1].type = mcc_type_bitfield(types, mcc_type_llong(types), 0);
-    CHECK(mcc_type_complete_union(types, &zero_union, zero, 3, 0) && zero_union.size == (unnamed_aligns ? 8u : 4u), 29);
+    CHECK(mcc_type_complete_union(types, &zero_union, zero, 3, 0) &&
+          zero_union.size == (types->ms_bitfields || types->unnamed_bitfields_align ? 8u : ignored ? llong_align : 4u), 29);
+    if (ignored) {
+        /* GCC's m68k: { char c; char : 0; char d; } is 4 bytes aligned to 2
+         * (a zero-width field moves to EMPTY_FIELD_BOUNDARY whatever its type
+         * and aligns the record); { short a : 16; char b; } is 4 aligned to
+         * 2 (a whole short at a short's alignment is laid out as one). */
+        mcc_struct_field_t empty[3] = {0};
+        empty[0].name = "c";
+        empty[0].type = mcc_type_char(types);
+        empty[0].next = &empty[1];
+        empty[1].is_bitfield = true;
+        empty[1].type = mcc_type_bitfield(types, mcc_type_char(types), 0);
+        empty[1].next = &empty[2];
+        empty[2].name = "d";
+        empty[2].type = mcc_type_char(types);
+        mcc_type_t empty_record = {0};
+        empty_record.kind = TYPE_STRUCT;
+        CHECK(mcc_type_complete_struct(types, &empty_record, empty, 3, 0) && empty[2].offset == 2 && empty_record.size == 4 && empty_record.align == 2, 30);
+        mcc_struct_field_t whole[2] = {0};
+        whole[0].name = "a";
+        whole[0].is_bitfield = true;
+        whole[0].bitfield_width = 16;
+        whole[0].type = mcc_type_bitfield(types, mcc_type_short(types), 16);
+        whole[0].next = &whole[1];
+        whole[1].name = "b";
+        whole[1].type = mcc_type_char(types);
+        mcc_type_t whole_record = {0};
+        whole_record.kind = TYPE_STRUCT;
+        CHECK(mcc_type_complete_struct(types, &whole_record, whole, 2, 0) && whole[1].offset == 2 && whole_record.size == 4 && whole_record.align == 2, 31);
+    }
     CHECK(mcc_type_array(types, mcc_type_void(types), 4) == NULL, 25);
     mcc_struct_field_t void_field = {0};
     void_field.type = mcc_type_void(types);

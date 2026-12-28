@@ -231,6 +231,8 @@ typedef struct mcc_type_context {
     /* Bit-field layout rules of the target's C ABI (mcc_target_model_t). */
     bool ms_bitfields;
     bool unnamed_bitfields_align;
+    bool bitfield_type_ignored;
+    size_t empty_bitfield_align;
     bool volatile_bitfield_containers;
     
     /* Cached primitive types */

@@ -1194,7 +1194,21 @@ one after a bit-field moves the next member to a boundary of its type (the
 MinGW compilers differ from cl for a zero-width bit-field in a union, where cl
 gives it its type's size, and under `#pragma pack`, which cl lets cap its
 alignment); AAPCS64's unnamed bit-fields align the record
-(`unnamed_bitfields_align`). The `#pragma pack` value in effect where the
+(`unnamed_bitfields_align`); GCC's m68k ignores a bit-field's declared type
+(`bitfield_type_ignored`: no `PCC_BITFIELD_TYPE_MATTERS`), so a bit-field
+starts where the member before ended, crossing any boundary (`struct {
+char c; unsigned a : 4, b : 30; }` is 6 bytes aligned to 1 there); a
+zero-width one moves to `empty_bitfield_align` bytes (GCC's
+`EMPTY_FIELD_BOUNDARY`, 16 bits on m68k) whatever its type and aligns the
+record, and one as wide as an integer type (8, 16, 32 or 64 bits) at a
+multiple of that type's alignment, named or not, aligns the record as that
+integer would (`struct { int x : 16; }` is 2 bytes aligned to 2, and so is
+`union { char c; int : 16; }`; `struct { char a; int : 16; }`, whose field
+starts at byte 1, stays 3 bytes aligned to 1). Exec
+`bitfield_layout_c99` prints such records against the reference compiler,
+and `tests/bitfield_layout_fuzz.py` compares random records with it under
+qemu, through the rows of `tests/run_qemu.py`. The
+`#pragma pack` value in effect where the
 definition's `{` stands caps every member's alignment (`_Alignas` included)
 and lets a bit-field cross its type's boundaries. A big-endian target
 allocates bit-fields from the most significant bit.

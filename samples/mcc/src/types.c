@@ -131,6 +131,8 @@ mcc_type_context_t *mcc_type_context_create(mcc_context_t *ctx)
     tctx->max_static_align = anvil_ctx_max_global_alignment(layout_ctx);
     tctx->ms_bitfields = model->ms_bitfields;
     tctx->unnamed_bitfields_align = model->unnamed_bitfields_align;
+    tctx->bitfield_type_ignored = model->bitfield_type_ignored;
+    tctx->empty_bitfield_align = model->empty_bitfield_align;
     tctx->volatile_bitfield_containers = model->volatile_bitfield_containers;
     anvil_ctx_destroy(layout_ctx);
     
@@ -379,15 +381,31 @@ static bool check_field_layout(mcc_type_context_t *tctx, const mcc_struct_field_
  * bit-field (and a zero-width one after a bit-field) takes its type's
  * size but not its alignment.  A named bit-field's declared type aligns the
  * record (an unnamed one's too, with `unnamed_bitfields_align` and in
- * Microsoft's rules out of a union), within the #pragma pack value. */
+ * Microsoft's rules out of a union), within the #pragma pack value; where
+ * the target ignores the declared type (bitfield_type_ignored), a bit-field
+ * starts where the member before ended, a zero-width one moves to the
+ * empty_bitfield_align boundary and aligns the record, and one of an
+ * integer type's width at a multiple of that type's alignment, named or
+ * not, aligns the record as that integer would. */
+/* The alignment, in bits, of the integer type `width` bits wide (char,
+ * short, int, long long); 0 for any other width. */
+static uint64_t whole_integer_align(mcc_type_context_t *tctx, uint64_t width)
+{
+    mcc_type_t *integer = width == 8 ? mcc_type_char(tctx) : width == 16 ? mcc_type_short(tctx) : width == 32 ? mcc_type_int(tctx)
+                          : width == 64 ? mcc_type_llong(tctx) : NULL;
+    return integer && integer->size * CHAR_BIT == width ? (uint64_t)mcc_type_alignof(integer) * CHAR_BIT : 0;
+}
+
 static uint64_t place_bitfield(mcc_type_context_t *tctx, record_layout_t *layout, const mcc_struct_field_t *field, size_t max_field_align, bool in_union)
 {
     uint64_t width = (uint64_t)field->bitfield_width;
     uint64_t unit = (uint64_t)field->type->size * CHAR_BIT;
     uint64_t align = (uint64_t)mcc_type_alignof(field->type) * CHAR_BIT;
+    if (tctx->bitfield_type_ignored && !width)
+        align = (uint64_t)tctx->empty_bitfield_align * CHAR_BIT;
     if (max_field_align && (width || tctx->ms_bitfields) && align > max_field_align * CHAR_BIT)
         align = max_field_align * CHAR_BIT;
-    bool aligns_record = field->name || tctx->unnamed_bitfields_align || tctx->ms_bitfields;
+    bool aligns_record = tctx->bitfield_type_ignored ? !width : field->name || tctx->unnamed_bitfields_align || tctx->ms_bitfields;
     /* Microsoft: whether a bit-field of nonzero width came last. */
     bool after_bitfield = layout->unit_bits != 0;
     uint64_t offset = 0;
@@ -423,10 +441,19 @@ static uint64_t place_bitfield(mcc_type_context_t *tctx, record_layout_t *layout
         layout->unit_bits = unit;
     } else {
         offset = layout->data_bits - layout->unfilled_bits;
-        if (!width || (!max_field_align && offset % align + width > unit))
+        if (!width || (!max_field_align && !tctx->bitfield_type_ignored && offset % align + width > unit))
             offset = mcc_align_up(offset, align);
         layout->data_bits = mcc_align_up(offset + width, CHAR_BIT);
         layout->unfilled_bits = layout->data_bits - offset - width;
+    }
+    if (tctx->bitfield_type_ignored && width) {
+        uint64_t whole = whole_integer_align(tctx, width);
+        if (max_field_align && whole > max_field_align * CHAR_BIT)
+            whole = max_field_align * CHAR_BIT;
+        if (whole && offset % whole == 0) {
+            aligns_record = true;
+            align = whole;
+        }
     }
     if (aligns_record && align / CHAR_BIT > layout->align)
         layout->align = (size_t)(align / CHAR_BIT);
