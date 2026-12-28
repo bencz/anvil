@@ -1836,6 +1836,9 @@ static void test_wrapping_arithmetic_never_interrupts(void)
         {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z900, true, {"         LA    R3,5(,R2)", "         LGHI  R0,-9\n         ALGR  R",
                                                                             "         ALG   R", "         LTGR  R"},
          {"AGHI  ", "LCGR  ", "ALGFI "}},
+        /* The z990: long displacements, no extended immediates: a 64-bit add of a negative displacement in place is LAY. */
+        {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z990, true, {"         LA    R3,5(,R2)", "         LAY   R3,-9(,R3)", "         LTGR  R", NULL},
+         {"AGHI  ", "LCGR  ", "LGHI  R0,-9"}},
         {ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT, ANVIL_CPU_S390_G5, false, {"         LHI   R0,5\n         ALR   R", "         X     R", "=X'FFFFFFFF'", "         AL    R"},
          {"AHI   ", "LCR   ", "ALFI  "}},
     };

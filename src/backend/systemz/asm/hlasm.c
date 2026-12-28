@@ -1284,6 +1284,17 @@ static bool systemz_emit_binary_imm(systemz_emit_t *emit, anvil_mir_instr_info_t
     int64_t addend = instr.op == ANVIL_MIR_OP_SUB ? -imm : imm;
     if (adds && !systemz_adds_immediate(emit->features, addend))
         return false;
+    /* Where the overflow mask may be on and no logical immediate form
+     * exists (before the z9), a 64-bit add is one LA or LAY, and a
+     * decrement BCTR or BCTGR with no branch (R0 as the target means none),
+     * rather than the halfword loaded into R0 and ALR or ALGR; neither sets
+     * the condition code, which no carry chain may then read. */
+    bool counts_down = false;
+    if (adds && addend != 0 && !systemz_overflow_masked(emit) && !(emit->features & ANVIL_FEATURE_ZARCH_EIMM)) {
+        if (wide && systemz_add_address(emit, index, instr.def, lhs, addend, ANVIL_MIR_NO_VREG))
+            return true;
+        counts_down = addend == -1 && !anvil_mir_isel_carry_claims(&emit->carry, index);
+    }
     const char *dst = systemz_vreg_reg_name(emit, instr.def);
     if (systemz_phys_reg(emit, instr.def) != systemz_phys_reg(emit, lhs))
         systemz_emit_copy(emit, instr.def, lhs);
@@ -1292,7 +1303,9 @@ static bool systemz_emit_binary_imm(systemz_emit_t *emit, anvil_mir_instr_info_t
     case ANVIL_MIR_OP_SUB:
         /* Condition code 0 exactly when the result is zero, where the
          * form says so (systemz_add_constant). */
-        if (addend != 0 && systemz_add_constant(emit, dst, NULL, addend, wide) == SYSTEMZ_CC_ZERO)
+        if (counts_down)
+            systemz_op(emit, wide ? "BCTGR" : "BCTR", "%s,0", dst);
+        else if (addend != 0 && systemz_add_constant(emit, dst, NULL, addend, wide) == SYSTEMZ_CC_ZERO)
             anvil_print_flags_set(&emit->flags, systemz_phys_reg(emit, instr.def), wide ? 8 : 4);
         break;
     case ANVIL_MIR_OP_MUL: {

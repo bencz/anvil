@@ -1820,7 +1820,7 @@ static void test_frame_address_offsets(void)
     frame_address_offsets(ANVIL_ARCH_X86_64, 70000, 1000, "\tleaq -69000(%rbp)", NULL);
     frame_address_offsets(ANVIL_ARCH_ARM64, 70000, 1000, ", #1000\n", NULL);
     frame_address_offsets(ANVIL_ARCH_PPC64LE, 70000, 1000, ", 1000\n", NULL);
-    frame_address_offsets(ANVIL_ARCH_ZARCH, 70000, 1000, "HI  R", NULL);
+    frame_address_offsets(ANVIL_ARCH_ZARCH, 70000, 1000, " LA    R2,1000(,R2)\n", NULL);
     /* An address only &a[k] reads: folded while twice the slots and the sum
      * stay within 32 bits (the printers add spills and saves to the slot's
      * offset), an add past that. */
@@ -2605,7 +2605,8 @@ static void test_full_register_carry_chains(void)
  * SystemZ with the extended-immediate facility adds the constant with
  * ALGFI or subtracts it with SLGFI (AGHI's and AGFI's arithmetic condition
  * code holds no carry); without it a constant past 16 bits is in a
- * register for ALGR, and AGHI's leaves the compare to set the carry.  The
+ * register for ALGR, and a halfword's add (AGHI, or LA under the MVS
+ * linkage) leaves the compare to set the carry.  The
  * 32-bit targets chain words.  PowerPC builds a constant addis or POWER10's
  * paddi would take in r0 for addc, also when the compare is against that
  * constant: the compare's own move of it is left out with the compare, so
@@ -2644,7 +2645,7 @@ static void test_constant_carry_chains(void)
          {" ALCGR ", " ALCGR ", " SLBGR ", " ALCGR ", " ALCGR ", " ALCGR ", " ALCGR "}, " CLG", NULL, false},
         {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z9, {" ALFI  R", " ALFI  R", " SLFI  R", " ALFI  R", " ALFI  R", " ALFI  R", " ALFI  R"},
          {" ALCR  ", " ALCR  ", " SLBR  ", " ALCR  ", " ALCR  ", " ALCR  ", " ALCR  "}, " CL", NULL, true},
-        {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900, {" ALGR ", " ALGR ", " SLGR ", " ALGR ", " ALGR ", " ALGR ", " ALGR "},
+        {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900, {" LA    R2,100(,R2)\n", " ALGR ", " SLGR ", " ALGR ", " ALGR ", " ALGR ", " ALGR "},
          {" ALCGR ", " ALCGR ", " SLBGR ", " ALCGR ", " ALCGR ", " ALCGR ", " ALCGR "}, " JL ", NULL, false},
     };
     static const int64_t constants[] = {100, 0x12345, 0x12345, 0x5000, 0x30000, 0x12345, 0x30000};

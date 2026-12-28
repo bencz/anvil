@@ -364,8 +364,10 @@ interrupt is printed only where the linkage guarantees the mask off
   negative constant (the extended immediates, z9; any 32-bit constant, as
   the Linux form takes `AFI`/`AGFI` beyond a halfword), else `LHI R0,c` and
   `ALR` (no literal, of which a long function or a far branch would need
-  too many), and before the z196 a 64-bit add into another register is
-  `LA`/`LAY` (below); a zero result sets their condition code 2, which no zero test
+  too many), but before the z9 a 64-bit add of a displacement is one
+  `LA`/`LAY` and a decrement `BCTR`/`BCTGR` with R0 (no branch), neither
+  setting the condition code; before the z196 a 64-bit add into another
+  register is `LA`/`LAY` (below); a zero result sets their condition code 2, which no zero test
   reads, except a counted loop's far step (`SLFI`/`SLGFI` of 1, or `LHI R0,-1`
   and `ALR`), which branches on it. A negation is the complement (`X`/`XG`
   of a literal of ones) plus one (`ALFI`, or `AL` of a literal), then

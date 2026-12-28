@@ -1391,7 +1391,9 @@ static anvil_module_t *build_lockstep_copy(anvil_ctx_t *ctx, enum lockstep_shape
  * update their base (PowerPC, ARM64) the pointers stay, with no add. A
  * GNU-syntax row scans the last block holding `access`; an HLASM row scans
  * the loop body, from its first block label to the next. A row counts the
- * lines holding `add` (and ending in `amount` when given). */
+ * lines holding `add` (and ending in `amount` when given).  The MVS
+ * linkage may leave the fixed-point-overflow interrupt on, so its adds are
+ * LA (z/Architecture), BCTR or BCTGR for a decrement, else ALR. */
 static void test_lockstep_pointers(void)
 {
     static const struct {
@@ -1426,15 +1428,15 @@ static void test_lockstep_pointers(void)
         {ANVIL_ARCH_ARM64, LOCKSTEP_I8, false, "\tstrb ", "\tadd ", NULL, 0},
         {ANVIL_ARCH_ARM64, LOCKSTEP_U8, false, "\tstrb ", "\tadd ", NULL, 0},
         {ANVIL_ARCH_ARM64, LOCKSTEP_I32, false, "\tstr ", "\tadd ", NULL, 0},
-        {ANVIL_ARCH_ZARCH, LOCKSTEP_U8, true, " STC   R", " AGHI  R", ",1", 1},
-        {ANVIL_ARCH_ZARCH, LOCKSTEP_I32, true, " ST    R", " AGHI  R", ",4", 2},
-        {ANVIL_ARCH_ZARCH, LOCKSTEP_MIXED, true, " STC   R", " AGHI  R", ",4", 2},
-        {ANVIL_ARCH_ZARCH, LOCKSTEP_DOWN_U8, true, " STC   R", " AGHI  R", ",-1", 1},
-        {ANVIL_ARCH_ZARCH, LOCKSTEP_DISPLACED_U8, true, " STC   R", " AGHI  R", ",1", 1},
-        {ANVIL_ARCH_S390, LOCKSTEP_DOWN_U8, true, " STC   R", " AHI   R", ",-1", 1},
-        {ANVIL_ARCH_S390, LOCKSTEP_DISPLACED_U8, true, " STC   R", " AHI   R", ",1", 1},
-        {ANVIL_ARCH_S390, LOCKSTEP_U8, true, " STC   R", " AHI   R", ",1", 1},
-        {ANVIL_ARCH_S390, LOCKSTEP_I16, true, " STH   R", " AHI   R", ",2", 2},
+        {ANVIL_ARCH_ZARCH, LOCKSTEP_U8, true, " STC   R", " LA    R", ",1(,R4)", 1},
+        {ANVIL_ARCH_ZARCH, LOCKSTEP_I32, true, " ST    R", " LA    R", NULL, 2},
+        {ANVIL_ARCH_ZARCH, LOCKSTEP_MIXED, true, " STC   R", " LA    R", NULL, 2},
+        {ANVIL_ARCH_ZARCH, LOCKSTEP_DOWN_U8, true, " STC   R", " BCTGR R", ",0", 1},
+        {ANVIL_ARCH_ZARCH, LOCKSTEP_DISPLACED_U8, true, " STC   R", " LA    R", ",1(,R4)", 1},
+        {ANVIL_ARCH_S390, LOCKSTEP_DOWN_U8, true, " STC   R", " BCTR  R", ",0", 1},
+        {ANVIL_ARCH_S390, LOCKSTEP_DISPLACED_U8, true, " STC   R", " ALR   R", NULL, 1},
+        {ANVIL_ARCH_S390, LOCKSTEP_U8, true, " STC   R", " ALR   R", NULL, 1},
+        {ANVIL_ARCH_S390, LOCKSTEP_I16, true, " STH   R", " ALR   R", NULL, 2},
         {ANVIL_ARCH_S370_XA, LOCKSTEP_U8, true, " STC   R", " ALR   R", NULL, 1},
         {ANVIL_ARCH_S370_XA, LOCKSTEP_I32, true, " ST    R", " ALR   R", NULL, 2},
         {ANVIL_ARCH_S370, LOCKSTEP_U8, true, " STC   R", " ALR   R", NULL, 1},
