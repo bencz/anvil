@@ -346,9 +346,7 @@ The dead copy instructions can then be removed by DCE.
 Replaces a load that immediately follows a store it reads with the stored value.
 Load elimination forwards every such store as well, so from O2 on, where it
 runs, `anvil_pass_manager_set_level` leaves this pass disabled (an explicit
-`anvil_pass_manager_enable` still runs it); the O2 and O3 output of every MCC
-execution test and benchmark was the same with and without it on x86-64,
-ARM64 and s390x.
+`anvil_pass_manager_enable` still runs it).
 
 **Example:**
 

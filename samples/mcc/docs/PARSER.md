@@ -737,13 +737,17 @@ if (!parse_has_feature(p, MCC_FEAT_ATTR_SYNTAX)) {
 
 In the GNU modes (`MCC_FEAT_GNU_ATTR`), `__attribute__((...))` may stand
 among a declaration's specifiers or after a function's declarator
-(`parse_gnu_attributes`, `parse_type.c`). Of the attributes only `cold` and
-`noreturn` (also spelled `__cold__` and `__noreturn__`) are implemented:
-they set `is_cold` and `is_noreturn` in the declaration's specifiers, which a
-function declaration takes (and an object, a member, a parameter, a type
-name and a record refuse, as they refuse `_Noreturn`). Any other attribute,
-or one with arguments, is an error: a layout attribute such as `packed`
-needs record metadata MCC does not have.
+(`parse_gnu_attributes`, `parse_type.c`). Of the attributes only `cold`,
+`noreturn`, `pure`, `const` and `malloc` (also spelled `__cold__`,
+`__noreturn__`, `__pure__`, `__const__` and `__malloc__`; `const` is the
+keyword's token) are implemented: the first four set `is_cold`,
+`is_noreturn`, `is_pure` and `is_const_call` in the declaration's
+specifiers, which a function declaration takes (and an object, a member, a
+parameter, a type name and a record refuse, as they refuse `_Noreturn`;
+`mcc_function_specifier_name` names the one they found); `malloc` changes
+nothing, as ANVIL has no fact for a fresh pointer. Any other attribute, or
+one with arguments, is an error: a layout attribute such as `packed` needs
+record metadata MCC does not have.
 
 ## Grammar Summary
 

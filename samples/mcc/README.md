@@ -33,8 +33,9 @@ MCC is a small C compiler sample built on ANVIL. Its main purpose in this reposi
     as an ANVIL branch hint
   - GNU modes: the function attributes `__attribute__((cold))` and
     `__attribute__((noreturn))` (ANVIL's cold and noreturn functions),
-    `pure` (a function that only reads memory and captures no pointer:
-    ANVIL's read-memory effect) and `const` (one that touches no memory),
+    `pure` (a function that only reads memory: ANVIL's read-memory effect,
+    with the pointer capture and trap a call may still make) and `const`
+    (one that touches no memory),
     and `malloc`, accepted with no effect (ANVIL has no fact for a fresh
     pointer); MCC refuses every other GNU attribute
 - **Code generation through ANVIL**:

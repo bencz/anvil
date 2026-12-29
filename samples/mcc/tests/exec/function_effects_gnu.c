@@ -1,6 +1,7 @@
 /* GNU pure, const and malloc functions: calls of a const function on the
  * same arguments, of a pure one with memory unchanged between them, and a
- * pure one after a store it reads, each give what the source says. */
+ * pure one after a store it reads, each give what the source says; a call
+ * its guard skips (a null pointer, a zero divisor) does not run. */
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -28,6 +29,29 @@ int twice(int x)
     return 2 * x;
 }
 
+/* Recursive, so not inlined: the calls keep their effects. */
+__attribute__((pure)) int first(const int *p, int depth)
+{
+    return depth > 0 ? first(p, depth - 1) + 1 : *p;
+}
+
+__attribute__((const)) int quotient(int a, int b, int depth)
+{
+    return depth > 0 ? quotient(a, b, depth - 1) + 1 : a / b;
+}
+
+static int guarded(const int *p, int b, int n)
+{
+    int s = 0;
+    for (int i = 0; i < n; i++) {
+        if (p)
+            s += first(p, 2);
+        if (b)
+            s += quotient(i, b, 2);
+    }
+    return s;
+}
+
 __attribute__((malloc)) static int *fresh(int n)
 {
     int *block = malloc((size_t)n * sizeof(*block));
@@ -50,6 +74,7 @@ int main(void)
     int *block = fresh(5);
     int e = block[4] + block[1];
     free(block);
-    printf("%d %d %d %d %d\n", a, b, c, d, e);
+    int f = guarded(NULL, 0, 3) + guarded(cells, 3, 4);
+    printf("%d %d %d %d %d %d\n", a, b, c, d, e, f);
     return 0;
 }

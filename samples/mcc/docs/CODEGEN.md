@@ -858,7 +858,11 @@ ANVIL can only use what the IR states. MCC passes the C facts it knows:
   (`exit`, `abort`, ...; `library_routines`), is an ANVIL noreturn
   function, one declared `__attribute__((cold))` a cold one
   (`codegen_mark_function`): ANVIL makes the paths calling them unlikely and
-  places them out of the way. The hint reads through casts that keep the
+  places them out of the way. `__attribute__((const))` gives the function
+  the effects of a call that touches no memory, `pure` one that only reads
+  it (each still captures pointers and may trap, so a guarded call is not
+  run ahead of its guard); a library routine's own effects, set after, take
+  their place. The hint reads through casts that keep the
   value (to an integer type no narrower).
 - **Loop idioms.** Each function permits ANVIL's loop idiom recognition
   (`anvil_func_set_loop_idioms`, `codegen_decl.c`) unless `-fno-builtin`/

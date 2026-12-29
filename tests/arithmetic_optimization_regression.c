@@ -1316,7 +1316,8 @@ int main(void)
 
     return allocation_failures(false) && allocation_failures(true) && constant_chains() && cast_chains() && gep_chains() && quotient_reuse() &&
                    widened_division() && mul_high_folds() && constant_loads() && bitcast_folds() && select_folds() && negation_folds() && boolean_compares() &&
-                   widened_carried() && division_pricing() && reciprocal_allocation_failures() && offset_equalities() && doubling_folds() && fp_constant_folds() && shift_chains() && abs_spellings()
+                   widened_carried() && division_pricing() && reciprocal_allocation_failures() && offset_equalities() && doubling_folds() &&
+                   fp_constant_folds() && shift_chains() && abs_spellings()
                ? 0
                : 1;
 }

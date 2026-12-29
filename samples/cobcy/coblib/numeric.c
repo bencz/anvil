@@ -14,8 +14,48 @@ typedef struct u128 {
 
 enum { POWERS = 39 };
 
-static u128 powers_of_ten[POWERS];
-static bool powers_ready;
+/* 10^0 to 10^38, the low and high halves. */
+static const u128 powers_of_ten[POWERS] = {
+    { 0x0000000000000001u, 0x0000000000000000u },
+    { 0x000000000000000au, 0x0000000000000000u },
+    { 0x0000000000000064u, 0x0000000000000000u },
+    { 0x00000000000003e8u, 0x0000000000000000u },
+    { 0x0000000000002710u, 0x0000000000000000u },
+    { 0x00000000000186a0u, 0x0000000000000000u },
+    { 0x00000000000f4240u, 0x0000000000000000u },
+    { 0x0000000000989680u, 0x0000000000000000u },
+    { 0x0000000005f5e100u, 0x0000000000000000u },
+    { 0x000000003b9aca00u, 0x0000000000000000u },
+    { 0x00000002540be400u, 0x0000000000000000u },
+    { 0x000000174876e800u, 0x0000000000000000u },
+    { 0x000000e8d4a51000u, 0x0000000000000000u },
+    { 0x000009184e72a000u, 0x0000000000000000u },
+    { 0x00005af3107a4000u, 0x0000000000000000u },
+    { 0x00038d7ea4c68000u, 0x0000000000000000u },
+    { 0x002386f26fc10000u, 0x0000000000000000u },
+    { 0x016345785d8a0000u, 0x0000000000000000u },
+    { 0x0de0b6b3a7640000u, 0x0000000000000000u },
+    { 0x8ac7230489e80000u, 0x0000000000000000u },
+    { 0x6bc75e2d63100000u, 0x0000000000000005u },
+    { 0x35c9adc5dea00000u, 0x0000000000000036u },
+    { 0x19e0c9bab2400000u, 0x000000000000021eu },
+    { 0x02c7e14af6800000u, 0x000000000000152du },
+    { 0x1bcecceda1000000u, 0x000000000000d3c2u },
+    { 0x161401484a000000u, 0x0000000000084595u },
+    { 0xdcc80cd2e4000000u, 0x000000000052b7d2u },
+    { 0x9fd0803ce8000000u, 0x00000000033b2e3cu },
+    { 0x3e25026110000000u, 0x00000000204fce5eu },
+    { 0x6d7217caa0000000u, 0x00000001431e0faeu },
+    { 0x4674edea40000000u, 0x0000000c9f2c9cd0u },
+    { 0xc0914b2680000000u, 0x0000007e37be2022u },
+    { 0x85acef8100000000u, 0x000004ee2d6d415bu },
+    { 0x38c15b0a00000000u, 0x0000314dc6448d93u },
+    { 0x378d8e6400000000u, 0x0001ed09bead87c0u },
+    { 0x2b878fe800000000u, 0x0013426172c74d82u },
+    { 0xb34b9f1000000000u, 0x00c097ce7bc90715u },
+    { 0x00f436a000000000u, 0x0785ee10d5da46d9u },
+    { 0x098a224000000000u, 0x4b3b4ca85a86c47au },
+};
 
 static u128 u128_of(uint64_t value)
 {
@@ -166,26 +206,14 @@ static u128 u128_divide(u128 n, u128 d, u128 *remainder)
     return quotient;
 }
 
-static void prepare_powers(void)
-{
-    if (powers_ready)
-        return;
-    powers_of_ten[0] = u128_of(1);
-    for (int i = 1; i < POWERS; i++)
-        u128_multiply(powers_of_ten[i - 1], u128_of(10), &powers_of_ten[i]);
-    powers_ready = true;
-}
-
 static u128 power_of_ten(int32_t n)
 {
-    prepare_powers();
     return powers_of_ten[n];
 }
 
 /* The decimal digits of a magnitude (0 for zero). */
 static int32_t u128_digit_count(u128 a)
 {
-    prepare_powers();
     int32_t count = 0;
     while (count < POWERS && u128_compare(a, powers_of_ten[count]) >= 0)
         count++;
