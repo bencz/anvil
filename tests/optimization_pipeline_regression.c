@@ -1964,8 +1964,9 @@ static void test_promotion_after_leaving_call(anvil_arch_t arch)
  * does one whose address is compared (8).  A volatile load (9) or store
  * (10), a byte stored into an element (11), an element stored across two
  * (12), a fill of a variable size (13), a block copy out of the table (14)
- * and a select of its address (15) keep it.  Allocation failure leaves
- * valid IR. */
+ * and a select of its address (15) keep it, and so does a table no load
+ * reads, its address only compared (16).
+ * Allocation failure leaves valid IR. */
 static bool run_local_table_case(anvil_arch_t arch, int variant, size_t allowance, bool *completed)
 {
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
@@ -2042,7 +2043,9 @@ static bool run_local_table_case(anvil_arch_t arch, int variant, size_t allowanc
     anvil_build_br(ctx, join);
     anvil_set_insert_point(ctx, join);
     anvil_value_t *read;
-    if (variant == 6) {
+    if (variant == 16) {
+        read = anvil_build_zext(ctx, anvil_build_cmp_eq(ctx, first, anvil_const_symbol_addr(counter), "same"), i32, "read");
+    } else if (variant == 6) {
         anvil_value_t *entry = anvil_build_gep(ctx, pair, first, &low, 1, "entry");
         read = anvil_build_load(ctx, i32, anvil_build_bitcast(ctx, entry, words, "entry.word"), "read");
     } else if (variant == 7) {
@@ -2084,6 +2087,8 @@ static bool run_local_table_case(anvil_arch_t arch, int variant, size_t allowanc
         for (const anvil_global_t *global = module->globals; global; global = global->next)
             constant_global |= anvil_global_is_constant(global->value);
         valid &= table_made ? stores == 0 && fills == 0 && constant_global && status == ANVIL_PASS_RUN_CHANGED : stores > 0 && !constant_global;
+        if (variant == 16)
+            valid &= status == ANVIL_PASS_RUN_UNCHANGED && stores == 8 && fills == 1;
         if (variant == 11 || variant == 12)
             valid &= stores == 9;
         if (variant == 13)
@@ -2102,9 +2107,9 @@ static bool run_local_table_case(anvil_arch_t arch, int variant, size_t allowanc
 
 static void test_local_tables(anvil_arch_t arch, bool sweep)
 {
-    for (int variant = 0; variant < 16; variant++) {
+    for (int variant = 0; variant < 17; variant++) {
         bool completed = false;
-        for (size_t allowance = sweep && variant == 0 ? 0 : SIZE_MAX; !completed; allowance = allowance == SIZE_MAX ? SIZE_MAX : allowance + 1) {
+        for (size_t allowance = sweep && (variant == 0 || variant == 16) ? 0 : SIZE_MAX; !completed; allowance = allowance == SIZE_MAX ? SIZE_MAX : allowance + 1) {
             check(run_local_table_case(arch, variant, allowance, &completed), "a local array of constants becomes a read-only global only where it is one");
             if (allowance == SIZE_MAX || allowance > 400)
                 break;

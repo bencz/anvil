@@ -1604,6 +1604,9 @@ global, when:
   same constant at every load. A load at a constant offset reads its bytes;
   one through a single variable index (`anvil_memory_indexed_offset`) every
   offset the index can give inside the object; any other, the whole object.
+- at least one load reads it (without one there is nothing to fold). The
+  dataflow sees every load, as the verifier requires every block to be
+  reachable from the entry.
 
 Every activation then holds the same contents, and as nothing outside the
 function sees the address, no activation can tell its object from another's
