@@ -66,7 +66,11 @@ void cg_phrase(stmt *s, anvil_value_t *taken, anvil_value_t *not_taken)
     anvil_block_t *on = cg_block("phrase");
     anvil_block_t *otherwise = cg_block("phrase_not");
     anvil_block_t *done = cg_block("phrase_end");
+    /* An exception phrase (ON SIZE ERROR, AT END, INVALID KEY, ON OVERFLOW, ON EXCEPTION) runs for the rare outcome. */
+    anvil_block_t *test = anvil_get_insert_block(cg.ctx);
     cg_cond_branch(taken, on, otherwise);
+    if (anvil_block_set_branch_hint(test, 0, ANVIL_BRANCH_UNLIKELY) != ANVIL_OK)
+        fatal_error("internal error: cannot mark an exception phrase unlikely: %s", anvil_ctx_get_error(cg.ctx));
     cg_set_block(on);
     cg_statements(&s->on);
     anvil_build_br(cg.ctx, done);

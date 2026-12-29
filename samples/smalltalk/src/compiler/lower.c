@@ -3137,10 +3137,33 @@ static bool build_send_abi(lowerer_t *lowerer)
         lowerer->module, "st_aot_send_failure", failure_type);
     lowerer->frame_roots_initialize_function = anvil_func_declare(
         lowerer->module, "st_aot_frame_roots_initialize", root_init_type);
+    /* st_aot_frame_validate only reads the frame, its method descriptor
+     * and its thread; a send fails only to report an error or a selector
+     * the receiver does not understand. */
+    if (lowerer->frame_validate_function != NULL
+            && anvil_func_set_effects(lowerer->frame_validate_function,
+                                      ANVIL_EFFECT_READ_MEMORY) != ANVIL_OK)
+        return false;
+    if (lowerer->send_failure_function != NULL)
+        anvil_func_set_cold(lowerer->send_failure_function, true);
     return lowerer->frame_validate_function != NULL
         && lowerer->send_resolve_function != NULL
         && lowerer->send_failure_function != NULL
         && lowerer->frame_roots_initialize_function != NULL;
+}
+
+/* A runtime contract-violation report: the C runtime declares each one
+ * _Noreturn, and only a broken frame or image reaches it. */
+static anvil_func_t *declare_contract_violation(lowerer_t *lowerer,
+                                                const char *name,
+                                                anvil_type_t *type)
+{
+    anvil_func_t *function = anvil_func_declare(lowerer->module, name, type);
+    if (function != NULL) {
+        anvil_func_set_noreturn(function, true);
+        anvil_func_set_cold(function, true);
+    }
+    return function;
 }
 
 static bool build_primitive_abi(lowerer_t *lowerer)
@@ -3161,9 +3184,8 @@ static bool build_primitive_abi(lowerer_t *lowerer)
     if (!execute_type || !fatal_type) return false;
     lowerer->primitive_execute_function = anvil_func_declare(
         lowerer->module, "st_core_primitive_execute", execute_type);
-    lowerer->primitive_fatal_function = anvil_func_declare(
-        lowerer->module, "st_aot_core_primitive_contract_violation",
-        fatal_type);
+    lowerer->primitive_fatal_function = declare_contract_violation(
+        lowerer, "st_aot_core_primitive_contract_violation", fatal_type);
     return lowerer->primitive_execute_function != NULL
         && lowerer->primitive_fatal_function != NULL;
 }
@@ -3186,9 +3208,8 @@ static bool build_heap_primitive_abi(lowerer_t *lowerer)
     if (!execute_type || !fatal_type) return false;
     lowerer->heap_primitive_execute_function = anvil_func_declare(
         lowerer->module, "st_aot_heap_primitive_execute", execute_type);
-    lowerer->heap_primitive_fatal_function = anvil_func_declare(
-        lowerer->module, "st_aot_heap_primitive_contract_violation",
-        fatal_type);
+    lowerer->heap_primitive_fatal_function = declare_contract_violation(
+        lowerer, "st_aot_heap_primitive_contract_violation", fatal_type);
     return lowerer->heap_primitive_execute_function != NULL
         && lowerer->heap_primitive_fatal_function != NULL;
 }
@@ -3210,9 +3231,8 @@ static bool build_image_runtime_abi(lowerer_t *lowerer)
         lowerer->module, "st_image_runtime_global_load", load_type);
     lowerer->image_literal_load_function = anvil_func_declare(
         lowerer->module, "st_image_runtime_literal_load", load_type);
-    lowerer->image_fatal_function = anvil_func_declare(
-        lowerer->module, "st_aot_image_runtime_contract_violation",
-        fatal_type);
+    lowerer->image_fatal_function = declare_contract_violation(
+        lowerer, "st_aot_image_runtime_contract_violation", fatal_type);
     return lowerer->image_global_load_function != NULL
         && lowerer->image_literal_load_function != NULL
         && lowerer->image_fatal_function != NULL;
@@ -3241,9 +3261,8 @@ static bool build_runtime_primitive_abi(lowerer_t *lowerer)
         return false;
     lowerer->runtime_primitive_function = anvil_func_declare(
         lowerer->module, lowerer->runtime_primitive_symbol, type);
-    lowerer->runtime_primitive_fatal_function = anvil_func_declare(
-        lowerer->module, "st_aot_runtime_primitive_contract_violation",
-        fatal_type);
+    lowerer->runtime_primitive_fatal_function = declare_contract_violation(
+        lowerer, "st_aot_runtime_primitive_contract_violation", fatal_type);
     return lowerer->runtime_primitive_function != NULL &&
         lowerer->runtime_primitive_fatal_function != NULL;
 }
@@ -3286,8 +3305,8 @@ static bool build_control_abi(lowerer_t *lowerer)
         lowerer->module, "st_aot_control_pending", pending_type);
     lowerer->control_nlr_function = anvil_func_declare(
         lowerer->module, "st_aot_control_non_local_return", nlr_type);
-    lowerer->control_fatal_function = anvil_func_declare(
-        lowerer->module, "st_aot_control_contract_violation", fatal_type);
+    lowerer->control_fatal_function = declare_contract_violation(
+        lowerer, "st_aot_control_contract_violation", fatal_type);
     return lowerer->control_enter_function
         && lowerer->control_leave_function
         && lowerer->control_pending_function
@@ -3364,8 +3383,8 @@ static bool build_closure_abi(lowerer_t *lowerer)
         lowerer->module, "st_aot_closure_cell_load", cell_create_type);
     lowerer->closure_cell_store_function = anvil_func_declare(
         lowerer->module, "st_aot_closure_cell_store", cell_store_type);
-    lowerer->closure_fatal_function = anvil_func_declare(
-        lowerer->module, "st_aot_closure_contract_violation", fatal_type);
+    lowerer->closure_fatal_function = declare_contract_violation(
+        lowerer, "st_aot_closure_contract_violation", fatal_type);
     anvil_type_t *byte = anvil_type_i8(ctx);
     if (!byte || !lowerer->closure_descriptor_globals) return false;
     for (size_t index = 0u; index < lowerer->block_count; index++) {

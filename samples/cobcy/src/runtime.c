@@ -1,6 +1,9 @@
 /* coblib's entry points as ANVIL declarations.  Each signature mirrors its
  * C prototype in coblib/cob.h: 'v' void, 'i' int32_t, 'l' int64_t, 'p'
- * any pointer. */
+ * any pointer.  A routine that ends the run is noreturn and cold; one that
+ * only computes on the memory its pointer arguments reach (the decimal
+ * arithmetic of coblib/numeric.c, which reads no other memory but its
+ * constant tables) carries those effects, the others every effect. */
 #include "codegen.h"
 
 #include <string.h>
@@ -10,7 +13,10 @@ typedef struct runtime_signature {
     const char *result;
     const char *params;
     bool no_return;
+    unsigned argument_effects; /* the effects of a routine touching only its arguments' memory; 0: every effect */
 } runtime_signature;
+
+enum { ARGUMENT_UPDATE = ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_WRITE_MEMORY };
 
 static const runtime_signature signatures[RT_COUNT] = {
     [RT_FINISH] = { "cob_finish", "v", "", false },
@@ -19,13 +25,13 @@ static const runtime_signature signatures[RT_COUNT] = {
     [RT_GET_INT] = { "cob_get_int", "l", "p", false },
     [RT_SET_INT] = { "cob_set_int", "i", "plii", false },
     [RT_DECIMAL_SET_FIELD] = { "cob_decimal_set_field", "v", "pp", false },
-    [RT_DECIMAL_SET_INT] = { "cob_decimal_set_int", "v", "pli", false },
-    [RT_DECIMAL_ADD] = { "cob_decimal_add", "v", "pp", false },
-    [RT_DECIMAL_SUBTRACT] = { "cob_decimal_subtract", "v", "pp", false },
-    [RT_DECIMAL_MULTIPLY] = { "cob_decimal_multiply", "v", "pp", false },
-    [RT_DECIMAL_DIVIDE] = { "cob_decimal_divide", "v", "ppi", false },
+    [RT_DECIMAL_SET_INT] = { "cob_decimal_set_int", "v", "pli", false, ANVIL_EFFECT_WRITE_MEMORY },
+    [RT_DECIMAL_ADD] = { "cob_decimal_add", "v", "pp", false, ARGUMENT_UPDATE },
+    [RT_DECIMAL_SUBTRACT] = { "cob_decimal_subtract", "v", "pp", false, ARGUMENT_UPDATE },
+    [RT_DECIMAL_MULTIPLY] = { "cob_decimal_multiply", "v", "pp", false, ARGUMENT_UPDATE },
+    [RT_DECIMAL_DIVIDE] = { "cob_decimal_divide", "v", "ppi", false, ARGUMENT_UPDATE },
     [RT_DECIMAL_POWER] = { "cob_decimal_power", "v", "pp", false },
-    [RT_DECIMAL_RESCALE] = { "cob_decimal_rescale", "v", "pii", false },
+    [RT_DECIMAL_RESCALE] = { "cob_decimal_rescale", "v", "pii", false, ARGUMENT_UPDATE },
     [RT_DECIMAL_COMPARE] = { "cob_decimal_compare", "i", "pp", false },
     [RT_DECIMAL_GET_FIELD] = { "cob_decimal_get_field", "i", "ppi", false },
     [RT_DECIMAL_GET_INTEGER] = { "cob_decimal_get_integer", "l", "p", false },
@@ -108,7 +114,16 @@ static anvil_func_t *declaration(runtime_function function)
     for (size_t i = 0; i < count; i++)
         params[i] = type_for(signature->params[i]);
     anvil_type_t *type = anvil_type_func(cg.ctx, type_for(signature->result[0]), params, count, false);
-    declared[function] = anvil_func_declare(cg.module, signature->name, type);
+    anvil_func_t *declared_function = anvil_func_declare(cg.module, signature->name, type);
+    if (declared_function && signature->no_return) {
+        anvil_func_set_noreturn(declared_function, true);
+        anvil_func_set_cold(declared_function, true);
+    }
+    if (declared_function && signature->argument_effects &&
+        (anvil_func_set_effects(declared_function, signature->argument_effects) != ANVIL_OK ||
+         anvil_func_set_argument_memory_only(declared_function, true) != ANVIL_OK))
+        fatal_error("internal error: cannot declare the effects of %s: %s", signature->name, anvil_ctx_get_error(cg.ctx));
+    declared[function] = declared_function;
     return declared[function];
 }
 

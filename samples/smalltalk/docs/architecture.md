@@ -290,6 +290,12 @@ out of the hot path: send misses, invalid root frames, frame validation,
 control/closure/image/heap contract violations, the propagation of a
 pending non-local return or unwind, and a failed primitive's fallback to its
 Smalltalk method or contract failure.
+The branch probabilities take a cold block as an unlikely successor, as a
+branch hint would. The runtime's contract-violation reports, `_Noreturn` in
+C, are declared noreturn and cold functions, and `st_aot_send_failure` a cold
+one; `st_aot_frame_validate`, which only reads the frame, its method
+descriptor and its thread, declares only `ANVIL_EFFECT_READ_MEMORY`, so the
+values the method holds in memory stay valid across it.
 
 ## Managed-memory requirements
 

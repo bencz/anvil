@@ -36,7 +36,13 @@ of a numeric picture from `cob_picture_scan` (edit.c), the rules editing follows
 
 Each entry point of `cob.h` takes and returns fixed-width types and pointers only, so its signature
 is the same on every target; the compiler declares each one with the matching ANVIL function type
-(`src/runtime.c`).
+(`src/runtime.c`). `cob_stop_run` and `cob_fatal` are noreturn and cold functions, so the paths
+reaching them are unlikely. The decimal arithmetic that touches only the `cob_decimal` values its
+arguments point to (`cob_decimal_set_int`, `_add`, `_subtract`, `_multiply`, `_divide` and
+`_rescale`) declares those effects (`anvil_func_set_effects` with argument memory only), so values
+in other memory stay in registers across the calls. The statement of an exception phrase (ON SIZE
+ERROR, AT END, INVALID KEY, ON OVERFLOW, ON EXCEPTION) is an unlikely branch
+(`anvil_block_set_branch_hint`).
 
 * An item is passed as a `cob_field`: its address, its attributes (`cob_attr`: the category, the
   digits and scale of a numeric item, the sign flags, JUSTIFIED, BLANK WHEN ZERO, DECIMAL-POINT IS
