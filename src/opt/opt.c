@@ -67,7 +67,7 @@ static const int pass_exec_order[ANVIL_PASS_COUNT] = {
  * 
  * Optimization levels:
  *   O0 (NONE)       - No optimizations
- *   Og (DEBUG)      - Debug-friendly: copy_prop, store_load_prop (minimal IR cleanup)
+ *   Og (DEBUG)      - Debug-friendly: copy_prop, store_load_prop (minimal IR cleanup; store_load_prop only below O2)
  *   O1 (BASIC)      - Scalar SSA promotion, constant folding, DCE and Og passes
  *   O2 (STANDARD)   - O1 + SROA, SCCP, GVN, known bits, CFG, arithmetic and memory passes, LICM
  *   O3 (AGGRESSIVE) - O2 + leaf inlining and explicitly enabled SLP (complete unrolling of small loops runs from O2)
@@ -308,6 +308,10 @@ anvil_error_t anvil_pass_manager_set_level(anvil_pass_manager_t *pm,
         pm->enabled[i] = builtin_passes[i].run != NULL &&
                          level >= builtin_passes[i].min_level;
     }
+    /* Load elimination forwards every store a load right after it reads,
+     * as store-load propagation does: that one runs only below its level. */
+    if (pm->enabled[ANVIL_PASS_LOAD_ELIM])
+        pm->enabled[ANVIL_PASS_STORE_LOAD_PROP] = false;
     return ANVIL_OK;
 }
 
@@ -418,6 +422,23 @@ bool anvil_pass_manager_get_statistics(const anvil_pass_manager_t *pm, anvil_pas
     return true;
 }
 
+/* Whether `func` verifies, after the pass `stage` (NULL: before any pass); an error names the failure (the
+ * verifier's own allocation failure keeps its diagnostic). */
+static bool verify_after(anvil_pass_manager_t *pm, anvil_func_t *func, const char *stage)
+{
+    char verify_error[256] = { 0 };
+    if (anvil_func_verify(func, verify_error, sizeof(verify_error)))
+        return true;
+    if (anvil_ctx_get_last_error(pm->ctx) == ANVIL_ERR_NOMEM)
+        return false;
+    const char *reason = verify_error[0] ? verify_error : "invalid IR";
+    if (stage)
+        anvil_set_error(pm->ctx, ANVIL_ERR_INVALID_OP, "Optimization pass '%s' produced invalid IR: %s", stage, reason);
+    else
+        anvil_set_error(pm->ctx, ANVIL_ERR_INVALID_OP, "Optimization input is invalid IR: %s", reason);
+    return false;
+}
+
 static anvil_pass_result_t run_one_pass_checked(anvil_pass_manager_t *pm,
                                         anvil_func_t *func,
                                         const anvil_pass_info_t *pass)
@@ -448,14 +469,12 @@ static anvil_pass_result_t run_one_pass_checked(anvil_pass_manager_t *pm,
         return result;
     }
 
-    char verify_error[256] = { 0 };
-    if (!anvil_func_verify(func, verify_error, sizeof(verify_error))) {
-        anvil_set_error(pm->ctx, ANVIL_ERR_INVALID_OP,
-                        "Optimization pass '%s' produced invalid IR: %s",
-                        pass->name, verify_error[0] ? verify_error : "invalid IR");
-        return ANVIL_PASS_RUN_ERROR;
-    }
-    return result;
+    /* A built-in pass that reports no change left the IR it was given,
+     * which run_to_fixed_point verified first or a pass verified after
+     * changing it; a custom pass is checked whatever it reports. */
+    if (result == ANVIL_PASS_RUN_UNCHANGED && pass->id != ANVIL_PASS_CUSTOM)
+        return result;
+    return verify_after(pm, func, pass->name) ? result : ANVIL_PASS_RUN_ERROR;
 }
 
 static size_t saturated_add(size_t left, size_t right)
@@ -515,7 +534,9 @@ static anvil_pass_result_t run_to_fixed_point(anvil_pass_manager_t *pm, anvil_fu
     bool any_changed;
     unsigned iterations = 0;
     const unsigned max_iterations = pm->iteration_limit;
-    
+    if (!verify_after(pm, func, NULL))
+        return ANVIL_PASS_RUN_ERROR;
+
     /* Run passes until fixpoint or max iterations */
     do {
         any_changed = false;

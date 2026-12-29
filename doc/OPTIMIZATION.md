@@ -341,9 +341,14 @@ Replaces uses of copied values with the original value, enabling further optimiz
 
 The dead copy instructions can then be removed by DCE.
 
-### Store-Load Propagation (`ANVIL_PASS_STORE_LOAD_PROP`) - Og+
+### Store-Load Propagation (`ANVIL_PASS_STORE_LOAD_PROP`) - Og and O1
 
 Replaces a load that immediately follows a store it reads with the stored value.
+Load elimination forwards every such store as well, so from O2 on, where it
+runs, `anvil_pass_manager_set_level` leaves this pass disabled (an explicit
+`anvil_pass_manager_enable` still runs it); the O2 and O3 output of every MCC
+execution test and benchmark was the same with and without it on x86-64,
+ARM64 and s390x.
 
 **Example:**
 
@@ -2157,7 +2162,7 @@ fixpoint iteration:
 
 1. SROA, mem2reg, SCCP, known bits and value ranges
 2. Copy propagation, constant folding, CSE, GVN, strength reduction
-3. Store-load propagation, dead stores, redundant loads
+3. Store-load propagation (Og and O1), dead stores, redundant loads
 4. CFG simplification, switch tables, tail recursion
 5. LICM (with scalar promotion), loop idioms, closed forms, complete unrolling, loop tables
 6. Loop vectorization, loop strength reduction, runtime unrolling
@@ -2171,9 +2176,11 @@ iteration.
 
 ### Fixpoint Iteration
 
-The pass manager verifies the current function immediately after every built-in or custom
-pass, including passes that report no change. It iterates until no pass reports
-changes. The fixpoint bound defaults to 10 and can be changed with
+The pass manager verifies the function before its first pass, then right
+after every custom pass and every built-in pass that reports a change: a
+built-in pass that reports none left the IR it was given, already verified,
+and code generation verifies the module again after optimization. It iterates
+until no pass reports changes. The fixpoint bound defaults to 10 and can be changed with
 `anvil_pass_manager_set_iteration_limit()`. If the pipeline still changes IR at
 the configured bound, execution returns `ANVIL_PASS_RUN_ERROR`; reaching the
 bound is never reported as successful.

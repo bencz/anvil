@@ -1080,13 +1080,13 @@ unsigned anvil_type_decimal_scale(anvil_type_t *type);
 bool anvil_type_decimal_is_signed(anvil_type_t *type);
 
 /* Type predicates; each is false for NULL. */
-bool anvil_type_is_void(anvil_type_t *type);
+bool anvil_type_is_void(const anvil_type_t *type);
 /* Check if type is boolean (i1) */
-bool anvil_type_is_bool(anvil_type_t *type);
-bool anvil_type_is_integer(anvil_type_t *type);
-bool anvil_type_is_floating(anvil_type_t *type);
-bool anvil_type_is_signed(anvil_type_t *type);
-bool anvil_type_is_pointer(anvil_type_t *type);
+bool anvil_type_is_bool(const anvil_type_t *type);
+bool anvil_type_is_integer(const anvil_type_t *type);
+bool anvil_type_is_floating(const anvil_type_t *type);
+bool anvil_type_is_signed(const anvil_type_t *type);
+bool anvil_type_is_pointer(const anvil_type_t *type);
 /* True when the two types are one type: an identified (named) struct only
  * equals itself, any other type compares by structure, so two constructions
  * of one pointer or function type are equal though different pointers. */

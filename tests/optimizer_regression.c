@@ -129,6 +129,12 @@ static anvil_pass_result_t custom_corrupts_ir(anvil_func_t *func)
     return ANVIL_PASS_RUN_CHANGED;
 }
 
+static anvil_pass_result_t custom_corrupts_quietly(anvil_func_t *func)
+{
+    custom_corrupts_ir(func);
+    return ANVIL_PASS_RUN_UNCHANGED;
+}
+
 static void test_const_fold_preserves_integer_division_by_zero(void)
 {
     anvil_ctx_t *ctx = new_ctx();
@@ -1483,6 +1489,14 @@ static void test_pass_manager_rejects_invalid_ids_and_levels(void)
 
         CHECK(anvil_pass_manager_set_level(pm, ANVIL_OPT_AGGRESSIVE) == ANVIL_OK,
               "O3 direct optimization level should succeed");
+        const anvil_opt_level_t levels[] = { ANVIL_OPT_DEBUG, ANVIL_OPT_BASIC, ANVIL_OPT_STANDARD, ANVIL_OPT_AGGRESSIVE };
+        for (size_t index = 0; index < sizeof(levels) / sizeof(levels[0]); index++) {
+            anvil_pass_manager_set_level(pm, levels[index]);
+            bool loads = anvil_pass_manager_is_enabled(pm, ANVIL_PASS_LOAD_ELIM);
+            CHECK(anvil_pass_manager_is_enabled(pm, ANVIL_PASS_STORE_LOAD_PROP) == !loads,
+                  "store-load propagation runs only at the levels without load elimination");
+        }
+        anvil_pass_manager_set_level(pm, ANVIL_OPT_AGGRESSIVE);
         CHECK(anvil_pass_manager_is_enabled(pm, ANVIL_PASS_COMMON_SUBEXPR),
               "O3 should retain the complete implemented O2 pass set");
     }
@@ -1652,12 +1666,17 @@ static void test_pass_manager_errors_verification_and_ownership(void)
             CHECK(anvil_pass_manager_enable(
                       pm, allocating_passes[pass_index]) == ANVIL_OK,
                   "allocation-bearing built-in should enable");
-            anvil_test_fail_alloc_after(ctx, 0);
-            CHECK(anvil_pass_manager_run_func(pm, fn) == ANVIL_PASS_RUN_ERROR,
-                  "built-in allocation failure must return pass error");
-            CHECK(anvil_ctx_get_last_error(ctx) == ANVIL_ERR_NOMEM,
-                  "built-in allocation failure must preserve the OOM diagnostic");
-            anvil_test_disable_alloc_fail(ctx);
+            /* Each allowance fails the input's verification or the pass
+             * itself, until one leaves enough for both. */
+            bool succeeded = false;
+            for (size_t allowance = 0; !succeeded && allowance < 256; allowance++) {
+                anvil_test_fail_alloc_after(ctx, allowance);
+                succeeded = anvil_pass_manager_run_func(pm, fn) != ANVIL_PASS_RUN_ERROR;
+                CHECK(succeeded || anvil_ctx_get_last_error(ctx) == ANVIL_ERR_NOMEM,
+                      "built-in allocation failure must preserve the OOM diagnostic");
+                anvil_test_disable_alloc_fail(ctx);
+            }
+            CHECK(succeeded, "a built-in pass completes once allocations succeed");
         }
         anvil_module_destroy(mod);
         anvil_ctx_destroy(ctx);
@@ -1690,6 +1709,39 @@ static void test_pass_manager_errors_verification_and_ownership(void)
     }
     anvil_module_destroy(mod);
     anvil_ctx_destroy(ctx);
+
+    /* A custom pass is verified even when it reports no change; invalid
+     * input fails before the first pass, built-in passes that change
+     * nothing notwithstanding. */
+    for (int quiet_input = 0; quiet_input < 2; quiet_input++) {
+        ctx = new_ctx();
+        if (!ctx) return;
+        fn = new_i32_func(ctx, &mod, "pm_quiet", "pm_quiet", NULL, 0);
+        if (fn) {
+            anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+            anvil_value_t *sum = anvil_build_add(ctx, anvil_const_i32(ctx, 1), anvil_const_i32(ctx, 2), "sum");
+            anvil_build_ret(ctx, sum);
+            pm = anvil_ctx_get_pass_manager(ctx);
+            if (quiet_input) {
+                custom_corrupts_ir(fn);
+                CHECK(anvil_pass_manager_enable(pm, ANVIL_PASS_COPY_PROP) == ANVIL_OK, "copy propagation should enable");
+            } else {
+                anvil_pass_info_t quiet = {
+                    .id = ANVIL_PASS_CUSTOM,
+                    .name = "quiet",
+                    .description = "verifier fault injection reporting no change",
+                    .run = custom_corrupts_quietly,
+                    .min_level = ANVIL_OPT_NONE
+                };
+                CHECK(anvil_pass_manager_register(pm, &quiet) == ANVIL_OK, "quietly corrupting test pass should register");
+            }
+            CHECK(anvil_pass_manager_run_module(pm, mod) == ANVIL_PASS_RUN_ERROR, "invalid IR must fail whatever the passes report");
+            CHECK(strstr(anvil_ctx_get_error(ctx), quiet_input ? "input" : "quiet") != NULL,
+                  "verification error should name the pass or the input");
+        }
+        anvil_module_destroy(mod);
+        anvil_ctx_destroy(ctx);
+    }
 
     /* A pipeline that keeps reporting changes is an error, not a silent
      * successful truncation at the iteration cap. */

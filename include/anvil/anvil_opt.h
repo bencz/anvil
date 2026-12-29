@@ -33,7 +33,7 @@ typedef enum {
     ANVIL_PASS_COPY_PROP,        /* Copy propagation (Og+) */
     ANVIL_PASS_DEAD_STORE,       /* Dead store elimination (O2+) */
     ANVIL_PASS_LOAD_ELIM,        /* Redundant load elimination (O2+) */
-    ANVIL_PASS_STORE_LOAD_PROP,  /* Store-load propagation (Og+) */
+    ANVIL_PASS_STORE_LOAD_PROP,  /* Store-load propagation (Og and O1; load elimination covers it from O2) */
     ANVIL_PASS_COMMON_SUBEXPR,   /* Common subexpression elimination (O2+) */
     ANVIL_PASS_MEM2REG,         /* Promote local scalar storage to SSA (O1+) */
     ANVIL_PASS_GVN,             /* Dominance-based integer value numbering (O2+) */

@@ -1394,17 +1394,17 @@ bool anvil_type_decimal_is_signed(anvil_type_t *type)
     return type && type->kind == ANVIL_TYPE_DECIMAL && type->data.decimal.is_signed;
 }
 
-bool anvil_type_is_void(anvil_type_t *type)
+bool anvil_type_is_void(const anvil_type_t *type)
 {
     return type && type->kind == ANVIL_TYPE_VOID;
 }
 
-bool anvil_type_is_bool(anvil_type_t *type)
+bool anvil_type_is_bool(const anvil_type_t *type)
 {
     return type && type->kind == ANVIL_TYPE_I1;
 }
 
-bool anvil_type_is_integer(anvil_type_t *type)
+bool anvil_type_is_integer(const anvil_type_t *type)
 {
     if (!type) return false;
     switch (type->kind) {
@@ -1423,18 +1423,18 @@ bool anvil_type_is_integer(anvil_type_t *type)
     }
 }
 
-bool anvil_type_is_floating(anvil_type_t *type)
+bool anvil_type_is_floating(const anvil_type_t *type)
 {
     return type && (type->kind == ANVIL_TYPE_F32 ||
                     type->kind == ANVIL_TYPE_F64);
 }
 
-bool anvil_type_is_signed(anvil_type_t *type)
+bool anvil_type_is_signed(const anvil_type_t *type)
 {
     return type ? type->is_signed : false;
 }
 
-bool anvil_type_is_pointer(anvil_type_t *type)
+bool anvil_type_is_pointer(const anvil_type_t *type)
 {
     return type && type->kind == ANVIL_TYPE_PTR;
 }
@@ -1470,7 +1470,7 @@ static const anvil_type_t *sem_lane_type(const anvil_type_t *type)
 static bool sem_arithmetic_integer(const anvil_type_t *type)
 {
     const anvil_type_t *lane = sem_lane_type(type);
-    return anvil_type_is_integer((anvil_type_t *)lane) && lane->kind != ANVIL_TYPE_I1;
+    return anvil_type_is_integer(lane) && lane->kind != ANVIL_TYPE_I1;
 }
 
 bool anvil_sem_shift_types(const anvil_type_t *value, const anvil_type_t *amount, const anvil_type_t *result)
@@ -1498,12 +1498,12 @@ bool anvil_sem_binary_types(anvil_op_t op, const anvil_type_t *lhs,
         case ANVIL_OP_UMIN: case ANVIL_OP_UMAX:
             return sem_arithmetic_integer(lhs);
         case ANVIL_OP_AND: case ANVIL_OP_OR: case ANVIL_OP_XOR:
-            return anvil_type_is_integer((anvil_type_t *)sem_lane_type(lhs));
+            return anvil_type_is_integer(sem_lane_type(lhs));
         case ANVIL_OP_SDIV: case ANVIL_OP_SMOD:
-            return anvil_type_is_integer((anvil_type_t *)lhs) &&
+            return anvil_type_is_integer(lhs) &&
                    lhs->kind != ANVIL_TYPE_I1 && lhs->is_signed;
         case ANVIL_OP_UDIV: case ANVIL_OP_UMOD:
-            return anvil_type_is_integer((anvil_type_t *)lhs) &&
+            return anvil_type_is_integer(lhs) &&
                    lhs->kind != ANVIL_TYPE_I1 && !lhs->is_signed;
         case ANVIL_OP_SHL: case ANVIL_OP_SHR: case ANVIL_OP_SAR:
             /* Shift amount may have any integer width, so it is handled by
@@ -1511,7 +1511,7 @@ bool anvil_sem_binary_types(anvil_op_t op, const anvil_type_t *lhs,
             return false;
         case ANVIL_OP_FADD: case ANVIL_OP_FSUB:
         case ANVIL_OP_FMUL: case ANVIL_OP_FDIV:
-            return anvil_type_is_floating((anvil_type_t *)lhs) ||
+            return anvil_type_is_floating(lhs) ||
                    (lhs->kind == ANVIL_TYPE_VECTOR && anvil_type_is_floating(lhs->data.vector.element));
         default:
             return false;
@@ -1525,9 +1525,9 @@ bool anvil_sem_unary_types(anvil_op_t op, const anvil_type_t *operand,
     if (op == ANVIL_OP_NEG || op == ANVIL_OP_ABS)
         return sem_arithmetic_integer(operand);
     if (op == ANVIL_OP_NOT)
-        return anvil_type_is_integer((anvil_type_t *)sem_lane_type(operand));
+        return anvil_type_is_integer(sem_lane_type(operand));
     if (op == ANVIL_OP_FNEG || op == ANVIL_OP_FABS || op == ANVIL_OP_FSQRT)
-        return anvil_type_is_floating((anvil_type_t *)sem_lane_type(operand));
+        return anvil_type_is_floating(sem_lane_type(operand));
     if (op == ANVIL_OP_CTPOP || op == ANVIL_OP_CTLZ || op == ANVIL_OP_CTTZ)
         return sem_arithmetic_integer(operand);
     if (op == ANVIL_OP_BSWAP) {
@@ -1553,12 +1553,12 @@ bool anvil_sem_cmp_types(anvil_op_t op, const anvil_type_t *lhs,
         !(lhs->kind == ANVIL_TYPE_VECTOR ? anvil_sem_mask_of(result, lhs) : anvil_sem_bool_type(result))) return false;
     const anvil_type_t *lane = sem_lane_type(lhs);
     if (op == ANVIL_OP_FCMP)
-        return anvil_type_is_floating((anvil_type_t *)lane);
+        return anvil_type_is_floating(lane);
     if (!anvil_op_is_compare(op)) return false;
     if (op == ANVIL_OP_CMP_EQ || op == ANVIL_OP_CMP_NE)
-        return anvil_type_is_integer((anvil_type_t *)lane) ||
+        return anvil_type_is_integer(lane) ||
                lane->kind == ANVIL_TYPE_PTR;
-    if (!anvil_type_is_integer((anvil_type_t *)lane)) return false;
+    if (!anvil_type_is_integer(lane)) return false;
     if (lane->kind == ANVIL_TYPE_I1) return false;
     if (anvil_op_is_unsigned_compare(op)) return !lane->is_signed;
     return lane->is_signed;
@@ -1619,7 +1619,7 @@ bool anvil_sem_fma_types(const anvil_type_t *a, const anvil_type_t *b, const anv
 {
     if (!a || !anvil_types_equal(a, b) || !anvil_types_equal(a, c) || !anvil_types_equal(a, result))
         return false;
-    return anvil_type_is_floating((anvil_type_t *)sem_lane_type(a));
+    return anvil_type_is_floating(sem_lane_type(a));
 }
 
 bool anvil_op_is_reduction(anvil_op_t op)
@@ -1683,10 +1683,10 @@ bool anvil_sem_cast_types(anvil_op_t op, const anvil_type_t *source,
         return source->data.vector.lanes == result->data.vector.lanes &&
                sem_lane_cast(op, source->data.vector.element, result->data.vector.element);
     }
-    bool src_int = anvil_type_is_integer((anvil_type_t *)source);
-    bool dst_int = anvil_type_is_integer((anvil_type_t *)result);
-    bool src_fp = anvil_type_is_floating((anvil_type_t *)source);
-    bool dst_fp = anvil_type_is_floating((anvil_type_t *)result);
+    bool src_int = anvil_type_is_integer(source);
+    bool dst_int = anvil_type_is_integer(result);
+    bool src_fp = anvil_type_is_floating(source);
+    bool dst_fp = anvil_type_is_floating(result);
     unsigned src_bits = anvil_type_bit_width(source);
     unsigned dst_bits = anvil_type_bit_width(result);
     switch (op) {

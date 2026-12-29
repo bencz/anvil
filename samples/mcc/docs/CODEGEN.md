@@ -760,7 +760,7 @@ MCC supports optimization levels:
 | `-O0` | None | No optimization (default) |
 | `-Og` | Debug | Debug-friendly: copy propagation, store-load propagation |
 | `-O1` | Basic | Og + constant folding, dead code elimination |
-| `-O2` | Standard | O1 + CFG simplification, strength reduction, memory opts, CSE |
+| `-O2` | Standard | O1 + CFG simplification, strength reduction, memory opts (load elimination replaces store-load propagation), CSE |
 | `-O3` | Aggressive | O2 today; loop-unroll is reserved in ANVIL but disabled in the built-in pass table |
 
 Optimizations are performed by ANVIL on the IR before code generation.

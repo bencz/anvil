@@ -19,25 +19,6 @@ static const char *block_name(const anvil_block_t *block)
     return (block && block->name) ? block->name : "<anon>";
 }
 
-static bool type_is_integer(const anvil_type_t *type)
-{
-    if (!type) return false;
-    switch (type->kind) {
-        case ANVIL_TYPE_I1:
-        case ANVIL_TYPE_I8:
-        case ANVIL_TYPE_I16:
-        case ANVIL_TYPE_I32:
-        case ANVIL_TYPE_I64:
-        case ANVIL_TYPE_U8:
-        case ANVIL_TYPE_U16:
-        case ANVIL_TYPE_U32:
-        case ANVIL_TYPE_U64:
-            return true;
-        default:
-            return false;
-    }
-}
-
 static bool type_is_bool_like(const anvil_type_t *type)
 {
     return anvil_sem_bool_type(type);
@@ -231,9 +212,11 @@ static bool phi_has_incoming_from(const anvil_instr_t *phi,
     return false;
 }
 
-/* A compact, verifier-local CFG/dominator analysis.  Basic-block predecessor
- * and dominator sets are bitsets so verification does not depend on the
- * optimizer-owned block->preds cache and remains reasonably efficient for
+/* A compact, verifier-local CFG/dominator analysis, deliberately apart from
+ * the optimizer's (`anvil_opt_cfg_t`, `src/analysis`): the verifier checks
+ * what those analyses and the passes built on them produce, so it must not
+ * share their faults, nor the optimizer-owned block->preds cache.  The
+ * predecessor and dominator sets are bitsets, reasonably efficient for
  * large frontend-generated functions. */
 typedef struct {
     const anvil_block_t **blocks;
@@ -779,7 +762,7 @@ static bool verify_gep(const anvil_func_t *func,
     for (size_t i = 1; i < instr->num_operands; i++) {
         anvil_value_t *index = instr->operands[i];
         anvil_gep_step_t step;
-        if (!type_is_integer(index->type) ||
+        if (!anvil_type_is_integer(index->type) ||
             !anvil_gep_analyze_step(&current, index, i - 1, &step)) {
             return anvil_format_failure(error, error_len,
                                "GEP in function %s has an invalid typed index walk",
@@ -1026,7 +1009,7 @@ static bool verify_switch(const anvil_func_t *func,
     }
 
     anvil_value_t *selector = instr->operands[0];
-    if (!type_is_integer(selector->type) ||
+    if (!anvil_type_is_integer(selector->type) ||
         selector->type->kind == ANVIL_TYPE_I1) {
         return anvil_format_failure(error, error_len,
                            "switch in function %s requires an integer selector",
@@ -1103,7 +1086,7 @@ static bool verify_alloca(const anvil_func_t *func,
         return anvil_format_failure(error, error_len, "alloca in function %s has an alignment that is not a power of two at least its type's",
                                     func_name(func));
     if (instr->num_operands == 0) return true;
-    if (type_is_integer(instr->operands[0]->type) && instr->operands[0]->type->kind != ANVIL_TYPE_I1)
+    if (anvil_type_is_integer(instr->operands[0]->type) && instr->operands[0]->type->kind != ANVIL_TYPE_I1)
         return true;
     return anvil_format_failure(error, error_len,
                        "dynamic alloca in function %s requires one integer count",

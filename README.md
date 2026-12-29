@@ -277,7 +277,7 @@ the one below it:
 | O0 | `ANVIL_OPT_NONE` | none (default) |
 | Og | `ANVIL_OPT_DEBUG` | copy propagation, store-load propagation |
 | O1 | `ANVIL_OPT_BASIC` | Og + mem2reg, constant folding, DCE; codegen preparation; sibling calls |
-| O2 | `ANVIL_OPT_STANDARD` | O1 + SROA, SCCP, known bits, GVN, CSE, strength reduction, dead stores, load elimination, CFG simplification, switch tables, LICM with scalar promotion, closed forms of counting loops, tail recursion, inlining (small bodies, single call sites), complete unrolling, loop strength reduction, runtime unrolling, loop tables, loop vectorization |
+| O2 | `ANVIL_OPT_STANDARD` | O1 without store-load propagation (load elimination subsumes it) + SROA, SCCP, known bits, GVN, CSE, strength reduction, dead stores, load elimination, CFG simplification, switch tables, LICM with scalar promotion, closed forms of counting loops, tail recursion, inlining (small bodies, single call sites), complete unrolling, loop strength reduction, runtime unrolling, loop tables, loop vectorization |
 | O3 | `ANVIL_OPT_AGGRESSIVE` | O2 + twice the inlined body sizes (the caller's growth budget stays), SLP vectorization |
 
 Highlights (details in [doc/OPTIMIZATION.md](doc/OPTIMIZATION.md)):

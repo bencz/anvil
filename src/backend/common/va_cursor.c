@@ -16,7 +16,7 @@ bool anvil_va_arg_type_ok(const anvil_type_t *type)
         return false;
     if (type->kind == ANVIL_TYPE_STRUCT || type->kind == ANVIL_TYPE_ARRAY)
         return true;
-    return (anvil_type_is_integer((anvil_type_t *)type) || anvil_type_is_floating((anvil_type_t *)type) || type->kind == ANVIL_TYPE_PTR) &&
+    return (anvil_type_is_integer(type) || anvil_type_is_floating(type) || type->kind == ANVIL_TYPE_PTR) &&
            type->size <= 8;
 }
 

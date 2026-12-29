@@ -7,7 +7,7 @@ bool anvil_op_is_atomic(anvil_op_t op)
 
 bool anvil_atomic_type_valid(const anvil_type_t *type)
 {
-    return type && ((anvil_type_is_integer((anvil_type_t *)type) && type->kind != ANVIL_TYPE_I1) || type->kind == ANVIL_TYPE_PTR) &&
+    return type && ((anvil_type_is_integer(type) && type->kind != ANVIL_TYPE_I1) || type->kind == ANVIL_TYPE_PTR) &&
            (type->size == 1 || type->size == 2 || type->size == 4 || type->size == 8);
 }
 

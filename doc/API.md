@@ -1646,12 +1646,12 @@ size_t anvil_type_size(anvil_type_t *type);
 unsigned anvil_type_bit_width(const anvil_type_t *type);
 size_t anvil_type_align(anvil_type_t *type);
 size_t anvil_type_preferred_align(anvil_type_t *type);
-bool anvil_type_is_void(anvil_type_t *type);
-bool anvil_type_is_bool(anvil_type_t *type);
-bool anvil_type_is_integer(anvil_type_t *type);
-bool anvil_type_is_floating(anvil_type_t *type);
-bool anvil_type_is_signed(anvil_type_t *type);
-bool anvil_type_is_pointer(anvil_type_t *type);
+bool anvil_type_is_void(const anvil_type_t *type);
+bool anvil_type_is_bool(const anvil_type_t *type);
+bool anvil_type_is_integer(const anvil_type_t *type);
+bool anvil_type_is_floating(const anvil_type_t *type);
+bool anvil_type_is_signed(const anvil_type_t *type);
+bool anvil_type_is_pointer(const anvil_type_t *type);
 bool anvil_type_is_union(const anvil_type_t *type);
 bool anvil_types_equal(const anvil_type_t *lhs, const anvil_type_t *rhs);
 ```
@@ -2775,7 +2775,9 @@ anvil_pass_result_t anvil_pass_manager_run_func(anvil_pass_manager_t *pm,
 Runs all enabled passes on a function.
 
 **Returns:** `ANVIL_PASS_RUN_UNCHANGED`, `ANVIL_PASS_RUN_CHANGED`, or
-`ANVIL_PASS_RUN_ERROR`. IR is verified after each pass.
+`ANVIL_PASS_RUN_ERROR`. The function is verified before the first pass, then
+after every custom pass and after every built-in pass that reports
+`ANVIL_PASS_RUN_CHANGED`.
 
 ### Built-in Pass Functions
 
