@@ -292,8 +292,10 @@ Highlights (details in [doc/OPTIMIZATION.md](doc/OPTIMIZATION.md)):
   `[x, #k]!`). Lockstep pointers share one index where `base + index` is free
   (x86, mainframes). Counters run to zero on targets with counter branches
   (PowerPC CTR, SystemZ BRCT), and meeting indexes become a trip counter.
-* **Runtime unrolling**: small counted loops get a copy unrolled U times where
-  the target asks for it (`anvil_arch_info_t.small_loop_unroll`).
+* **Runtime unrolling**: small counted loops get a copy unrolled a number of
+  times chosen from the CPU model's loop costs (loop buffer, issue slots a
+  taken branch leaves empty), on every target (`anvil_opt_unroll_policy`; doc/OPTIMIZATION.md, "Unroll
+  Policy").
 * **Loop tables**: a loop computing a constant table, such as CRC32's 256
   entries, runs at compile time into a read-only global.
 * **Vectorization**: counted loops (with early exits), open searches (a scan
@@ -369,15 +371,13 @@ algorithms, and check that both programs print the same output.
   reports the best and the median wall time of each in milliseconds. It needs
   csmith's runtime header (`csmith.h`, Fedora's `csmith-devel`).
 
-Machine: Intel Core i9-11900K. Instruction-count tables: Linux 7.3, Fedora 45,
-clang 23.1.6, qemu 11.1.3 (2026-12-05), and the m68k table against GCC 16.2.1
-(`m68k-linux-gnu-gcc`) under the same qemu (2026-12-23); the MCC millisecond table on the same
-system (2026-12-05, load average 1.7 to 2.5, best of 10). The `bench/ir`
-millisecond table likewise (load average about 2.5, best of 10); its `rare`
-rows were measured on 2026-12-07 (load average about 1.0); every table's
-`decimal` row on 2026-12-09 (load average about 3.7: two rounds of best of 10
-agreed within 1 ms, but the same kernel measured 114 to 134 ms over the day). Ratio = ANVIL /
-clang (ANVIL / GCC on m68k), so **below 1.00 means ANVIL is better**.
+Machine: Intel Core i9-11900K, Linux 7.3, Fedora 45, clang 23.1.8, qemu
+11.1.4, and for m68k GCC 16.2.1 (`m68k-linux-gnu-gcc`) under the same qemu.
+Every table was measured on 2026-12-29 at main fff8ee80, one run after
+another on an otherwise idle machine (load average 1.0 to 2.0: the benchmark
+itself, and the build's tail at the start; instruction counts do not depend
+on it). Ratio = ANVIL / clang (ANVIL / GCC on m68k), so **below 1.00 means
+ANVIL is better**.
 
 ### Code generation (`bench/ir`, ANVIL API vs clang -O2)
 
@@ -386,20 +386,20 @@ kernels this short):
 
 | kernel | what it stresses | x86-64 clang | x86-64 ANVIL | ratio | i386 clang | i386 ANVIL | ratio |
 |--------|------------------|-------------:|-------------:|------:|-----------:|-----------:|------:|
-| fib | recursive calls, prologues, argument passing | 20 | 22 | 1.10 | 18 | 21 | 1.17 |
-| crc32 | table-driven bit loop, table built by a loop | 106 | 107 | 1.01 | 105 | 105 | 1.00 |
-| sieve | byte stores, nested counted loops | 118 | 113 | 0.96 | 119 | 109 | 0.92 |
-| matmul | integer multiply-accumulate, strided loads | 20 | 21 | 1.05 | 22 | 23 | 1.05 |
-| strings | strlen / strcmp / strcpy / reverse byte loops | 77 | 47 | 0.61 | 79 | 47 | 0.59 |
-| qsort | recursion, compares, swaps, branches | 177 | 177 | 1.00 | 172 | 182 | 1.06 |
-| lexer | a 74-case switch classifying bytes | 30 | 22 | 0.73 | 28 | 23 | 0.82 |
-| hex | hex encoding: signed division of promoted bytes, selects, two stores | 48 | 46 | 0.96 | 54 | 63 | 1.17 |
-| bigprime | transform butterflies: 64-bit products modulo a prime | 167 | 181 | 1.08 | 343 | 400 | 1.17 |
-| cells | a tape machine's drain loop (computed in closed form) | 2 | 2 | 1.00 | 2 | 2 | 1.00 |
-| rare | a counted loop with a call on a cold path back into it | 82 | 73 | 0.89 | 90 | 105 | 1.17 |
-| decimal | packed decimal sums and comparisons (both call the run-time routines here) | 114 | 114 | 1.00 | 137 | 137 | 1.00 |
+| fib | recursive calls, prologues, argument passing | 20 | 21 | 1.05 | 19 | 20 | 1.05 |
+| crc32 | table-driven bit loop, table built by a loop | 98 | 97 | 0.99 | 86 | 97 | 1.13 |
+| sieve | byte stores, nested counted loops | 108 | 102 | 0.94 | 109 | 102 | 0.94 |
+| matmul | integer multiply-accumulate, strided loads | 19 | 19 | 1.00 | 19 | 19 | 1.00 |
+| strings | strlen / strcmp / strcpy / reverse byte loops | 71 | 44 | 0.62 | 74 | 44 | 0.59 |
+| qsort | recursion, compares, swaps, branches | 164 | 163 | 0.99 | 160 | 167 | 1.04 |
+| lexer | a 74-case switch classifying bytes | 28 | 20 | 0.71 | 27 | 20 | 0.74 |
+| hex | hex encoding: signed division of promoted bytes, selects, two stores | 43 | 43 | 1.00 | 51 | 47 | 0.92 |
+| bigprime | transform butterflies: 64-bit products modulo a prime | 156 | 159 | 1.02 | 327 | 344 | 1.05 |
+| cells | a tape machine's drain loop (computed in closed form) | 5 | 9 | 1.80 | 5 | 7 | 1.40 |
+| rare | a counted loop with a call on a cold path back into it | 78 | 71 | 0.91 | 85 | 109 | 1.28 |
+| decimal | packed decimal sums and comparisons (both call the run-time routines here) | 106 | 106 | 1.00 | 127 | 129 | 1.02 |
 
-i386 targets `pentium4` (SSE2), the CPU clang assumes for `-m32`.
+i386 targets `pentium4` (SSE2); clang gets `-march=pentium4` too (`bench/ir/run.sh`).
 
 The same native kernels as user-mode instructions executed (`--insns`, perf;
 exact, unaffected by the machine's load), which the milliseconds above do not
@@ -407,50 +407,69 @@ always follow:
 
 | kernel | x86-64 clang | x86-64 ANVIL | ratio | i386 clang | i386 ANVIL | ratio |
 |--------|--------------:|--------------:|------:|------------:|------------:|------:|
-| fib | 328,634,026 | 322,931,127 | 0.98 | 322,939,458 | 283,851,304 | 0.88 |
-| crc32 | 414,356,042 | 445,812,922 | 1.08 | 412,071,553 | 443,528,103 | 1.08 |
-| sieve | 880,184,404 | 725,458,557 | 0.82 | 910,542,789 | 725,463,541 | 0.80 |
-| matmul | 336,854,311 | 321,504,981 | 0.95 | 339,068,942 | 325,690,368 | 0.96 |
-| strings | 1,278,601,720 | 953,104,690 | 0.75 | 1,180,383,622 | 953,210,104 | 0.81 |
-| qsort | 675,373,475 | 592,998,048 | 0.88 | 612,426,573 | 557,507,003 | 0.91 |
-| lexer | 563,252,554 | 479,366,387 | 0.85 | 565,358,622 | 439,529,303 | 0.78 |
-| hex | 1,053,840,177 | 969,954,362 | 0.92 | 1,179,677,516 | 1,137,734,638 | 0.96 |
-| bigprime | 2,122,157,947 | 2,640,196,252 | 1.24 | 7,174,401,450 | 8,608,984,035 | 1.20 |
-| cells | 27,335,144 | 28,934,060 | 1.06 | 23,455,913 | 25,055,637 | 1.07 |
-| rare | 1,688,020,612 | 1,686,130,201 | 1.00 | 2,107,250,456 | 2,525,420,481 | 1.20 |
-| decimal | 2,577,474,878 | 2,584,028,289 | 1.00 | 2,507,675,122 | 2,512,918,008 | 1.00 |
+| fib | 328,634,336 | 322,931,457 | 0.98 | 322,940,001 | 283,851,843 | 0.88 |
+| crc32 | 414,356,334 | 430,084,883 | 1.04 | 506,443,261 | 427,800,633 | 0.84 |
+| sieve | 880,184,598 | 677,458,772 | 0.77 | 910,543,219 | 677,471,256 | 0.74 |
+| matmul | 336,854,633 | 319,142,946 | 0.95 | 339,070,018 | 320,962,086 | 0.95 |
+| strings | 1,278,602,044 | 953,073,517 | 0.75 | 1,180,385,657 | 953,149,140 | 0.81 |
+| qsort | 675,373,777 | 592,998,356 | 0.88 | 612,427,619 | 551,812,390 | 0.90 |
+| lexer | 563,252,876 | 458,395,475 | 0.81 | 691,187,763 | 387,101,242 | 0.56 |
+| hex | 1,053,840,486 | 969,954,606 | 0.92 | 1,179,678,584 | 1,095,792,625 | 0.93 |
+| bigprime | 2,122,158,269 | 2,298,356,533 | 1.08 | 7,086,322,095 | 7,613,784,983 | 1.07 |
+| cells | 27,335,470 | 25,711,300 | 0.94 | 25,078,221 | 21,832,024 | 0.87 |
+| rare | 1,688,021,332 | 1,686,130,326 | 1.00 | 2,107,251,318 | 2,105,990,762 | 1.00 |
+| decimal | 2,577,473,591 | 2,584,027,351 | 1.00 | 2,507,676,048 | 2,511,608,192 | 1.00 |
 
 Under qemu-user, dynamic instructions executed (exact, the same on every run):
 
 | kernel | ARM64 clang | ARM64 ANVIL | ratio | ppc64le clang | ppc64le ANVIL | ratio |
 |--------|-------------:|-------------:|------:|---------------:|---------------:|------:|
 | fib | 201,459 | 193,099 | 0.96 | 322,936 | 280,749 | 0.87 |
-| crc32 | 513,030 | 512,791 | 1.00 | 468,145 | 451,830 | 0.97 |
+| crc32 | 513,030 | 480,038 | 0.94 | 468,145 | 451,647 | 0.96 |
 | sieve | 2,113,850 | 1,620,757 | 0.77 | 2,123,809 | 1,620,784 | 0.76 |
-| matmul | 211,988 | 205,514 | 0.97 | 340,798 | 286,037 | 0.84 |
-| strings | 253,433 | 196,937 | 0.78 | 292,630 | 242,272 | 0.83 |
-| qsort | 797,779 | 818,396 | 1.03 | 1,133,618 | 931,435 | 0.82 |
-| lexer | 901,406 | 835,878 | 0.93 | 1,014,229 | 915,969 | 0.90 |
-| hex | 1,149,427 | 1,149,435 | 1.00 | 1,183,965 | 1,183,933 | 1.00 |
-| bigprime | 707,783 | 806,497 | 1.14 | 896,547 | 971,599 | 1.08 |
+| matmul | 211,988 | 197,348 | 0.93 | 340,798 | 287,790 | 0.84 |
+| strings | 253,433 | 196,955 | 0.78 | 292,630 | 242,236 | 0.83 |
+| qsort | 797,779 | 815,824 | 1.02 | 1,133,618 | 931,435 | 0.82 |
+| lexer | 901,406 | 803,146 | 0.89 | 1,014,229 | 915,953 | 0.90 |
+| hex | 1,149,427 | 1,149,435 | 1.00 | 1,183,965 | 1,183,917 | 1.00 |
+| bigprime | 707,783 | 770,399 | 1.09 | 896,547 | 951,789 | 1.06 |
 | cells | 201,973 | 185,617 | 0.92 | 267,726 | 276,192 | 1.03 |
-| rare | 705,306 | 966,482 | 1.37 | 1,115,393 | 1,115,081 | 1.00 |
-| decimal | 2,936,530 | 2,940,642 | 1.00 | 3,534,744 | 409,380 | 0.12 |
+| rare | 705,306 | 704,322 | 1.00 | 1,115,393 | 983,969 | 0.88 |
+| decimal | 2,936,530 | 2,940,642 | 1.00 | 3,534,744 | 407,328 | 0.12 |
 
 | kernel | ppc64 (BE) clang | ppc64 (BE) ANVIL | ratio | ppc32 clang | ppc32 ANVIL | ratio |
 |--------|------------------:|------------------:|------:|-------------:|-------------:|------:|
-| fib | 316,165 | 294,273 | 0.93 | 294,380 | 261,543 | 0.89 |
-| crc32 | 534,066 | 484,986 | 0.91 | 534,613 | 485,154 | 0.91 |
-| sieve | 2,014,001 | 1,620,782 | 0.80 | 2,800,578 | 1,620,885 | 0.58 |
-| matmul | 388,707 | 371,246 | 0.96 | 390,551 | 373,089 | 0.96 |
-| strings | 289,544 | 289,562 | 1.00 | 289,615 | 289,789 | 1.00 |
-| qsort | 1,012,847 | 930,038 | 0.92 | 1,049,858 | 871,692 | 0.83 |
-| lexer | 991,603 | 942,535 | 0.95 | 926,098 | 745,962 | 0.81 |
-| hex | 1,386,273 | 1,312,769 | 0.95 | 1,386,521 | 1,313,021 | 0.95 |
-| bigprime | 963,495 | 1,029,990 | 1.07 | 99,959,258 | 104,579,326 | 1.05 |
-| cells | 271,077 | 271,393 | 1.00 | 271,308 | 271,616 | 1.00 |
-| rare | 1,207,539 | 1,207,243 | 1.00 | 1,338,563 | 1,862,667 | 1.39 |
-| decimal | 3,685,955 | 3,694,165 | 1.00 | 3,588,400 | 3,594,564 | 1.00 |
+| fib | 316,165 | 294,273 | 0.93 | 294,380 | 241,248 | 0.82 |
+| crc32 | 534,066 | 484,466 | 0.91 | 534,613 | 484,891 | 0.91 |
+| sieve | 2,014,001 | 1,620,782 | 0.80 | 2,800,578 | 1,620,818 | 0.58 |
+| matmul | 388,707 | 355,091 | 0.91 | 390,551 | 355,332 | 0.91 |
+| strings | 289,544 | 289,532 | 1.00 | 289,615 | 289,693 | 1.00 |
+| qsort | 1,012,847 | 930,038 | 0.92 | 1,049,858 | 793,991 | 0.76 |
+| lexer | 991,603 | 811,443 | 0.82 | 926,098 | 745,934 | 0.81 |
+| hex | 1,386,273 | 1,312,737 | 0.95 | 1,386,521 | 1,312,989 | 0.95 |
+| bigprime | 963,495 | 1,009,960 | 1.05 | 99,959,258 | 104,312,713 | 1.04 |
+| cells | 271,077 | 271,377 | 1.00 | 271,308 | 271,604 | 1.00 |
+| rare | 1,207,539 | 1,076,131 | 0.89 | 1,338,563 | 1,207,259 | 0.90 |
+| decimal | 3,685,955 | 3,694,165 | 1.00 | 3,588,400 | 3,594,558 | 1.00 |
+
+s390x (z/Architecture under the Linux ELF ABI, clang's default CPU the z10,
+`bench/ir/run.sh --arch=s390x`), under the same qemu; `decimal` is not run,
+since qemu-user executes no packed-decimal instructions:
+
+| kernel | s390x clang | s390x ANVIL | ratio |
+|--------|------------:|------------:|------:|
+| fib | 212,397 | 175,380 | 0.83 |
+| crc32 | 404,979 | 470,026 | 1.16 |
+| sieve | 4,305,261 | 1,615,821 | 0.38 |
+| matmul | 367,104 | 346,271 | 0.94 |
+| strings | 262,484 | 317,534 | 1.21 |
+| qsort | 707,240 | 873,171 | 1.23 |
+| lexer | 942,364 | 811,304 | 0.86 |
+| hex | 1,408,674 | 1,644,122 | 1.17 |
+| bigprime | 1,283,762 | 1,700,833 | 1.32 |
+| cells | 281,456 | 350,294 | 1.24 |
+| rare | 801,946 | 932,018 | 1.16 |
+| decimal | not run | not run | not run |
 
 m68k, which clang does not target, against `m68k-linux-gnu-gcc -O2 -mcpu=` the
 model (`bench/ir/run.sh --arch=m68k --cpu=`), qemu-user run as that CPU,
@@ -459,49 +478,51 @@ dynamic instructions executed (exact, the same on every run):
 | kernel | 68020 GCC | 68020 ANVIL | ratio | 68040 GCC | 68040 ANVIL | ratio |
 |--------|----------:|------------:|------:|----------:|------------:|------:|
 | fib | 186,120 | 221,435 | 1.19 | 186,121 | 221,436 | 1.19 |
-| crc32 | 877,390 | 793,191 | 0.90 | 877,391 | 793,192 | 0.90 |
-| sieve | 1,634,027 | 1,633,993 | 1.00 | 1,634,028 | 1,633,994 | 1.00 |
-| matmul | 484,685 | 807,969 | 1.67 | 484,698 | 551,983 | 1.14 |
+| crc32 | 877,390 | 710,603 | 0.81 | 877,391 | 710,604 | 0.81 |
+| sieve | 1,634,027 | 1,634,058 | 1.00 | 1,634,028 | 1,634,059 | 1.00 |
+| matmul | 484,685 | 989,054 | 2.04 | 484,698 | 733,068 | 1.51 |
 | strings | 381,837 | 394,233 | 1.03 | 365,458 | 377,854 | 1.03 |
 | qsort | 1,057,535 | 770,092 | 0.73 | 1,057,536 | 770,093 | 0.73 |
-| lexer | 1,199,620 | 871,956 | 0.73 | 1,199,621 | 871,957 | 0.73 |
-| hex | 1,900,488 | 2,252,956 | 1.19 | 1,900,489 | 2,252,957 | 1.19 |
-| bigprime | 107,910,365 | 108,182,745 | 1.00 | 107,781,328 | 108,182,746 | 1.00 |
+| lexer | 1,199,620 | 921,156 | 0.77 | 1,199,621 | 921,157 | 0.77 |
+| hex | 1,900,488 | 2,318,496 | 1.22 | 1,900,489 | 2,318,497 | 1.22 |
+| bigprime | 107,910,365 | 108,089,186 | 1.00 | 107,781,328 | 108,089,187 | 1.00 |
 | cells | 477,943 | 413,539 | 0.87 | 477,944 | 413,540 | 0.87 |
 | rare | 1,520,866 | 1,913,626 | 1.26 | 1,520,867 | 1,913,627 | 1.26 |
 | decimal | 6,598,903 | 6,607,089 | 1.00 | 6,507,679 | 6,515,865 | 1.00 |
 
-ANVIL comes out ahead with counter branches and update-form streams on
-PowerPC (`lbzu`/`stbu` + `bdnz`; also for indexes like `2 * i` and `2 * i +
-1`, ARM64 `strb [p], #2`), compile-time tables (crc32), lockstep
-pointers sharing one index on x86, in-place index updates, and vectorized open
-searches (strings). Switches that only choose values become table lookups on
-every target (lexer). ppc64le assumes POWER8, whose BCD instructions add and
-compare the packed fields in place of the run-time routine both compilers call
+On x86, ARM64 and PowerPC, ANVIL comes out ahead with counter branches and
+update-form streams on PowerPC (`lbzu`/`stbu` + `bdnz`; also for indexes like
+`2 * i` and `2 * i + 1`, ARM64 `strb [p], #2`), compile-time tables (crc32 on
+ARM64, PowerPC and i386), lockstep pointers sharing one index on x86, in-place
+index updates, and vectorized open searches (strings on x86, ARM64 and
+ppc64le). Switches that only choose values become table lookups on every
+target (lexer). ppc64le assumes POWER8, whose BCD instructions add and compare
+the packed fields in place of the run-time routine both compilers call
 elsewhere (decimal; ppc64 BE and ppc32 assume CPUs without them).
 
 ### C compiler sample (`samples/mcc/tests/bench`, MCC -O2 vs clang -O2)
 
-Best of 10 runs, in milliseconds:
+Best of 10 runs, in milliseconds (i386: clang `-m32 -march=pentium4` against
+MCC `-arch=x86 -mcpu=pentium4`):
 
 | kernel | x86-64 clang | x86-64 MCC | ratio | i386 clang | i386 MCC | ratio |
 |--------|-------------:|-----------:|------:|-----------:|---------:|------:|
-| andlut (AND/OR/XOR through a nibble table) | 238 | 278 | 1.17 | 248 | 317 | 1.28 |
-| bigprime (number-theoretic transforms, 64-bit products modulo a prime) | 306 | 326 | 1.07 | 374 | 426 | 1.14 |
-| calls (small static helpers, structs by value) | 95 | 84 | 0.88 | 96 | 112 | 1.17 |
-| countif (conditional counts over an int array) | 14 | 14 | 1.00 | 14 | 15 | 1.07 |
-| crc32 | 72 | 73 | 1.01 | 64 | 73 | 1.14 |
-| fib | 21 | 23 | 1.10 | 18 | 18 | 1.00 |
-| hashmap | 37 | 38 | 1.03 | 36 | 36 | 1.00 |
-| hex (signed division of promoted bytes) | 47 | 46 | 0.98 | 47 | 49 | 1.04 |
-| lexer (74-case switch) | 28 | 26 | 0.93 | 29 | 27 | 0.93 |
-| matflat (double, run-time order, flat int indices) | 14 | 15 | 1.07 | 15 | 16 | 1.07 |
-| matmul (double) | 15 | 15 | 1.00 | 15 | 14 | 0.93 |
-| nbody (double) | 82 | 100 | 1.22 | 86 | 101 | 1.17 |
-| pidigits (a Brainfuck program as C, 30 digits of pi) | 6 | 6 | 1.00 | 6 | 6 | 1.00 |
-| qsort | 105 | 108 | 1.03 | 106 | 110 | 1.04 |
-| sieve | 87 | 87 | 1.00 | 101 | 115 | 1.14 |
-| strings | 18 | 19 | 1.06 | 20 | 26 | 1.30 |
+| andlut (AND/OR/XOR through a nibble table) | 228 | 299 | 1.31 | 228 | 308 | 1.35 |
+| bigprime (number-theoretic transforms, 64-bit products modulo a prime) | 287 | 308 | 1.07 | 349 | 379 | 1.09 |
+| calls (small static helpers, structs by value) | 90 | 92 | 1.02 | 61 | 79 | 1.30 |
+| countif (conditional counts over an int array) | 13 | 13 | 1.00 | 17 | 13 | 0.76 |
+| crc32 | 67 | 67 | 1.00 | 58 | 67 | 1.16 |
+| fib | 19 | 21 | 1.11 | 17 | 18 | 1.06 |
+| hashmap | 26 | 29 | 1.12 | 26 | 29 | 1.12 |
+| hex (signed division of promoted bytes) | 45 | 43 | 0.96 | 44 | 43 | 0.98 |
+| lexer (74-case switch) | 27 | 20 | 0.74 | 35 | 20 | 0.57 |
+| matflat (double, run-time order, flat int indices) | 13 | 14 | 1.08 | 14 | 14 | 1.00 |
+| matmul (double) | 14 | 14 | 1.00 | 14 | 13 | 0.93 |
+| nbody (double) | 77 | 88 | 1.14 | 79 | 89 | 1.13 |
+| pidigits (a Brainfuck program as C, 30 digits of pi) | 6 | 6 | 1.00 | 5 | 7 | 1.40 |
+| qsort | 101 | 131 | 1.30 | 101 | 138 | 1.37 |
+| sieve | 84 | 87 | 1.04 | 95 | 92 | 0.97 |
+| strings | 18 | 18 | 1.00 | 19 | 18 | 0.95 |
 
 How to reproduce:
 
@@ -511,6 +532,7 @@ bench/ir/run.sh --arch=arm64 --asm=/tmp/asm   # keep both compilers' assembly si
 bench/ir/run.sh --arch=x86 --insns   # x86-64/i386: instructions executed (perf), unaffected by machine load
 bench/ir/run.sh --arch=arm64 --cpu=neoverse-v2   # ANVIL, clang (-mcpu) and qemu (-cpu) on one CPU; --qemu-cpu=, --ref-cflags=, --runner= override
 samples/mcc/tests/bench/run_bench.sh --runs=10
+samples/mcc/tests/bench/run_bench.sh --runs=10 --cc=./cc32 '--mcc-flags=-std=c99 -arch=x86 -mcpu=pentium4'   # cc32: a script running clang -m32 -march=pentium4 "$@"
 bench/compile/run.sh --runs=5 --csmith-include=/usr/include   # compile time, MCC and clang -O1/-O2
 ```
 
