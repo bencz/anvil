@@ -86,30 +86,21 @@ static bool write_cannot_fault(const anvil_instr_t *instr, const anvil_value_t *
 }
 
 /* Whether `instr` may read the bytes the write left: after a block that may define the write's address values anew
- * (`again`), any byte of its object.  Nothing reads a hidden object but through addresses based on it. */
+ * (`again`), any byte of its object.  Nothing reads a hidden object but through addresses based on it, and a call or
+ * an atomic sees only what it reads; else a call through which control may leave or others observe sees any memory. */
 static bool may_read(const anvil_instr_t *instr, const dead_write_t *write, bool again)
 {
     const anvil_value_t *pointer = again ? write->stack : write->pointer;
     size_t size = again ? ANVIL_MEMORY_SIZE_UNKNOWN : write->size;
-    if (instr->op == ANVIL_OP_CALL || anvil_op_is_atomic(instr->op))
-        return !write->hidden && (instr->op != ANVIL_OP_CALL || anvil_opt_call_observes(instr, pointer));
-    /* A masked load may read its whole vector. */
-    if (instr->op == ANVIL_OP_MASKED_LOAD) {
-        anvil_value_t *read;
-        size_t read_size;
-        bool writes;
-        return !anvil_opt_access_range(instr, &read, &read_size, &writes) || anvil_memory_alias(pointer, size, read, read_size) != ANVIL_ALIAS_NO;
+    if (write->hidden) {
+        if (instr->op == ANVIL_OP_CALL || anvil_op_is_atomic(instr->op))
+            return false;
+        bool block = anvil_op_is_mem(instr->op);
+        if (!instr->num_operands || (!anvil_memory_based_on(instr->operands[0], write->stack) &&
+                                     (!block || !anvil_memory_based_on(instr->operands[ANVIL_MEM_OPERAND_SRC], write->stack))))
+            return false;
     }
-    bool block = anvil_op_is_mem(instr->op);
-    if (!block && (instr->op != ANVIL_OP_LOAD || !instr->result))
-        return false;
-    if (write->hidden && !anvil_memory_based_on(instr->operands[0], write->stack) &&
-        (!block || !anvil_memory_based_on(instr->operands[ANVIL_MEM_OPERAND_SRC], write->stack)))
-        return false;
-    if (block)
-        return anvil_memory_block_touches(instr, pointer, size, false);
-    return anvil_memory_alias_class(pointer, size, write->alias_class, instr->operands[0], instr->result->type->size,
-                                    instr->memory_access.alias_class) != ANVIL_ALIAS_NO;
+    return anvil_memory_instr_touches(instr, pointer, size, write->alias_class, ANVIL_MEMORY_READS, ANVIL_OPT_CALL_ESCAPES);
 }
 
 /* Whether `instr` writes every byte the write did, without a fault a handler could see before it. */

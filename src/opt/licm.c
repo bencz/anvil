@@ -297,11 +297,6 @@ static anvil_type_t *access_type(const anvil_instr_t *access)
     return access->op == ANVIL_OP_LOAD ? access->result->type : access->operands[0]->type;
 }
 
-static size_t access_size(const anvil_instr_t *access)
-{
-    return access_type(access)->size;
-}
-
 static anvil_value_t *access_address(const anvil_instr_t *access)
 {
     return access->op == ANVIL_OP_LOAD ? access->operands[0] : access->operands[1];
@@ -378,19 +373,14 @@ static bool plan_promotion(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis
         plan->type = type;
         plan->stored = false;
         plan->template_load = plan->template_store = NULL;
-        anvil_alias_result_t aliases[PROMOTE_ACCESS_LIMIT];
         for (size_t other = 0; other < plan->count; other++)
         {
             anvil_instr_t *access = plan->accesses[other];
-            plan->group[other] = false;
-            if (access->op == ANVIL_OP_CALL || anvil_op_is_mem(access->op))
-                continue;
             anvil_value_t *where;
             size_t reach;
             bool write;
-            aliases[other] = anvil_opt_access_range(access, &where, &reach, &write) ? anvil_memory_alias(where, reach, address, size) : ANVIL_ALIAS_MAY;
-            plan->group[other] = (access->op == ANVIL_OP_LOAD || access->op == ANVIL_OP_STORE) && aliases[other] == ANVIL_ALIAS_MUST &&
-                                 anvil_types_equal(access_type(access), type);
+            plan->group[other] = (access->op == ANVIL_OP_LOAD || access->op == ANVIL_OP_STORE) && anvil_memory_access_range(access, &where, &reach, &write) &&
+                                 anvil_memory_alias(where, reach, address, size) == ANVIL_ALIAS_MUST && anvil_types_equal(access_type(access), type);
             if (plan->group[other])
             {
                 plan->stored |= access->op == ANVIL_OP_STORE;
@@ -411,21 +401,10 @@ static bool plan_promotion(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis
          * they never let a store of the cell pass another store. */
         for (size_t other = 0; other < plan->count && valid; other++)
         {
-            anvil_instr_t *access = plan->accesses[other];
-            if (access->op == ANVIL_OP_CALL)
-                valid = !anvil_memory_call_touches(access, address, true) && (!plan->stored || !anvil_memory_call_touches(access, address, false));
-            else if (anvil_op_is_mem(access->op))
-                valid = !anvil_memory_block_touches(access, address, size, true) && (!plan->stored || !anvil_memory_block_touches(access, address, size, false));
-            else if (plan->group[other] || aliases[other] == ANVIL_ALIAS_NO ||
-                     (!plan->stored && (access->op == ANVIL_OP_LOAD || access->op == ANVIL_OP_MASKED_LOAD)))
-                valid = true;
-            else if (access->op == ANVIL_OP_LOAD)
-                valid = anvil_memory_alias_class(address, size, cell_class, access_address(access), access_size(access),
-                                                 access->memory_access.alias_class) == ANVIL_ALIAS_NO;
-            else
-                valid = !plan->stored && access->op == ANVIL_OP_STORE &&
-                        anvil_memory_alias_class(access_address(access), access_size(access), access->memory_access.alias_class, address, size,
-                                                 cell_class) == ANVIL_ALIAS_NO;
+            const anvil_instr_t *access = plan->accesses[other];
+            valid = plan->group[other] ||
+                    (!anvil_memory_instr_touches(access, address, size, plan->stored ? NULL : cell_class, ANVIL_MEMORY_WRITES, 0) &&
+                     (!plan->stored || !anvil_memory_instr_touches(access, address, size, cell_class, ANVIL_MEMORY_READS, 0)));
         }
         const anvil_value_t *object;
         size_t offset;

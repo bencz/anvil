@@ -1256,6 +1256,53 @@ static bool doubling_folds(void)
     return valid;
 }
 
+/* Compares and sign operations of FP constants fold where f32 and f64 are
+ * IEEE 754: every IEEE target and z/Architecture with its IEEE default
+ * (ANVIL_FP_HFP_IEEE) or set to IEEE; under the hexadecimal format
+ * (z/Architecture set to it, S/370) two constants may round to one value,
+ * so they stay. */
+static bool fp_constant_folds(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        anvil_fp_format_t format;
+        bool ieee;
+    } cases[] = {
+        {ANVIL_ARCH_X86_64, ANVIL_FP_UNSPECIFIED, true}, {ANVIL_ARCH_ARM64, ANVIL_FP_UNSPECIFIED, true}, {ANVIL_ARCH_ZARCH, ANVIL_FP_UNSPECIFIED, true},
+        {ANVIL_ARCH_ZARCH, ANVIL_FP_IEEE754, true},      {ANVIL_ARCH_ZARCH, ANVIL_FP_HFP, false},       {ANVIL_ARCH_S370, ANVIL_FP_UNSPECIFIED, false},
+    };
+    bool valid = true;
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch, NULL);
+        if (cases[c].format != ANVIL_FP_UNSPECIFIED)
+            anvil_ctx_set_fp_format(ctx, cases[c].format);
+        anvil_module_t *module = anvil_module_create(ctx, "fp_constants");
+        anvil_type_t *i1 = anvil_type_i1(ctx);
+        anvil_func_t *function = anvil_func_create(module, "constants", anvil_type_func(ctx, i1, NULL, 0, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(function));
+        anvil_value_t *negated = anvil_build_fneg(ctx, anvil_const_f64(ctx, 1.5), "negated");
+        anvil_value_t *magnitude = anvil_build_fabs(ctx, anvil_const_f64(ctx, -2.5), "magnitude");
+        anvil_value_t *below = anvil_build_fcmp(ctx, ANVIL_FCMP_OLT, anvil_const_f64(ctx, 1.0), anvil_const_f64(ctx, 2.0), "below");
+        anvil_value_t *ordered = anvil_build_fcmp(ctx, ANVIL_FCMP_OLT, negated, magnitude, "ordered");
+        anvil_build_ret(ctx, anvil_build_and(ctx, below, ordered, "both"));
+        anvil_pass_result_t status = anvil_pass_const_fold(function);
+        for (int round = 0; round < 4 && status == ANVIL_PASS_RUN_CHANGED; round++)
+            if (anvil_pass_const_fold(function) != ANVIL_PASS_RUN_CHANGED)
+                break;
+        size_t left = 0;
+        for (anvil_instr_t *instr = function->entry->first; instr; instr = instr->next)
+            left += instr->op == ANVIL_OP_FNEG || instr->op == ANVIL_OP_FABS || instr->op == ANVIL_OP_FCMP;
+        char error[256] = {0};
+        bool ok = status != ANVIL_PASS_RUN_ERROR && anvil_func_verify(function, error, sizeof(error)) && left == (cases[c].ieee ? 0u : 4u);
+        if (!ok)
+            fprintf(stderr, "fp constants arch %d format %d: status=%d left=%zu error=%s\n", (int)cases[c].arch, (int)cases[c].format, status, left, error);
+        valid &= ok;
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+    return valid;
+}
+
 int main(void)
 {
     for (int value = -128; value <= 127; value++)
@@ -1269,7 +1316,7 @@ int main(void)
 
     return allocation_failures(false) && allocation_failures(true) && constant_chains() && cast_chains() && gep_chains() && quotient_reuse() &&
                    widened_division() && mul_high_folds() && constant_loads() && bitcast_folds() && select_folds() && negation_folds() && boolean_compares() &&
-                   widened_carried() && division_pricing() && reciprocal_allocation_failures() && offset_equalities() && doubling_folds() && shift_chains() && abs_spellings()
+                   widened_carried() && division_pricing() && reciprocal_allocation_failures() && offset_equalities() && doubling_folds() && fp_constant_folds() && shift_chains() && abs_spellings()
                ? 0
                : 1;
 }

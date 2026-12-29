@@ -356,5 +356,32 @@ bool anvil_memory_cannot_fault(const anvil_value_t *pointer, size_t size);
  * memory based on its pointer arguments (its contract or the module run
  * says so) only through an argument that may point into the same object. */
 bool anvil_memory_call_touches(const anvil_instr_t *call, const anvil_value_t *pointer, bool write);
+/* A load or a store, plain or masked: the memory it may touch, `*size`
+ * bytes at `*pointer` (a masked access's whole vector: the passes treat it
+ * as an access of that memory that no other access replaces or forwards),
+ * and in `*write` whether it writes.  False for any other instruction and a
+ * malformed one. */
+bool anvil_memory_access_range(const anvil_instr_t *instr, anvil_value_t **pointer, size_t *size, bool *write);
+/* What anvil_memory_instr_touches asks.  READS: whether the instruction may
+ * read the location, an earlier write of `location_class` having left it;
+ * WRITES: whether it may write it, for a later read of that class.  Classes
+ * separate only a write from a later read (anvil_memory_alias_class): a
+ * question about two writes passes no class.  VOLATILE: a volatile access
+ * touches any memory. */
+enum {
+    ANVIL_MEMORY_READS = 1u << 0,
+    ANVIL_MEMORY_WRITES = 1u << 1,
+    ANVIL_MEMORY_VOLATILE = 1u << 2,
+};
+/* Whether `instr` may touch the `size` bytes at `pointer`
+ * (ANVIL_MEMORY_SIZE_UNKNOWN: as far as its object reaches) as `query`
+ * asks: a load or a store, plain or masked (a masked access by its whole
+ * vector, with no class), a block operation (anvil_memory_block_touches), a
+ * call (anvil_memory_call_touches; one with any of the effects `escaping`,
+ * ANVIL_EFFECT_* bits, touches every location), an atomic (every location:
+ * it may synchronize with another thread).  Nothing writes read-only memory
+ * (anvil_memory_read_only); no other instruction touches any. */
+bool anvil_memory_instr_touches(const anvil_instr_t *instr, const anvil_value_t *pointer, size_t size, const anvil_alias_class_t *location_class,
+                                unsigned query, unsigned escaping);
 
 #endif

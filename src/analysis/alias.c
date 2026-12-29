@@ -520,3 +520,42 @@ bool anvil_memory_covers(const anvil_value_t *outer, size_t outer_size, const an
     size_t offset;
     return anvil_memory_within(outer, outer_size, inner, inner_size, &offset);
 }
+
+bool anvil_memory_access_range(const anvil_instr_t *instr, anvil_value_t **pointer, size_t *size, bool *write)
+{
+    bool load = instr->op == ANVIL_OP_LOAD || instr->op == ANVIL_OP_MASKED_LOAD;
+    if (!load && instr->op != ANVIL_OP_STORE && instr->op != ANVIL_OP_MASKED_STORE)
+        return false;
+    size_t operands = (load ? 1u : 2u) + anvil_op_is_masked_access(instr->op);
+    if (instr->num_operands != operands || (load && !instr->result))
+        return false;
+    *pointer = instr->operands[load ? 0 : 1];
+    *size = load ? instr->result->type->size : instr->operands[0]->type->size;
+    *write = !load;
+    return true;
+}
+
+bool anvil_memory_instr_touches(const anvil_instr_t *instr, const anvil_value_t *pointer, size_t size, const anvil_alias_class_t *location_class,
+                                unsigned query, unsigned escaping)
+{
+    bool reads = (query & ANVIL_MEMORY_READS) != 0, writes = (query & ANVIL_MEMORY_WRITES) != 0;
+    if (!instr || (!reads && (!writes || anvil_memory_read_only(pointer))))
+        return false;
+    if (anvil_op_is_atomic(instr->op) || ((query & ANVIL_MEMORY_VOLATILE) && instr->memory_access.is_volatile))
+        return true;
+    if (instr->op == ANVIL_OP_CALL)
+        return (anvil_instr_call_effects(instr) & escaping) || (reads && anvil_memory_call_touches(instr, pointer, false)) ||
+               (writes && anvil_memory_call_touches(instr, pointer, true));
+    if (anvil_op_is_mem(instr->op))
+        return (reads && anvil_memory_block_touches(instr, pointer, size, false)) || (writes && anvil_memory_block_touches(instr, pointer, size, true));
+    anvil_value_t *address;
+    size_t bytes;
+    bool write;
+    if (!anvil_memory_access_range(instr, &address, &bytes, &write) || !(write ? writes : reads))
+        return false;
+    if (anvil_op_is_masked_access(instr->op))
+        return anvil_memory_alias(address, bytes, pointer, size) != ANVIL_ALIAS_NO;
+    if (write)
+        return anvil_memory_alias_class(address, bytes, instr->memory_access.alias_class, pointer, size, location_class) != ANVIL_ALIAS_NO;
+    return anvil_memory_alias_class(pointer, size, location_class, address, bytes, instr->memory_access.alias_class) != ANVIL_ALIAS_NO;
+}

@@ -565,7 +565,8 @@ static void passes_respect_blocks(void)
           "a volatile store elsewhere keeps the call merged; a fill of what it reads keeps the next call");
     release(&f);
 
-    /* SLP: p[i] = q[i] + q[i] for 4 lanes, a fill of q[2..4) before q[2]: no vector load reads q[2] before the fill. */
+    /* SLP: p[i] = q[i] + q[i] for 4 lanes, a fill of q[2..4) before q[2]: no vector load reads q[2] before the fill (one after
+     * it reads q[0] and q[1], which the fill leaves alone, as the scalar loads did). */
     for (int fill = 0; fill < 2; fill++) {
         f = fixture(ANVIL_ARCH_X86_64, anvil_type_void, "slp");
         anvil_type_t *i32 = anvil_type_i32(f.ctx), *words = anvil_type_ptr(f.ctx, i32);
@@ -588,9 +589,14 @@ static void passes_respect_blocks(void)
         anvil_build_ret_void(f.ctx);
         anvil_pass_vectorize(f.func);
         size_t vector_loads = 0;
-        for (anvil_instr_t *instr = f.func->entry->first; instr; instr = instr->next)
-            vector_loads += instr->op == ANVIL_OP_LOAD && instr->result->type->kind == ANVIL_TYPE_VECTOR;
-        CHECK(vector_loads == (fill ? 0u : 1u) && verified(f.mod), "the SLP vectorizer packs the loads only without the fill between (%d)", fill);
+        bool filled = false, read_before_fill = false;
+        for (anvil_instr_t *instr = f.func->entry->first; instr; instr = instr->next) {
+            filled |= instr->op == ANVIL_OP_MEM_FILL;
+            bool vector_load = instr->op == ANVIL_OP_LOAD && instr->result->type->kind == ANVIL_TYPE_VECTOR;
+            vector_loads += vector_load;
+            read_before_fill |= vector_load && fill && !filled;
+        }
+        CHECK(vector_loads == 1 && !read_before_fill && verified(f.mod), "the SLP vectorizer packs the loads after the fill between (%d)", fill);
         release(&f);
     }
 

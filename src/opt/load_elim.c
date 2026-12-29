@@ -97,34 +97,12 @@ anvil_value_t *anvil_opt_forward_build(anvil_ctx_t *ctx, const anvil_opt_forward
     return cast->result;
 }
 
-/* Whether `instr` may change the memory `load` reads. */
+/* Whether `instr` may change the memory `load` reads.  An observable call
+ * may synchronize with what changes any memory. */
 static bool may_modify(const anvil_instr_t *instr, const anvil_instr_t *load)
 {
-    anvil_value_t *ptr = load->operands[0];
-    if (!instr || anvil_memory_read_only(ptr)) return false;
-    if (anvil_op_is_atomic(instr->op))
-        return true;
-
-    if (instr->op == ANVIL_OP_STORE && instr->num_operands > 1)
-        return anvil_memory_alias_class(instr->operands[1], instr->operands[0]->type->size, instr->memory_access.alias_class, ptr,
-                                        load->result->type->size, load->memory_access.alias_class) != ANVIL_ALIAS_NO;
-    /* A masked store may write its whole vector. */
-    if (instr->op == ANVIL_OP_MASKED_STORE) {
-        anvil_value_t *written;
-        size_t written_size;
-        bool write;
-        return !anvil_opt_access_range(instr, &written, &written_size, &write) ||
-               anvil_memory_alias(written, written_size, ptr, load->result->type->size) != ANVIL_ALIAS_NO;
-    }
-
-    if (anvil_op_is_mem(instr->op))
-        return anvil_memory_block_touches(instr, ptr, load->result->type->size, true);
-
-    /* An observable call may synchronize with what changes any memory. */
-    if (instr->op == ANVIL_OP_CALL)
-        return (anvil_opt_call_effects(instr) & ANVIL_EFFECT_OBSERVABLE) || anvil_memory_call_touches(instr, ptr, true);
-
-    return false;
+    return anvil_memory_instr_touches(instr, load->operands[0], load->result->type->size, load->memory_access.alias_class, ANVIL_MEMORY_WRITES,
+                                      ANVIL_EFFECT_OBSERVABLE);
 }
 
 typedef enum {

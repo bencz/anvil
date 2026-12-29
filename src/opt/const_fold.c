@@ -19,17 +19,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Local aliases to keep existing call sites readable. */
-#define is_const_int      anvil_opt_is_const_int
-#define is_const_float    anvil_opt_is_const_float
-#define get_const_int     anvil_opt_get_const_int
-#define get_const_float   anvil_opt_get_const_float
-#define is_zero           anvil_opt_is_zero
-#define is_one            anvil_opt_is_one
-#define is_all_ones       anvil_opt_is_all_ones
-#define make_const_int    anvil_opt_make_const_int
-#define make_const_float  anvil_opt_make_const_float
-
 /* Remove a folded instruction after its result has been replaced. */
 static void mark_dead(anvil_instr_t *instr)
 {
@@ -104,7 +93,7 @@ static anvil_value_t *fold_shift(anvil_ctx_t *ctx, anvil_op_t op,
             return NULL;
     }
 
-    return make_const_int(ctx, type, (int64_t)result);
+    return anvil_opt_make_const_int(ctx, type, (int64_t)result);
 }
 
 /* Try to fold a binary integer operation */
@@ -113,9 +102,9 @@ static anvil_value_t *try_fold_binop_int(anvil_ctx_t *ctx, anvil_op_t op,
                                           anvil_type_t *type)
 {
     /* Both operands must be constants for full folding */
-    if (is_const_int(lhs) && is_const_int(rhs)) {
-        int64_t a = get_const_int(lhs);
-        int64_t b = get_const_int(rhs);
+    if (anvil_opt_is_const_int(lhs) && anvil_opt_is_const_int(rhs)) {
+        int64_t a = anvil_opt_get_const_int(lhs);
+        int64_t b = anvil_opt_get_const_int(rhs);
         int64_t result;
         unsigned bits = type_int_bits(type);
         uint64_t mask = anvil_opt_width_mask(bits);
@@ -182,95 +171,76 @@ static anvil_value_t *try_fold_binop_int(anvil_ctx_t *ctx, anvil_op_t op,
             default: return NULL;
         }
         
-        return make_const_int(ctx, type, result);
+        return anvil_opt_make_const_int(ctx, type, result);
     }
     
-    /* Algebraic identities with one constant */
+    /* x op identity, and identity op x where the operation commutes. */
+    int64_t identity;
+    if (anvil_opt_right_identity(op, &identity) && anvil_opt_is_identity_constant(rhs, identity))
+        return lhs;
+    if (anvil_opt_integer_identity(op, &identity) && anvil_opt_is_identity_constant(lhs, identity))
+        return rhs;
     switch (op) {
-        case ANVIL_OP_ADD:
-            /* x + 0 = x */
-            if (is_zero(rhs)) return lhs;
-            if (is_zero(lhs)) return rhs;
-            break;
-            
         case ANVIL_OP_SUB:
-            /* x - 0 = x */
-            if (is_zero(rhs)) return lhs;
             /* x - x = 0 */
-            if (lhs == rhs) return make_const_int(ctx, type, 0);
+            if (lhs == rhs) return anvil_opt_make_const_int(ctx, type, 0);
             break;
-            
+
         case ANVIL_OP_MUL:
             /* x * 0 = 0 */
-            if (is_zero(lhs) || is_zero(rhs)) return make_const_int(ctx, type, 0);
-            /* x * 1 = x */
-            if (is_one(rhs)) return lhs;
-            if (is_one(lhs)) return rhs;
+            if (anvil_opt_is_zero(lhs) || anvil_opt_is_zero(rhs)) return anvil_opt_make_const_int(ctx, type, 0);
             break;
-            
+
         case ANVIL_OP_SDIV:
         case ANVIL_OP_UDIV:
-            /* x / 1 = x */
-            if (is_one(rhs)) return lhs;
             /* 0 / x is only safe when x is known non-zero. */
-            if (is_zero(lhs) && is_const_int(rhs) && get_const_int(rhs) != 0)
-                return make_const_int(ctx, type, 0);
+            if (anvil_opt_is_zero(lhs) && anvil_opt_is_const_int(rhs) && anvil_opt_get_const_int(rhs) != 0)
+                return anvil_opt_make_const_int(ctx, type, 0);
             break;
-            
+
         case ANVIL_OP_SMOD:
         case ANVIL_OP_UMOD:
             /* x % 1 = 0 */
-            if (is_one(rhs)) return make_const_int(ctx, type, 0);
+            if (anvil_opt_is_one(rhs)) return anvil_opt_make_const_int(ctx, type, 0);
             /* 0 % x is only safe when x is known non-zero. */
-            if (is_zero(lhs) && is_const_int(rhs) && get_const_int(rhs) != 0)
-                return make_const_int(ctx, type, 0);
+            if (anvil_opt_is_zero(lhs) && anvil_opt_is_const_int(rhs) && anvil_opt_get_const_int(rhs) != 0)
+                return anvil_opt_make_const_int(ctx, type, 0);
             break;
-            
+
         case ANVIL_OP_AND:
             /* x & 0 = 0 */
-            if (is_zero(lhs) || is_zero(rhs)) return make_const_int(ctx, type, 0);
-            /* x & -1 = x */
-            if (is_all_ones(rhs)) return lhs;
-            if (is_all_ones(lhs)) return rhs;
+            if (anvil_opt_is_zero(lhs) || anvil_opt_is_zero(rhs)) return anvil_opt_make_const_int(ctx, type, 0);
             /* x & x = x */
             if (lhs == rhs) return lhs;
             break;
-            
+
         case ANVIL_OP_OR:
-            /* x | 0 = x */
-            if (is_zero(rhs)) return lhs;
-            if (is_zero(lhs)) return rhs;
             /* x | -1 = -1 */
-            if (is_all_ones(rhs)) return rhs;
-            if (is_all_ones(lhs)) return lhs;
+            if (anvil_opt_is_all_ones(rhs)) return rhs;
+            if (anvil_opt_is_all_ones(lhs)) return lhs;
             /* x | x = x */
             if (lhs == rhs) return lhs;
             break;
-            
+
         case ANVIL_OP_XOR:
-            /* x ^ 0 = x */
-            if (is_zero(rhs)) return lhs;
-            if (is_zero(lhs)) return rhs;
             /* x ^ x = 0 */
-            if (lhs == rhs) return make_const_int(ctx, type, 0);
+            if (lhs == rhs) return anvil_opt_make_const_int(ctx, type, 0);
             break;
-            
+
         case ANVIL_OP_SHL:
         case ANVIL_OP_SHR:
         case ANVIL_OP_SAR:
-            /* x << 0 = x, x >> 0 = x */
-            if (is_zero(rhs)) return lhs;
             /* 0 << x = 0, 0 >> x = 0 only if the shift amount is valid. */
-            if (is_zero(lhs) && is_const_int(rhs) &&
-                valid_shift_amount(get_const_int(rhs), type_int_bits(type))) {
-                return make_const_int(ctx, type, 0);
+            if (anvil_opt_is_zero(lhs) && anvil_opt_is_const_int(rhs) &&
+                valid_shift_amount(anvil_opt_get_const_int(rhs), type_int_bits(type))) {
+                return anvil_opt_make_const_int(ctx, type, 0);
             }
             break;
-            
+
         default:
             break;
     }
-    
+
     return NULL;
 }
 
@@ -298,7 +268,7 @@ static anvil_value_t *try_fold_binop_float(anvil_ctx_t *ctx, anvil_op_t op,
 static anvil_value_t *try_fold_cmp(anvil_ctx_t *ctx, anvil_op_t op,
                                     anvil_value_t *lhs, anvil_value_t *rhs)
 {
-    if ((op == ANVIL_OP_CMP_NE && is_zero(rhs)) || (op == ANVIL_OP_CMP_EQ && is_one(rhs)))
+    if ((op == ANVIL_OP_CMP_NE && anvil_opt_is_zero(rhs)) || (op == ANVIL_OP_CMP_EQ && anvil_opt_is_one(rhs)))
     {
         if (lhs->kind == ANVIL_VAL_INSTR && lhs->data.instr->op == ANVIL_OP_ZEXT &&
             lhs->data.instr->operands[0]->type->kind == ANVIL_TYPE_I1)
@@ -310,9 +280,9 @@ static anvil_value_t *try_fold_cmp(anvil_ctx_t *ctx, anvil_op_t op,
         return anvil_const_i1(ctx, anvil_op_holds_for_equal(op));
     
     /* Constant comparison */
-    if (is_const_int(lhs) && is_const_int(rhs)) {
-        int64_t a = get_const_int(lhs);
-        int64_t b = get_const_int(rhs);
+    if (anvil_opt_is_const_int(lhs) && anvil_opt_is_const_int(rhs)) {
+        int64_t a = anvil_opt_get_const_int(lhs);
+        int64_t b = anvil_opt_get_const_int(rhs);
         uint64_t ua = (uint64_t)a;
         uint64_t ub = (uint64_t)b;
         bool result;
@@ -342,11 +312,13 @@ static anvil_value_t *try_fold_fcmp(anvil_ctx_t *ctx,
                                      anvil_value_t *lhs,
                                      anvil_value_t *rhs)
 {
-    if (!is_const_float(lhs) || !is_const_float(rhs)) return NULL;
-    if (anvil_ctx_get_fp_format(ctx) != ANVIL_FP_IEEE754) return NULL;
+    /* Two constants rounded into hexadecimal floating point may become
+     * one value, or order otherwise than the host's doubles. */
+    if (!anvil_opt_is_const_float(lhs) || !anvil_opt_is_const_float(rhs) || !anvil_fp_format_is_ieee(anvil_ctx_get_fp_format(ctx)))
+        return NULL;
 
-    double a = get_const_float(lhs);
-    double b = get_const_float(rhs);
+    double a = anvil_opt_get_const_float(lhs);
+    double b = anvil_opt_get_const_float(rhs);
     bool unordered = isnan(a) || isnan(b);
     bool ordered = !unordered;
     bool result;
@@ -383,8 +355,8 @@ enum { NEVER_NEGATIVE_DEPTH = 6 };
  * -inf. */
 static bool never_negative(const anvil_value_t *value, unsigned depth)
 {
-    if (is_const_float(value))
-        return !(get_const_float(value) < 0.0);
+    if (anvil_opt_is_const_float(value))
+        return !(anvil_opt_get_const_float(value) < 0.0);
     const anvil_instr_t *def = value->kind == ANVIL_VAL_INSTR ? value->data.instr : NULL;
     if (!def || depth == 0)
         return false;
@@ -417,9 +389,9 @@ static anvil_value_t *fold_fcmp_never_negative(anvil_ctx_t *ctx, anvil_fcmp_pred
 {
     if (!anvil_fp_format_is_ieee(anvil_ctx_get_fp_format(ctx)))
         return NULL;
-    bool swapped = is_const_float(lhs) && !is_const_float(rhs);
+    bool swapped = anvil_opt_is_const_float(lhs) && !anvil_opt_is_const_float(rhs);
     anvil_value_t *x = swapped ? rhs : lhs, *c = swapped ? lhs : rhs;
-    if (!is_const_float(c) || !(get_const_float(c) <= 0.0) || !never_negative(x, NEVER_NEGATIVE_DEPTH))
+    if (!anvil_opt_is_const_float(c) || !(anvil_opt_get_const_float(c) <= 0.0) || !never_negative(x, NEVER_NEGATIVE_DEPTH))
         return NULL;
     anvil_fcmp_pred_t below = swapped ? ANVIL_FCMP_OGT : ANVIL_FCMP_OLT, not_below;
     anvil_op_t inverse_op;
@@ -436,45 +408,45 @@ static anvil_value_t *fold_fcmp_never_negative(anvil_ctx_t *ctx, anvil_fcmp_pred
 static anvil_value_t *try_fold_unop(anvil_ctx_t *ctx, anvil_op_t op,
                                      anvil_value_t *val, anvil_type_t *type)
 {
-    if (is_const_int(val)) {
-        int64_t v = get_const_int(val);
+    if (anvil_opt_is_const_int(val)) {
+        int64_t v = anvil_opt_get_const_int(val);
         
         switch (op) {
             case ANVIL_OP_NEG: {
                 unsigned bits = type_int_bits(type);
                 uint64_t result = (UINT64_C(0) - (uint64_t)v) &
                                   anvil_opt_width_mask(bits);
-                return make_const_int(ctx, type, (int64_t)result);
+                return anvil_opt_make_const_int(ctx, type, (int64_t)result);
             }
-            case ANVIL_OP_NOT: return make_const_int(ctx, type, ~v);
+            case ANVIL_OP_NOT: return anvil_opt_make_const_int(ctx, type, ~v);
             case ANVIL_OP_CTPOP:
             case ANVIL_OP_CTLZ:
             case ANVIL_OP_CTTZ:
             case ANVIL_OP_BSWAP:
-                return make_const_int(ctx, type, (int64_t)anvil_opt_bit_operation(op, (uint64_t)v, type_int_bits(type)));
+                return anvil_opt_make_const_int(ctx, type, (int64_t)anvil_opt_bit_operation(op, (uint64_t)v, type_int_bits(type)));
             case ANVIL_OP_ABS: {
                 unsigned bits = type_int_bits(type);
                 int64_t value = anvil_opt_sign_extend((uint64_t)v, bits);
                 uint64_t result = (value < 0 ? UINT64_C(0) - (uint64_t)value : (uint64_t)value) & anvil_opt_width_mask(bits);
-                return make_const_int(ctx, type, (int64_t)result);
+                return anvil_opt_make_const_int(ctx, type, (int64_t)result);
             }
             default: break;
         }
     }
     
-    if (is_const_float(val)) {
-        /* HFP is not host IEEE. Sign-only folds are enabled only when the
-         * selected target format is unambiguously IEEE 754. */
-        if (anvil_ctx_get_fp_format(ctx) != ANVIL_FP_IEEE754) return NULL;
-        double v = get_const_float(val);
+    if (anvil_opt_is_const_float(val)) {
+        /* The host's IEEE results are the target's only where its f32 and
+         * f64 are IEEE 754 (anvil_fp_format_is_ieee). */
+        if (!anvil_fp_format_is_ieee(anvil_ctx_get_fp_format(ctx))) return NULL;
+        double v = anvil_opt_get_const_float(val);
         
         switch (op) {
-            case ANVIL_OP_FNEG: return make_const_float(ctx, type, -v);
-            case ANVIL_OP_FABS: return make_const_float(ctx, type, fabs(v));
+            case ANVIL_OP_FNEG: return anvil_opt_make_const_float(ctx, type, -v);
+            case ANVIL_OP_FABS: return anvil_opt_make_const_float(ctx, type, fabs(v));
             /* Correctly rounded on the host as on the target; a NaN's sign
              * and payload are the target's, so negatives stay. */
             case ANVIL_OP_FSQRT:
-                return v >= 0.0 ? make_const_float(ctx, type, sqrt(v)) : NULL;
+                return v >= 0.0 ? anvil_opt_make_const_float(ctx, type, sqrt(v)) : NULL;
             default: break;
         }
     }
@@ -502,12 +474,12 @@ static anvil_value_t *try_fold_int_to_fp(anvil_ctx_t *ctx, anvil_op_t op, anvil_
         if (single ? magnitude >= (UINT64_C(1) << ANVIL_HFP_SHORT_FRACTION_BITS) : magnitude > (UINT64_C(1) << DBL_MANT_DIG))
             return NULL;
     }
-    return make_const_float(ctx, type, converted);
+    return anvil_opt_make_const_float(ctx, type, converted);
 }
 
 anvil_value_t *anvil_opt_fold_integer(anvil_ctx_t *ctx, const anvil_instr_t *instr, anvil_value_t *left, anvil_value_t *right)
 {
-    if (!instr || !instr->result || !is_const_int(left))
+    if (!instr || !instr->result || !anvil_opt_is_const_int(left))
         return NULL;
 
     switch (instr->op)
@@ -570,7 +542,7 @@ anvil_value_t *anvil_opt_fold_integer(anvil_ctx_t *ctx, const anvil_instr_t *ins
             if (target_bits == 1)
                 return anvil_const_i1(ctx, bits != 0);
 
-            return make_const_int(ctx, instr->result->type, (int64_t)bits);
+            return anvil_opt_make_const_int(ctx, instr->result->type, (int64_t)bits);
         }
         default:
             return NULL;
@@ -853,7 +825,7 @@ static bool fold_negation(anvil_ctx_t *ctx, const anvil_opt_uses_t *uses, anvil_
         const anvil_instr_t *negation = value->kind == ANVIL_VAL_INSTR && value->data.instr->op == ANVIL_OP_NEG ? value->data.instr : NULL;
         if (negation && negation->num_operands == 1 && anvil_types_equal(negation->operands[0]->type, instr->result->type))
             arms[arm] = negation->operands[0];
-        else if (!(arms[arm] = is_const_int(value) ? try_fold_unop(ctx, ANVIL_OP_NEG, value, instr->result->type) : NULL))
+        else if (!(arms[arm] = anvil_opt_is_const_int(value) ? try_fold_unop(ctx, ANVIL_OP_NEG, value, instr->result->type) : NULL))
             return false;
     }
     if (!anvil_instr_reserve_operands(instr, 3))
@@ -1495,7 +1467,7 @@ anvil_pass_result_t anvil_pass_const_fold(anvil_func_t *func)
                         break;
                     case ANVIL_OP_SITOFP:
                     case ANVIL_OP_UITOFP:
-                        folded = is_const_int(val) ? try_fold_int_to_fp(ctx, instr->op, val, instr->result->type) : NULL;
+                        folded = anvil_opt_is_const_int(val) ? try_fold_int_to_fp(ctx, instr->op, val, instr->result->type) : NULL;
                         break;
                     case ANVIL_OP_BITCAST:
                         folded = anvil_opt_fold_integer(ctx, instr, val, NULL);

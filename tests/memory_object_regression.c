@@ -3,7 +3,8 @@
  * in an outer loop stay in their arrays, so their accesses do not alias,
  * calls that touch only their arguments leave the other array alone, and
  * the loop vectorizer needs no run-time overlap test between them; a
- * merge of two objects, a parameter or a cycle without one stays unknown. */
+ * merge of two objects, a parameter or a cycle without one stays unknown.
+ * Also what anvil_memory_instr_touches answers for each kind of access. */
 #include <anvil/anvil_internal.h>
 #include <anvil/anvil_analysis.h>
 #include <anvil/anvil_opt.h>
@@ -185,14 +186,96 @@ static void test_vectorized(anvil_arch_t arch, anvil_cpu_model_t cpu, bool param
     anvil_ctx_destroy(built.ctx);
 }
 
+/* anvil_memory_instr_touches on each kind of instruction, asked about G[0]
+ * or G[1] (G a global i32[4]) and the read-only R: a store writes what it
+ * covers and reads nothing; a load reads, and its class keeps it from a
+ * location a store of a disjoint class wrote; a volatile load touches any
+ * memory where VOLATILE asks; a call by its effects, every location for
+ * one with an escaping effect asked about; a fill writes its range;
+ * nothing writes R; an addition touches nothing. */
+static void test_instr_touches(anvil_arch_t arch)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    anvil_module_t *module = anvil_module_create(ctx, "touches");
+    anvil_type_t *i32 = anvil_type_i32(ctx), *words = anvil_type_ptr(ctx, i32), *bytes = anvil_type_ptr(ctx, anvil_type_i8(ctx));
+    anvil_type_t *array = anvil_type_array(ctx, i32, 4);
+    anvil_value_t *g = anvil_module_add_global(module, "G", array, ANVIL_LINK_INTERNAL);
+    anvil_value_t *r = anvil_module_add_global(module, "R", array, ANVIL_LINK_INTERNAL);
+    anvil_value_t *zeros[4];
+    for (size_t index = 0; index < 4; index++)
+        zeros[index] = anvil_const_i32(ctx, 0);
+    anvil_global_set_initializer(r, anvil_const_array(ctx, i32, zeros, 4));
+    anvil_global_set_constant(r, true);
+    anvil_func_t *reader = anvil_func_declare(module, "reader", anvil_type_func(ctx, anvil_type_void(ctx), NULL, 0, false));
+    anvil_func_t *trapper = anvil_func_declare(module, "trapper", anvil_type_func(ctx, anvil_type_void(ctx), NULL, 0, false));
+    anvil_func_set_effects(reader, ANVIL_EFFECT_READ_MEMORY);
+    anvil_func_set_effects(trapper, ANVIL_EFFECT_MAY_TRAP);
+    anvil_type_t *params[] = { words, words };
+    anvil_func_t *func = anvil_func_create(module, "f", anvil_type_func(ctx, i32, params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_block_t *entry = anvil_func_get_entry(func);
+    anvil_alias_class_t *root = anvil_alias_class_create(ctx, NULL, "root");
+    anvil_alias_class_t *one = anvil_alias_class_create(ctx, root, "one"), *other = anvil_alias_class_create(ctx, root, "other");
+    anvil_set_insert_point(ctx, entry);
+    anvil_value_t *decay[] = { anvil_const_i64(ctx, 0), anvil_const_i64(ctx, 0) };
+    anvil_value_t *base = anvil_build_gep(ctx, array, g, decay, 2, "g0"), *read_only = anvil_build_gep(ctx, array, r, decay, 2, "r0");
+    anvil_value_t *at[2];
+    for (int index = 0; index < 2; index++) {
+        anvil_value_t *offset = anvil_const_i32(ctx, index);
+        at[index] = anvil_build_gep(ctx, i32, base, &offset, 1, "at");
+    }
+    anvil_memory_access_t classed = { 0, false, one }, loaded = { 0, false, other }, kept = { 0, true, NULL };
+    anvil_build_store_ex(ctx, anvil_const_i32(ctx, 1), at[0], &classed);
+    const anvil_instr_t *store = entry->last;
+    anvil_value_t *first = anvil_build_load(ctx, i32, at[1], "first");
+    anvil_value_t *through = anvil_build_load_ex(ctx, i32, anvil_func_get_param(func, 0), &loaded, "through");
+    anvil_value_t *watched = anvil_build_load_ex(ctx, i32, anvil_func_get_param(func, 1), &kept, "watched");
+    anvil_build_call_checked(ctx, anvil_func_get_value(reader), NULL, 0, "read", &(anvil_value_t *){ NULL });
+    const anvil_instr_t *read_call = entry->last;
+    anvil_build_call_checked(ctx, anvil_func_get_value(trapper), NULL, 0, "trap", &(anvil_value_t *){ NULL });
+    const anvil_instr_t *trap_call = entry->last;
+    anvil_build_mem_fill(ctx, anvil_build_bitcast(ctx, base, bytes, "g.bytes"), anvil_const_u8(ctx, 0), anvil_const_i64(ctx, 8), NULL);
+    const anvil_instr_t *fill = entry->last;
+    anvil_value_t *sum = anvil_build_add(ctx, anvil_build_add(ctx, first, through, "partial"), watched, "sum");
+    anvil_build_ret(ctx, sum);
+    const anvil_instr_t *load = first->data.instr, *classed_load = through->data.instr, *volatile_load = watched->data.instr;
+    const unsigned reads = ANVIL_MEMORY_READS, writes = ANVIL_MEMORY_WRITES;
+
+    check(anvil_memory_instr_touches(store, at[0], 4, NULL, writes, 0), "a store writes the cell it covers", arch);
+    check(!anvil_memory_instr_touches(store, at[1], 4, NULL, writes, 0), "a store does not write the next cell", arch);
+    check(!anvil_memory_instr_touches(store, at[0], 4, NULL, reads, 0), "a store reads nothing", arch);
+    check(anvil_memory_instr_touches(load, at[1], 4, NULL, reads, 0), "a load reads its cell", arch);
+    check(!anvil_memory_instr_touches(load, at[0], 4, NULL, reads, 0), "a load does not read another cell", arch);
+    check(!anvil_memory_instr_touches(load, at[1], 4, NULL, writes, 0), "a load writes nothing", arch);
+    check(anvil_memory_instr_touches(classed_load, at[0], 4, NULL, reads, 0), "a load through a parameter may read any cell", arch);
+    check(!anvil_memory_instr_touches(classed_load, at[0], 4, one, reads, 0), "a load does not read what a store of a disjoint class wrote", arch);
+    check(anvil_memory_instr_touches(classed_load, at[0], 4, root, reads, 0), "a load reads what a store of an enclosing class wrote", arch);
+    check(!anvil_memory_instr_touches(volatile_load, at[0], 4, NULL, writes, 0), "a volatile load writes nothing a plain question sees", arch);
+    check(anvil_memory_instr_touches(volatile_load, at[0], 4, NULL, writes | ANVIL_MEMORY_VOLATILE, 0), "a volatile load touches any memory", arch);
+    check(anvil_memory_instr_touches(read_call, at[0], 4, NULL, reads, 0), "a call that reads memory reads the cell", arch);
+    check(!anvil_memory_instr_touches(read_call, at[0], 4, NULL, writes, ANVIL_EFFECT_MAY_TRAP), "a call that only reads writes nothing", arch);
+    check(!anvil_memory_instr_touches(trap_call, at[0], 4, NULL, reads | writes, 0), "a call that may trap touches no memory", arch);
+    check(anvil_memory_instr_touches(trap_call, at[0], 4, NULL, reads, ANVIL_EFFECT_MAY_TRAP), "a trap asked about touches every location", arch);
+    check(anvil_memory_instr_touches(fill, at[1], 4, NULL, writes, 0), "a fill writes its range", arch);
+    check(!anvil_memory_instr_touches(fill, at[1], 4, NULL, reads, 0), "a fill reads nothing", arch);
+    check(!anvil_memory_instr_touches(fill, read_only, 4, NULL, writes, 0), "nothing writes a read-only global", arch);
+    check(!anvil_memory_instr_touches(sum->data.instr, at[0], 4, NULL, reads | writes, ANVIL_EFFECT_ALL), "an addition touches nothing", arch);
+    char error[256] = { 0 };
+    check(anvil_func_verify(func, error, sizeof(error)), "the probe function verifies", arch);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+}
+
 int main(void)
 {
     static const anvil_arch_t archs[] = {
         ANVIL_ARCH_X86_64, ANVIL_ARCH_X86, ANVIL_ARCH_ARM64, ANVIL_ARCH_PPC32, ANVIL_ARCH_PPC64,
         ANVIL_ARCH_PPC64LE, ANVIL_ARCH_S370, ANVIL_ARCH_S370_XA, ANVIL_ARCH_S390, ANVIL_ARCH_ZARCH,
     };
-    for (size_t index = 0; index < sizeof(archs) / sizeof(archs[0]); index++)
+    for (size_t index = 0; index < sizeof(archs) / sizeof(archs[0]); index++) {
         test_facts(archs[index]);
+        test_instr_touches(archs[index]);
+    }
+    test_instr_touches(ANVIL_ARCH_M68K);
     /* The targets with a vector unit the loop vectorizer uses.  PPC32's
      * AltiVec has no unaligned vector access without VSX (G4: width 0,
      * vector_width_regression), so no loop vectorizes there and its facts

@@ -23,16 +23,10 @@ static inline unsigned anvil_opt_call_effects(const anvil_instr_t *instr)
     return anvil_instr_call_effects(instr);
 }
 
-/* ---------------------------------------------------------------------------
- * Instruction erasure.
- *
- * Instructions are context-owned and released with the context.  Optimizers
- * therefore erase an instruction by unlinking it from its block, while the
- * ownership chain keeps the allocation alive.  Keeping the old next pointer
- * also makes erase-during-iteration safe.  Every pass must leave independently
- * verifiable IR; a non-canonical NOP with operands/result is not valid IR.
- * ------------------------------------------------------------------------- */
-
+/* Instructions are context-owned and released with the context: erasing
+ * one unlinks it from its block while the ownership chain keeps the
+ * allocation alive, and its old next pointer stays, so a walk may erase as
+ * it goes.  A non-canonical NOP with operands or a result is not valid IR. */
 static inline bool anvil_opt_erase_instr(anvil_instr_t *instr)
 {
     if (!instr || !instr->parent) return false;
@@ -97,14 +91,6 @@ enum {
     ANVIL_OPT_CALL_CHANGES = ANVIL_EFFECT_WRITE_MEMORY | ANVIL_EFFECT_OBSERVABLE,
 };
 
-/* Whether a call may observe the memory at `pointer` as it stands when the
- * call runs: it may read it (anvil_memory_call_touches), or the state there
- * may be seen through an escaping effect. */
-static inline bool anvil_opt_call_observes(const anvil_instr_t *call, const anvil_value_t *pointer)
-{
-    return (anvil_opt_call_effects(call) & ANVIL_OPT_CALL_ESCAPES) || anvil_memory_call_touches(call, pointer, false);
-}
-
 /* Whether a call must run where the program runs it: it writes memory or
  * has an escaping effect.  Any other call computes its result from its
  * arguments and the memory it reads, without faulting: unused it may go,
@@ -120,25 +106,6 @@ static inline bool anvil_opt_call_kept(const anvil_instr_t *call)
 static inline bool anvil_opt_call_repeatable(const anvil_instr_t *call)
 {
     return call->result && !(anvil_opt_call_effects(call) & ANVIL_OPT_CALL_CHANGES);
-}
-
-/* A load or a store, plain or masked: the memory it may touch, `*size`
- * bytes at `*pointer` (a masked access's whole vector: the passes treat it
- * as an access of that memory that no other access replaces or forwards),
- * and in `*write` whether it writes.  False for any other instruction and a
- * malformed one. */
-static inline bool anvil_opt_access_range(const anvil_instr_t *instr, anvil_value_t **pointer, size_t *size, bool *write)
-{
-    bool load = instr->op == ANVIL_OP_LOAD || instr->op == ANVIL_OP_MASKED_LOAD;
-    if (!load && instr->op != ANVIL_OP_STORE && instr->op != ANVIL_OP_MASKED_STORE)
-        return false;
-    size_t operands = (load ? 1u : 2u) + anvil_op_is_masked_access(instr->op);
-    if (instr->num_operands != operands || (load && !instr->result))
-        return false;
-    *pointer = instr->operands[load ? 0 : 1];
-    *size = load ? instr->result->type->size : instr->operands[0]->type->size;
-    *write = !load;
-    return true;
 }
 
 /* Whether `instr` may change memory a call reads: a store (masked too), a
@@ -511,10 +478,6 @@ static inline bool anvil_opt_inverse_compare(anvil_op_t op, anvil_fcmp_pred_t pr
     }
 }
 
-/* ---------------------------------------------------------------------------
- * Constant queries
- * ------------------------------------------------------------------------- */
-
 static inline bool anvil_opt_is_const_int(const anvil_value_t *val)
 {
     return val && val->kind == ANVIL_VAL_CONST_INT;
@@ -815,10 +778,6 @@ static inline bool anvil_opt_next_vector_width(anvil_ctx_t *ctx, anvil_type_t *e
     return *bytes / size <= ANVIL_VECTOR_MAX_LANES && *bytes <= anvil_vector_preferred_bytes(ctx, element);
 }
 
-/* ---------------------------------------------------------------------------
- * Typed-constant constructors (wrap the context-based builder API).
- * ------------------------------------------------------------------------- */
-
 static inline anvil_value_t *anvil_opt_make_const_int(anvil_ctx_t *ctx, const anvil_type_t *type, int64_t value)
 {
     return anvil_const_int_typed(ctx, type, value);
@@ -928,6 +887,36 @@ static inline bool anvil_opt_integer_identity(anvil_op_t op, int64_t *value)
     }
 }
 
+/* The constant c with x op c = x for an integer operation: its identity
+ * (anvil_opt_integer_identity), or 0 for SUB and the shifts, 1 for the
+ * divisions.  False for any other operation. */
+static inline bool anvil_opt_right_identity(anvil_op_t op, int64_t *value)
+{
+    switch (op) {
+    case ANVIL_OP_SUB:
+    case ANVIL_OP_SHL:
+    case ANVIL_OP_SHR:
+    case ANVIL_OP_SAR:
+        *value = 0;
+        return true;
+    case ANVIL_OP_SDIV:
+    case ANVIL_OP_UDIV:
+        *value = 1;
+        return true;
+    default:
+        return anvil_opt_integer_identity(op, value);
+    }
+}
+
+/* Whether `value` is the integer constant `identity` (0, 1, or -1 for all
+ * ones at its width). */
+static inline bool anvil_opt_is_identity_constant(const anvil_value_t *value, int64_t identity)
+{
+    if (!anvil_opt_is_const_int(value))
+        return false;
+    return identity == -1 ? anvil_opt_is_all_ones(value) : identity == 1 ? anvil_opt_is_one(value) : identity == 0 && anvil_opt_is_zero(value);
+}
+
 /* The identity of `op` over `type`, where a reduction or an accumulator
  * starts: anvil_opt_integer_identity's (an i1's all ones is 1), or -0.0
  * for FADD (x + -0.0 is x, a zero's sign included); NULL for any other
@@ -943,18 +932,6 @@ static inline anvil_value_t *anvil_opt_identity(anvil_ctx_t *ctx, anvil_op_t op,
         return anvil_const_i1(ctx, value != 0);
     return anvil_opt_make_const_int(ctx, type, value);
 }
-
-/* ---------------------------------------------------------------------------
- * Use replacement.
- *
- * Previously five slightly different copies existed across passes.  The
- * canonical helper below covers every current call-site:
- *
- *   anvil_opt_replace_uses_in_func: rewrite every operand equal to old_val
- *     across every instruction of every block. Safe whenever new_val
- *     dominates every use of old_val (the common case when new_val replaces
- *     old_val at a fold/propagate site).
- * ------------------------------------------------------------------------- */
 
 /* An internal global a pass creates, named `name` or, when a symbol of the
  * module has that name (a pass run again on the same code), `name`.N with
@@ -979,6 +956,8 @@ static inline size_t anvil_opt_count_readers(const anvil_func_t *func, const anv
     return count;
 }
 
+/* Rewrites every operand equal to `old_val` in every instruction of `func`
+ * to `new_val`, which must dominate each of them; the count rewritten. */
 static inline int anvil_opt_replace_uses_in_func(anvil_func_t *func,
                                                  anvil_value_t *old_val,
                                                  anvil_value_t *new_val)

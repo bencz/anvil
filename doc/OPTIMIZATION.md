@@ -406,11 +406,12 @@ constant offsets, so also a wider write at another pointer value), or, for a
 stack object, at a return, after which nothing can read it. Every path must
 end so before:
 
-- an instruction that may read the bytes: a load the alias facts do not keep
-  apart, with the accesses' alias classes for the write and the later load
-  (`anvil_memory_alias_class`), a block operation that reads them
-  (`anvil_memory_block_touches`), a call that may read them or through which
-  their state may be seen (`anvil_opt_call_observes`), an atomic operation;
+- an instruction that may read the bytes (`anvil_memory_instr_touches`): a
+  load the alias facts do not keep apart, with the accesses' alias classes
+  for the write and the later load (`anvil_memory_alias_class`), a block
+  operation that reads them (`anvil_memory_block_touches`), a call that may
+  read them or through which their state may be seen (an escaping effect,
+  `ANVIL_OPT_CALL_ESCAPES`), an atomic operation;
 - an instruction through which control may leave with the write visible to a
   handler or a caller: a trap or a fault, an unwind, a call that may not
   return, an observable effect (`anvil_opt_instruction_effects`), a
@@ -466,7 +467,14 @@ at its address (the forwarding rule above) earlier in its block or in a
 dominating one, when every path between them preserves it: no volatile
 access, no store that may alias (by address, or by alias class for the
 store and the later load, `anvil_memory_alias_class`), no call that may
-write it or is observable. Nothing writes a read-only global
+write it or is observable, no atomic operation. One query answers whether an
+instruction may read or write a location, `anvil_memory_instr_touches`
+(`src/analysis/alias.c`): loads and stores (a masked one by its whole vector,
+without classes), block operations, calls and atomics, with the classes
+applied between a write and a later read; the calls that touch every location
+(observable ones here, escaping ones for dead stores and the SLP vectorizer)
+and whether a volatile access does are its parameters. Dead stores, LICM's
+promotion and the SLP vectorizer ask it as well. Nothing writes a read-only global
 (`anvil_memory_read_only`, through any address arithmetic, PHIs and
 selects), so stores and calls never invalidate a load of one. A load the
 pass adds (below) carries no alias class: it may run where the load it
@@ -1634,9 +1642,9 @@ bundle of a tree is one vector size.
 Addresses are a root plus a constant offset (`anvil_memory_offset`: GEPs with
 constant indices, struct fields, bitcasts; a variable index makes the root).
 The tree is computed at the seed's first store. Loads and stores moved there
-must not pass an access that may overlap them (`anvil_memory_alias`), a call
-that may touch them or has an escaping effect (`anvil_opt_call_observes`), or a
-volatile access. Scalars read outside the tree stay,
+must not pass an access or a block operation that may overlap them, a call
+that may touch them or has an escaping effect, an atomic or a volatile access
+(`anvil_memory_instr_touches`), or a stack restore. Scalars read outside the tree stay,
 and a bundle built for an earlier seed of the block is reused. A vector load
 is refused where the function stores narrower values into its range through
 another path: the load could not take their data forwarded. The cost compares

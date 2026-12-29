@@ -41,7 +41,7 @@ static unsigned memory_effects(memory_kind_t kind, unsigned effect)
     return kind == MEMORY_ARGUMENT ? effect : effect | ANVIL_EFFECT_OTHER_MEMORY;
 }
 
-/* A load's or a store's (anvil_opt_access_range: `size` bytes at
+/* A load's or a store's (anvil_memory_access_range: `size` bytes at
  * `pointer`). */
 static unsigned access_effects(const anvil_instr_t *access, anvil_value_t *pointer, size_t size, bool write)
 {
@@ -112,7 +112,7 @@ unsigned anvil_opt_instruction_effects(const anvil_instr_t *instr)
     anvil_value_t *pointer;
     size_t size;
     bool write;
-    if (anvil_opt_access_range(instr, &pointer, &size, &write))
+    if (anvil_memory_access_range(instr, &pointer, &size, &write))
         return access_effects(instr, pointer, size, write);
     if (anvil_op_has(instr->op, ANVIL_OPF_TRAPS))
         return instr->num_operands == 2 && !division_may_trap(instr) ? 0 : ANVIL_EFFECT_MAY_TRAP;

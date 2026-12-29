@@ -238,7 +238,7 @@ static bool run_pass_case(unsigned mode)
 /* A function whose only memory access is a masked store writes memory, one
  * whose only access is a masked load reads it (anvil_opt_infer_call_effects,
  * so calls to them are not merged, hoisted or dropped across other
- * accesses); the passes' range of each access (anvil_opt_access_range). */
+ * accesses); the passes' range of each access (anvil_memory_access_range). */
 static bool run_effects_case(void)
 {
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_PPC64LE, NULL);
@@ -266,10 +266,10 @@ static bool run_effects_case(void)
     anvil_value_t *pointer = NULL;
     size_t size = 0;
     bool write = false;
-    valid &= store->op == ANVIL_OP_MASKED_STORE && anvil_opt_access_range(store, &pointer, &size, &write) && pointer == anvil_func_get_param(writer, 0) &&
+    valid &= store->op == ANVIL_OP_MASKED_STORE && anvil_memory_access_range(store, &pointer, &size, &write) && pointer == anvil_func_get_param(writer, 0) &&
              size == vector->size && write;
-    valid &= anvil_opt_access_range(load, &pointer, &size, &write) && pointer == anvil_func_get_param(reader, 0) && size == vector->size && !write;
-    valid &= !anvil_opt_access_range(splat->data.instr, &pointer, &size, &write);
+    valid &= anvil_memory_access_range(load, &pointer, &size, &write) && pointer == anvil_func_get_param(reader, 0) && size == vector->size && !write;
+    valid &= !anvil_memory_access_range(splat->data.instr, &pointer, &size, &write);
     valid &= anvil_opt_may_change_memory(store) && !anvil_opt_may_change_memory(load);
     if (!valid)
         fprintf(stderr, "masked access effects failure: writer=%#x reader=%#x\n", wrote, have_read);

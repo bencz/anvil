@@ -115,18 +115,13 @@ static bool reads_memory(const anvil_instr_t *instr)
 }
 
 /* `instr`, an access between two points the tree moves something across,
- * leaves `address` (size bytes) alone; a call also has no escaping effect
- * (anvil_opt_call_observes), so nothing moves across a trap. */
+ * leaves `address` (size bytes) alone; a call also has no escaping effect,
+ * so nothing moves across a trap, and nothing moves across a volatile
+ * access or a stack restore. */
 static bool apart(const anvil_instr_t *instr, const anvil_value_t *address, size_t size)
 {
-    anvil_value_t *pointer;
-    size_t bytes;
-    bool write;
-    if (anvil_opt_access_range(instr, &pointer, &bytes, &write))
-        return !instr->memory_access.is_volatile && anvil_memory_alias(pointer, bytes, address, size) == ANVIL_ALIAS_NO;
-    if (instr->op == ANVIL_OP_CALL)
-        return !anvil_opt_call_observes(instr, address) && !anvil_memory_call_touches(instr, address, true);
-    return false;
+    return instr->op != ANVIL_OP_STACK_RESTORE &&
+           !anvil_memory_instr_touches(instr, address, size, NULL, ANVIL_MEMORY_READS | ANVIL_MEMORY_WRITES | ANVIL_MEMORY_VOLATILE, ANVIL_OPT_CALL_ESCAPES);
 }
 
 /* Whether the lanes' addresses are root + offset0 + k * size. */

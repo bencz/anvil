@@ -21,42 +21,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Check if instruction is a simple copy (LR in terms of codegen) */
-static bool is_copy_instr(anvil_instr_t *instr)
+/* An integer operation by its right identity (anvil_opt_right_identity):
+ * x + 0, x - 0, x * 1, x & -1, x << 0 and the like, a copy of x. */
+static bool is_copy_instr(const anvil_instr_t *instr)
 {
-    if (!instr || !instr->result) return false;
-    
-    /* A copy is an ADD with zero, or could be detected from other patterns */
-    /* For now, we look for patterns that are effectively copies:
-     * - ADD x, 0 -> copy of x
-     * - SUB x, 0 -> copy of x  
-     * - OR x, 0 -> copy of x
-     * - AND x, -1 -> copy of x
-     * - XOR x, 0 -> copy of x
-     */
-    if (instr->num_operands < 2) return false;
-    
-    anvil_value_t *op1 = instr->operands[1];
-    if (!op1 || op1->kind != ANVIL_VAL_CONST_INT) return false;
-    
-    switch (instr->op) {
-        case ANVIL_OP_ADD:
-        case ANVIL_OP_SUB:
-        case ANVIL_OP_OR:
-        case ANVIL_OP_XOR:
-        case ANVIL_OP_SHL:
-        case ANVIL_OP_SHR:
-        case ANVIL_OP_SAR:
-            return anvil_opt_is_zero(op1);
-        case ANVIL_OP_AND:
-            return anvil_opt_is_all_ones(op1);
-        case ANVIL_OP_MUL:
-        case ANVIL_OP_SDIV:
-        case ANVIL_OP_UDIV:
-            return anvil_opt_is_one(op1);
-        default:
-            return false;
-    }
+    int64_t identity;
+    return instr && instr->result && instr->num_operands == 2 && anvil_opt_right_identity(instr->op, &identity) &&
+           anvil_opt_is_identity_constant(instr->operands[1], identity);
 }
 
 /* Get the source value of a copy instruction: also a PHI that takes one
