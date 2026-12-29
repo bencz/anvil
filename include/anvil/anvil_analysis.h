@@ -332,6 +332,18 @@ bool anvil_memory_based_on(const anvil_value_t *pointer, const anvil_value_t *ob
  * stored, passed, returned or converted.  Nothing else (a callee, a handler,
  * a caller after an unwind) sees its bytes. */
 bool anvil_memory_hidden(const anvil_value_t *object);
+/* The uses of an address anvil_memory_hidden_with accepts beyond accesses,
+ * address arithmetic and compares. */
+enum {
+    ANVIL_MEMORY_HIDDEN_MERGES = 1u << 0, /* a PHI or a select operand */
+    ANVIL_MEMORY_HIDDEN_BLOCKS = 1u << 1, /* any range of a block operation, not only a fill's destination */
+};
+/* anvil_memory_hidden with only the uses `uses` (ANVIL_MEMORY_HIDDEN_*)
+ * allows besides those every caller allows: an address of a load or a
+ * store, the source of address arithmetic, a compare's operand and a fill's
+ * destination.  Where it holds without merges, every address based on the
+ * object has it as its root (anvil_memory_root). */
+bool anvil_memory_hidden_with(const anvil_value_t *object, unsigned uses);
 /* Whether `pointer` addresses a read-only global (anvil_global_set_constant)
  * through any address arithmetic, PHIs and selects (anvil_memory_object):
  * nothing writes the memory it reads. */

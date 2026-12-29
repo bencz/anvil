@@ -253,10 +253,10 @@ bool anvil_memory_based_on(const anvil_value_t *pointer, const anvil_value_t *ob
     return false;
 }
 
-/* Whether operand `operand` of `instr` uses an address without letting it out: the address of an access or of a block
- * operation's range, the source of address arithmetic, a PHI or a select (whose result is an address too) or a
- * compare's operand. */
-static bool keeps_address(const anvil_instr_t *instr, size_t operand)
+/* Whether operand `operand` of `instr` uses an address without letting it out: the address of an access, the source of
+ * address arithmetic or a compare's operand; with `uses` (ANVIL_MEMORY_HIDDEN_*), a PHI or a select (whose result is an
+ * address too) and any range of a block operation, else only a fill's destination. */
+static bool keeps_address(const anvil_instr_t *instr, size_t operand, unsigned uses)
 {
     switch (instr->op) {
     case ANVIL_OP_LOAD:
@@ -270,13 +270,17 @@ static bool keeps_address(const anvil_instr_t *instr, size_t operand)
         return instr->result && instr->result->type->kind == ANVIL_TYPE_PTR;
     case ANVIL_OP_PHI:
     case ANVIL_OP_SELECT:
-        return true;
+        return (uses & ANVIL_MEMORY_HIDDEN_MERGES) != 0;
+    case ANVIL_OP_MEM_FILL:
+        return (uses & ANVIL_MEMORY_HIDDEN_BLOCKS) ? operand != ANVIL_MEM_OPERAND_SIZE : operand == ANVIL_MEM_OPERAND_DST;
     default:
-        return anvil_op_is_mem(instr->op) ? operand != ANVIL_MEM_OPERAND_SIZE : anvil_op_is_compare(instr->op);
+        if (anvil_op_is_mem(instr->op))
+            return (uses & ANVIL_MEMORY_HIDDEN_BLOCKS) && operand != ANVIL_MEM_OPERAND_SIZE;
+        return anvil_op_is_compare(instr->op);
     }
 }
 
-bool anvil_memory_hidden(const anvil_value_t *object)
+bool anvil_memory_hidden_with(const anvil_value_t *object, unsigned uses)
 {
     const anvil_instr_t *allocation = object && object->kind == ANVIL_VAL_INSTR ? object->data.instr : NULL;
     if (!allocation || allocation->op != ANVIL_OP_ALLOCA || !allocation->parent || !allocation->parent->parent)
@@ -284,12 +288,17 @@ bool anvil_memory_hidden(const anvil_value_t *object)
     for (const anvil_block_t *block = allocation->parent->parent->blocks; block; block = block->next) {
         for (const anvil_instr_t *instr = block->first; instr; instr = instr->next) {
             for (size_t operand = 0; operand < instr->num_operands; operand++) {
-                if (!keeps_address(instr, operand) && anvil_memory_based_on(instr->operands[operand], object))
+                if (!keeps_address(instr, operand, uses) && anvil_memory_based_on(instr->operands[operand], object))
                     return false;
             }
         }
     }
     return true;
+}
+
+bool anvil_memory_hidden(const anvil_value_t *object)
+{
+    return anvil_memory_hidden_with(object, ANVIL_MEMORY_HIDDEN_MERGES | ANVIL_MEMORY_HIDDEN_BLOCKS);
 }
 
 bool anvil_memory_distinct_objects(const anvil_value_t *first, const anvil_value_t *second)

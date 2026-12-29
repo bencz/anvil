@@ -1954,6 +1954,165 @@ static void test_promotion_after_leaving_call(anvil_arch_t arch)
     }
 }
 
+/* t[8] filled with zeros, then each element a constant, in a loop's body,
+ * read at t[v & 7]: SROA makes it a read-only global, its stores go
+ * (variant 0; also with the fill's zeros kept for t[4..8), variant 1).  The
+ * table read before the loop stores it (2), an element given two
+ * constants on two paths (3), its address passed to a call (4), an element
+ * stored from a parameter (5) or a load past a variable index into a padded
+ * struct array (6) keep it; a table of addresses becomes one (7), and so
+ * does one whose address is compared (8).  A volatile load (9) or store
+ * (10), a byte stored into an element (11), an element stored across two
+ * (12), a fill of a variable size (13), a block copy out of the table (14)
+ * and a select of its address (15) keep it.  Allocation failure leaves
+ * valid IR. */
+static bool run_local_table_case(anvil_arch_t arch, int variant, size_t allowance, bool *completed)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+    anvil_module_t *module = anvil_module_create(ctx, "local_table");
+    anvil_type_t *i32 = anvil_type_i32(ctx), *i8 = anvil_type_i8(ctx), *bytes = anvil_type_ptr(ctx, i8), *words = anvil_type_ptr(ctx, i32);
+    anvil_type_t *pair_fields[] = { i8, i32 };
+    anvil_type_t *pair = anvil_type_struct(ctx, "pair", pair_fields, 2);
+    anvil_type_t *element = variant == 6 ? pair : variant == 7 ? words : i32;
+    anvil_type_t *table_type = anvil_type_array(ctx, element, 8);
+    anvil_value_t *counter = anvil_module_add_global(module, "counter", i32, ANVIL_LINK_EXTERNAL);
+    anvil_type_t *see_params[] = { bytes };
+    anvil_func_t *see = anvil_func_declare(module, "see", anvil_type_func(ctx, anvil_type_void(ctx), see_params, 1, false));
+    anvil_type_t *params[] = { i32, i32 };
+    anvil_func_t *func = anvil_func_create(module, "lookup", anvil_type_func(ctx, i32, params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_value_t *n = anvil_func_get_param(func, 0), *other = anvil_func_get_param(func, 1);
+    anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
+    anvil_block_t *odd = anvil_block_create(func, "odd"), *join = anvil_block_create(func, "join");
+    anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+    anvil_value_t *table = anvil_build_alloca(ctx, table_type, "t");
+    anvil_value_t *first = anvil_build_bitcast(ctx, table, anvil_type_ptr(ctx, element), "first");
+    anvil_build_br(ctx, header);
+    anvil_set_insert_point(ctx, header);
+    anvil_value_t *i = anvil_build_phi(ctx, i32, "i"), *sum = anvil_build_phi(ctx, i32, "sum");
+    anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, i, n, "more"), body, exit);
+    anvil_set_insert_point(ctx, body);
+    anvil_value_t *low = anvil_build_and(ctx, i, anvil_const_i32(ctx, 7), "low");
+    anvil_value_t *early = NULL;
+    if (variant == 2)
+        early = anvil_build_load(ctx, i32, anvil_build_gep(ctx, i32, first, &low, 1, "early.at"), "early");
+    anvil_build_mem_fill(ctx, anvil_build_bitcast(ctx, table, bytes, "t.bytes"), anvil_const_u8(ctx, 0), anvil_const_i64(ctx, (int64_t)table_type->size), NULL);
+    for (int index = 0; index < (variant == 1 ? 4 : 8); index++) {
+        anvil_value_t *at = anvil_const_i32(ctx, index);
+        anvil_value_t *slot = anvil_build_gep(ctx, element, first, &at, 1, "slot");
+        if (variant == 6)
+            slot = anvil_build_struct_gep(ctx, pair, slot, 1, "slot.word");
+        anvil_value_t *stored = variant == 5 && index == 3 ? other : anvil_const_i32(ctx, index * 7 + 1);
+        if (variant == 7)
+            stored = index & 1 ? anvil_const_null(ctx, words) : anvil_const_symbol_addr(counter);
+        anvil_memory_access_t access = { 0, variant == 10 && index == 3, NULL };
+        anvil_build_store_ex(ctx, stored, slot, &access);
+    }
+    if (variant == 11 || variant == 12) {
+        anvil_value_t *at = anvil_const_i64(ctx, 2);
+        anvil_value_t *inside = anvil_build_gep(ctx, i8, anvil_build_bitcast(ctx, table, bytes, "t.inside"), &at, 1, "inside");
+        if (variant == 11)
+            anvil_build_store(ctx, anvil_const_i8(ctx, 5), inside);
+        else
+            anvil_build_store(ctx, anvil_const_i32(ctx, 5), anvil_build_bitcast(ctx, inside, words, "across"));
+    }
+    if (variant == 13) {
+        anvil_value_t *length = anvil_build_zext(ctx, anvil_build_and(ctx, other, anvil_const_i32(ctx, 3), "few"), anvil_type_i64(ctx), "length");
+        anvil_build_mem_fill(ctx, anvil_build_bitcast(ctx, table, bytes, "t.part"), anvil_const_u8(ctx, 0), length, NULL);
+    }
+    if (variant == 14) {
+        anvil_value_t *copy = anvil_build_alloca(ctx, table_type, "copy");
+        anvil_build_mem_copy(ctx, anvil_build_bitcast(ctx, copy, bytes, "copy.bytes"), anvil_build_bitcast(ctx, table, bytes, "t.source"),
+                             anvil_const_i64(ctx, (int64_t)table_type->size), NULL);
+        anvil_value_t *at = anvil_const_i32(ctx, 1);
+        anvil_build_store(ctx, anvil_build_load(ctx, i32, anvil_build_gep(ctx, i32, anvil_build_bitcast(ctx, copy, words, "copy.first"), &at, 1, "copy.at"), "copied"),
+                          counter);
+    }
+    if (variant == 4)
+    {
+        anvil_value_t *seen = anvil_build_bitcast(ctx, table, bytes, "t.seen");
+        anvil_value_t *unused = NULL;
+        anvil_build_call_checked(ctx, anvil_func_get_value(see), &seen, 1, NULL, &unused);
+    }
+    anvil_build_br_cond(ctx, anvil_build_cmp_ne(ctx, anvil_build_and(ctx, i, anvil_const_i32(ctx, 1), "bit"), anvil_const_i32(ctx, 0), "is_odd"), odd, join);
+    anvil_set_insert_point(ctx, odd);
+    if (variant == 3) {
+        anvil_value_t *at = anvil_const_i32(ctx, 2);
+        anvil_build_store(ctx, anvil_const_i32(ctx, 99), anvil_build_gep(ctx, i32, first, &at, 1, "changed"));
+    }
+    anvil_build_br(ctx, join);
+    anvil_set_insert_point(ctx, join);
+    anvil_value_t *read;
+    if (variant == 6) {
+        anvil_value_t *entry = anvil_build_gep(ctx, pair, first, &low, 1, "entry");
+        read = anvil_build_load(ctx, i32, anvil_build_bitcast(ctx, entry, words, "entry.word"), "read");
+    } else if (variant == 7) {
+        anvil_value_t *pointer = anvil_build_load(ctx, words, anvil_build_gep(ctx, words, first, &low, 1, "entry"), "pointer");
+        read = anvil_build_zext(ctx, anvil_build_cmp_eq(ctx, pointer, anvil_const_null(ctx, words), "missing"), i32, "read");
+    } else {
+        anvil_value_t *base = first;
+        if (variant == 15)
+            base = anvil_build_select(ctx, anvil_build_cmp_eq(ctx, other, anvil_const_i32(ctx, 0), "zero"), first, first, "either");
+        anvil_memory_access_t access = { 0, variant == 9, NULL };
+        read = anvil_build_load_ex(ctx, i32, anvil_build_gep(ctx, i32, base, &low, 1, "entry"), &access, "read");
+    }
+    if (variant == 8) {
+        anvil_value_t *same = anvil_build_cmp_eq(ctx, first, anvil_const_symbol_addr(counter), "same");
+        read = anvil_build_add(ctx, read, anvil_build_zext(ctx, same, i32, "same.word"), "read.same");
+    }
+    anvil_value_t *added = anvil_build_add(ctx, sum, early ? anvil_build_add(ctx, read, early, "both") : read, "added");
+    anvil_value_t *next = marked_no_wrap(anvil_build_add(ctx, i, anvil_const_i32(ctx, 1), "next"));
+    anvil_build_br(ctx, header);
+    anvil_phi_add_incoming(i, anvil_const_i32(ctx, 0), anvil_func_get_entry(func));
+    anvil_phi_add_incoming(i, next, join);
+    anvil_phi_add_incoming(sum, anvil_const_i32(ctx, 0), anvil_func_get_entry(func));
+    anvil_phi_add_incoming(sum, added, join);
+    anvil_set_insert_point(ctx, exit);
+    anvil_build_ret(ctx, sum);
+
+    if (allowance != SIZE_MAX)
+        anvil_test_fail_alloc_after(ctx, allowance);
+    anvil_pass_result_t status = anvil_pass_sroa(func);
+    anvil_test_disable_alloc_fail(ctx);
+    anvil_ctx_clear_error(ctx);
+    char error[256] = { 0 };
+    bool valid = anvil_func_verify(func, error, sizeof(error));
+    *completed = status != ANVIL_PASS_RUN_ERROR;
+    if (*completed) {
+        bool table_made = variant <= 1 || variant == 7 || variant == 8;
+        size_t stores = count_opcode(func, ANVIL_OP_STORE), fills = count_opcode(func, ANVIL_OP_MEM_FILL);
+        bool constant_global = false;
+        for (const anvil_global_t *global = module->globals; global; global = global->next)
+            constant_global |= anvil_global_is_constant(global->value);
+        valid &= table_made ? stores == 0 && fills == 0 && constant_global && status == ANVIL_PASS_RUN_CHANGED : stores > 0 && !constant_global;
+        if (variant == 11 || variant == 12)
+            valid &= stores == 9;
+        if (variant == 13)
+            valid &= fills == 2;
+        char *assembly = NULL;
+        size_t length = 0;
+        valid &= anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && length > 0;
+        free(assembly);
+    }
+    if (!valid)
+        fprintf(stderr, "local table: arch=%d variant=%d allowance=%zu status=%d error=%s\n", (int)arch, variant, allowance, status, error);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
+static void test_local_tables(anvil_arch_t arch, bool sweep)
+{
+    for (int variant = 0; variant < 16; variant++) {
+        bool completed = false;
+        for (size_t allowance = sweep && variant == 0 ? 0 : SIZE_MAX; !completed; allowance = allowance == SIZE_MAX ? SIZE_MAX : allowance + 1) {
+            check(run_local_table_case(arch, variant, allowance, &completed), "a local array of constants becomes a read-only global only where it is one");
+            if (allowance == SIZE_MAX || allowance > 400)
+                break;
+        }
+        check(completed, "a local table completes once allocations succeed");
+    }
+}
+
 static void test_promotion_of_cells(anvil_arch_t arch, bool sweep)
 {
     for (int variant = 0; variant < 10; variant++) {
@@ -2371,6 +2530,7 @@ int main(void)
         test_licm_narrow_split(targets[index]);
         test_promotion_of_cells(targets[index], false);
         test_promotion_after_leaving_call(targets[index]);
+        test_local_tables(targets[index], index == 1);
         test_promotion_shapes(targets[index]);
         test_read_only_promotion(targets[index]);
         test_identified_objects(targets[index]);

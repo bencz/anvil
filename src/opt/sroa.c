@@ -25,7 +25,9 @@
 #include "anvil/anvil_opt.h"
 #include "opt_utils.h"
 
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 typedef struct {
     anvil_value_t *pointer;
@@ -791,6 +793,418 @@ static bool instruction_count(anvil_func_t *func, size_t *count)
     return true;
 }
 
+/* Local tables.  An aggregate allocation whose address does not escape
+ * (each address based on it is the source of address arithmetic, a
+ * compare's operand, or the address of a load, of a store of a constant or
+ * of a fill of a constant byte and size), whose stores and fills write
+ * whole scalars at constant offsets, and whose loads each read scalars that
+ * hold one constant on every path to the load, the same at every load,
+ * becomes an internal read-only global holding those constants: its stores
+ * and fills go and its loads read the global.  Its contents are then the
+ * same in every activation of the function, and as nothing outside the
+ * function sees its address, no activation can tell its address from
+ * another's (C requires distinct objects only where a program can see them
+ * at once). */
+enum {
+    TABLE_BYTE_LIMIT = 4096,
+    TABLE_LEAF_LIMIT = 512,
+    /* Blocks times leaves: the dataflow's state at block starts and ends. */
+    TABLE_STATE_LIMIT = 1 << 18,
+};
+
+/* A leaf's state at a point: no path reaches it yet (TABLE_UNSEEN),
+ * nothing was stored there on some path (TABLE_UNSET), the paths left
+ * different constants (TABLE_MIXED), or TABLE_VALUE + the index of the one
+ * constant every path left. */
+enum { TABLE_UNSEEN, TABLE_UNSET, TABLE_MIXED, TABLE_VALUE };
+
+typedef struct {
+    size_t offset;
+    anvil_type_t *type;
+} table_leaf_t;
+
+typedef struct {
+    anvil_ctx_t *ctx;
+    const anvil_value_t *object;
+    size_t size;
+    table_leaf_t leaves[TABLE_LEAF_LIMIT];
+    size_t leaf_count;
+    anvil_value_t **values; /* the distinct constants, by value index */
+    size_t value_count;
+    size_t value_capacity;
+    uint32_t *final;        /* per leaf: the constant every load reads there, or TABLE_UNSEEN */
+    anvil_opt_cfg_t cfg;
+    uint32_t *in;           /* per block, per leaf: the state at its start */
+    uint32_t *out;          /* and at its end */
+    uint32_t *scratch;
+} table_plan_t;
+
+/* The scalar leaves of `type` at `offset` on, in address order; false for
+ * a union, a vector, a boolean, or past the limit. */
+static bool table_leaves(table_plan_t *plan, anvil_type_t *type, size_t offset)
+{
+    switch (type->kind) {
+    case ANVIL_TYPE_ARRAY: {
+        anvil_type_t *element = type->data.array.elem;
+        if (!element || !element->size)
+            return false;
+        for (size_t index = 0; index < type->data.array.count; index++)
+            if (!table_leaves(plan, element, offset + index * element->size))
+                return false;
+        return true;
+    }
+    case ANVIL_TYPE_STRUCT:
+        if (type->data.struc.is_union)
+            return false;
+        for (size_t field = 0; field < type->data.struc.num_fields; field++)
+            if (!table_leaves(plan, type->data.struc.fields[field], offset + type->data.struc.offsets[field]))
+                return false;
+        return true;
+    default:
+        if (!type->size || plan->leaf_count == TABLE_LEAF_LIMIT || type->kind == ANVIL_TYPE_I1 ||
+            (!anvil_type_is_integer(type) && !anvil_type_is_floating(type) && type->kind != ANVIL_TYPE_PTR))
+            return false;
+        plan->leaves[plan->leaf_count++] = (table_leaf_t){ offset, type };
+        return true;
+    }
+}
+
+/* The first leaf ending past `offset`. */
+static size_t table_first_leaf(const table_plan_t *plan, size_t offset)
+{
+    size_t low = 0, high = plan->leaf_count;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        if (plan->leaves[middle].offset + plan->leaves[middle].type->size <= offset)
+            low = middle + 1;
+        else
+            high = middle;
+    }
+    return low;
+}
+
+/* Whether two constants of one leaf type are one value: an integer's bits,
+ * a floating point number's (a zero's sign included), a null pointer, or
+ * one address constant. */
+static bool table_same_constant(const anvil_value_t *left, const anvil_value_t *right)
+{
+    if (left->kind != right->kind || !anvil_types_equal(left->type, right->type))
+        return false;
+    if (left->kind == ANVIL_VAL_CONST_INT)
+        return anvil_const_int_bits(left) == anvil_const_int_bits(right);
+    if (left->kind == ANVIL_VAL_CONST_FLOAT)
+        return memcmp(&left->data.f, &right->data.f, sizeof(left->data.f)) == 0;
+    return left->kind == ANVIL_VAL_CONST_NULL || left == right;
+}
+
+/* The state of a leaf holding `constant` (of the leaf's type); 0 when
+ * there is none or the table cannot grow. */
+static uint32_t table_value(table_plan_t *plan, anvil_value_t *constant)
+{
+    if (!constant)
+        return 0;
+    for (size_t index = 0; index < plan->value_count; index++)
+        if (table_same_constant(plan->values[index], constant))
+            return TABLE_VALUE + (uint32_t)index;
+    if (plan->value_count == plan->value_capacity) {
+        size_t capacity = plan->value_capacity ? plan->value_capacity * 2 : 16;
+        anvil_value_t **grown = anvil_ctx_realloc(plan->ctx, plan->values, capacity * sizeof(*grown));
+        if (!grown)
+            return 0;
+        plan->values = grown;
+        plan->value_capacity = capacity;
+    }
+    plan->values[plan->value_count] = constant;
+    return TABLE_VALUE + (uint32_t)plan->value_count++;
+}
+
+/* `value`, stored whole into `leaf`, as a constant for it: an integer of
+ * its size (of the leaf's type), a floating point constant, a null pointer
+ * or a string of its type, or an address constant for a pointer leaf (cast
+ * to its type by table_initializer); NULL for anything else. */
+static anvil_value_t *table_stored_constant(table_plan_t *plan, const table_leaf_t *leaf, anvil_value_t *value)
+{
+    anvil_type_t *type = leaf->type;
+    if (!value->type || value->type->size != type->size)
+        return NULL;
+    if (value->kind == ANVIL_VAL_CONST_INT && anvil_type_is_integer(type) && anvil_type_is_integer(value->type))
+        return anvil_opt_make_const_int(plan->ctx, type, (int64_t)anvil_const_int_bits(value));
+    if ((value->kind == ANVIL_VAL_CONST_FLOAT || value->kind == ANVIL_VAL_CONST_NULL || value->kind == ANVIL_VAL_CONST_STRING) &&
+        anvil_types_equal(value->type, type))
+        return value;
+    if ((value->kind == ANVIL_VAL_CONST_SYMBOL_ADDR || value->kind == ANVIL_VAL_CONST_GEP) && type->kind == ANVIL_TYPE_PTR &&
+        value->type->kind == ANVIL_TYPE_PTR)
+        return value;
+    return NULL;
+}
+
+/* Whether `pointer` is based on the object. */
+static bool table_address(const table_plan_t *plan, const anvil_value_t *pointer)
+{
+    return pointer && pointer->type && pointer->type->kind == ANVIL_TYPE_PTR && anvil_memory_root(pointer) == plan->object;
+}
+
+/* The leaves [*first, *last) a store or a fill of the object writes at a
+ * constant offset: every leaf with a byte in the range lies wholly in it
+ * (a fill may cover padding too); false otherwise. */
+static bool table_written_leaves(const table_plan_t *plan, const anvil_value_t *pointer, size_t size, size_t *first, size_t *last)
+{
+    anvil_memory_address_t address;
+    if (!anvil_memory_indexed_offset(pointer, &address) || address.root != plan->object || address.index || address.offset < 0 ||
+        size == ANVIL_MEMORY_SIZE_UNKNOWN || !size || (uint64_t)address.offset > plan->size || size > plan->size - (size_t)address.offset)
+        return false;
+    size_t start = (size_t)address.offset, end = start + size;
+    *first = table_first_leaf(plan, start);
+    size_t leaf = *first;
+    for (; leaf < plan->leaf_count && plan->leaves[leaf].offset < end; leaf++)
+        if (plan->leaves[leaf].offset < start || plan->leaves[leaf].offset + plan->leaves[leaf].type->size > end)
+            return false;
+    *last = leaf;
+    return true;
+}
+
+/* Applies `instr` to the leaf states `state`: a store of a constant or a
+ * fill of the object writes its leaves (each the fill's byte replicated; a
+ * floating or a pointer leaf only of zeros).  False when `instr` writes the
+ * object otherwise, or a constant cannot be recorded. */
+static bool table_apply(table_plan_t *plan, const anvil_instr_t *instr, uint32_t *state)
+{
+    size_t first, last;
+    if (instr->op == ANVIL_OP_STORE && instr->num_operands == 2 && table_address(plan, instr->operands[1])) {
+        anvil_value_t *value = instr->operands[0];
+        if (instr->memory_access.is_volatile || !table_written_leaves(plan, instr->operands[1], value->type->size, &first, &last) || last != first + 1 ||
+            plan->leaves[first].type->size != value->type->size)
+            return false;
+        uint32_t constant = table_value(plan, table_stored_constant(plan, &plan->leaves[first], value));
+        state[first] = constant;
+        return constant != 0;
+    }
+    const anvil_value_t *destination;
+    size_t size;
+    if (instr->op != ANVIL_OP_MEM_FILL || !anvil_memory_block_range(instr, ANVIL_MEM_OPERAND_DST, &destination, &size) || !table_address(plan, destination))
+        return true;
+    const anvil_value_t *byte = instr->operands[1];
+    if (instr->memory_access.is_volatile || byte->kind != ANVIL_VAL_CONST_INT || !table_written_leaves(plan, destination, size, &first, &last))
+        return false;
+    uint8_t filled = (uint8_t)anvil_const_int_bits(byte);
+    for (size_t leaf = first; leaf < last; leaf++) {
+        anvil_type_t *type = plan->leaves[leaf].type;
+        if (filled && !anvil_type_is_integer(type))
+            return false;
+        anvil_value_t *constant = anvil_type_is_integer(type) ? anvil_opt_make_const_int(plan->ctx, type, (int64_t)anvil_opt_replicated_byte(filled, (unsigned)type->size))
+                                                              : anvil_const_zero(plan->ctx, type);
+        if (!(state[leaf] = table_value(plan, constant)))
+            return false;
+    }
+    return true;
+}
+
+/* Whether the leaves holding bytes [start, end) are known constants in
+ * `state` (or the load never runs: unseen), with no byte outside a leaf,
+ * each the one every load reads there. */
+static bool table_reads_range(table_plan_t *plan, const uint32_t *state, size_t start, size_t end)
+{
+    size_t covered = start;
+    for (size_t leaf = table_first_leaf(plan, start); covered < end; leaf++) {
+        if (leaf == plan->leaf_count || plan->leaves[leaf].offset > covered)
+            return false;
+        uint32_t held = state[leaf];
+        if (held == TABLE_UNSET || held == TABLE_MIXED || (held >= TABLE_VALUE && plan->final[leaf] != TABLE_UNSEEN && plan->final[leaf] != held))
+            return false;
+        if (held >= TABLE_VALUE)
+            plan->final[leaf] = held;
+        covered = plan->leaves[leaf].offset + plan->leaves[leaf].type->size;
+    }
+    return true;
+}
+
+/* Whether load `instr` of the object reads known constants (table_reads_range): at its constant offset, at each offset
+ * its one variable index may give inside the object, or anywhere in it. */
+static bool table_load(table_plan_t *plan, const anvil_instr_t *instr, const uint32_t *state)
+{
+    size_t size = instr->result->type->size;
+    anvil_memory_address_t address;
+    if (instr->memory_access.is_volatile || !size || size > plan->size)
+        return false;
+    if (!anvil_memory_indexed_offset(instr->operands[0], &address) || address.root != plan->object)
+        return table_reads_range(plan, state, 0, plan->size);
+    if (!address.index) {
+        if (address.offset < 0 || (uint64_t)address.offset > plan->size - size)
+            return false;
+        return table_reads_range(plan, state, (size_t)address.offset, (size_t)address.offset + size);
+    }
+    /* offset + k * scale for every k that keeps the load inside the object (another k leaves it). */
+    int64_t scale = (int64_t)address.scale, offset = address.offset % scale;
+    if (offset < 0)
+        offset += scale;
+    for (int64_t at = offset; (uint64_t)at + size <= plan->size; at += scale)
+        if (!table_reads_range(plan, state, (size_t)at, (size_t)at + size))
+            return false;
+    return true;
+}
+
+/* Runs the leaf states to their fixed point over the blocks, then checks every load; false when an access does not
+ * fit, when no load reads the object (nothing to fold), or when a constant cannot be recorded (the context's error then
+ * says so). */
+static bool table_dataflow(table_plan_t *plan)
+{
+    const anvil_opt_cfg_t *cfg = &plan->cfg;
+    size_t leaves = plan->leaf_count;
+    for (size_t leaf = 0; leaf < leaves; leaf++)
+        plan->in[cfg->entry * leaves + leaf] = TABLE_UNSET;
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (size_t rank = 0; rank < cfg->reachable_count; rank++) {
+            size_t block = cfg->rpo[rank];
+            uint32_t *in = &plan->in[block * leaves];
+            if (block != cfg->entry)
+                for (size_t leaf = 0; leaf < leaves; leaf++)
+                    in[leaf] = TABLE_UNSEEN;
+            for (size_t edge = cfg->predecessor_offsets[block]; block != cfg->entry && edge < cfg->predecessor_offsets[block + 1]; edge++) {
+                const uint32_t *from = &plan->out[cfg->predecessors[edge] * leaves];
+                for (size_t leaf = 0; leaf < leaves; leaf++)
+                    in[leaf] = from[leaf] == TABLE_UNSEEN || from[leaf] == in[leaf] ? in[leaf] : in[leaf] == TABLE_UNSEEN ? from[leaf] : TABLE_MIXED;
+            }
+            memcpy(plan->scratch, in, leaves * sizeof(*plan->scratch));
+            for (const anvil_instr_t *instr = cfg->blocks[block]->first; instr; instr = instr->next)
+                if (!table_apply(plan, instr, plan->scratch))
+                    return false;
+            uint32_t *out = &plan->out[block * leaves];
+            if (memcmp(out, plan->scratch, leaves * sizeof(*out)) != 0) {
+                memcpy(out, plan->scratch, leaves * sizeof(*out));
+                changed = true;
+            }
+        }
+    }
+    bool read = false;
+    for (size_t rank = 0; rank < cfg->reachable_count; rank++) {
+        size_t block = cfg->rpo[rank];
+        memcpy(plan->scratch, &plan->in[block * leaves], leaves * sizeof(*plan->scratch));
+        for (const anvil_instr_t *instr = cfg->blocks[block]->first; instr; instr = instr->next) {
+            bool load = instr->op == ANVIL_OP_LOAD && table_address(plan, instr->operands[0]);
+            if ((load && !table_load(plan, instr, plan->scratch)) || !table_apply(plan, instr, plan->scratch))
+                return false;
+            read |= load;
+        }
+    }
+    return read;
+}
+
+/* The initializer of `type` at `offset` from the leaves' constants (a leaf no load reads: its zero); NULL on failure. */
+static anvil_value_t *table_initializer(table_plan_t *plan, anvil_type_t *type, size_t offset, size_t *leaf)
+{
+    if (type->kind != ANVIL_TYPE_ARRAY && type->kind != ANVIL_TYPE_STRUCT) {
+        uint32_t held = plan->final[*leaf];
+        (*leaf)++;
+        if (held < TABLE_VALUE)
+            return anvil_const_zero(plan->ctx, type);
+        anvil_value_t *constant = plan->values[held - TABLE_VALUE];
+        bool address = constant->kind == ANVIL_VAL_CONST_SYMBOL_ADDR || constant->kind == ANVIL_VAL_CONST_GEP;
+        return address ? anvil_const_ptr_cast(constant, type) : constant;
+    }
+    bool array = type->kind == ANVIL_TYPE_ARRAY;
+    size_t count = array ? type->data.array.count : type->data.struc.num_fields;
+    anvil_value_t **members = anvil_ctx_calloc(plan->ctx, count ? count : 1, sizeof(*members));
+    bool built = members != NULL;
+    for (size_t member = 0; built && member < count; member++) {
+        anvil_type_t *member_type = array ? type->data.array.elem : type->data.struc.fields[member];
+        size_t at = offset + (array ? member * member_type->size : type->data.struc.offsets[member]);
+        built = (members[member] = table_initializer(plan, member_type, at, leaf)) != NULL;
+    }
+    anvil_value_t *init = !built ? NULL : array ? anvil_const_array(plan->ctx, type->data.array.elem, members, count)
+                                                : anvil_const_struct(plan->ctx, type, members, count);
+    free(members);
+    return init;
+}
+
+static void table_destroy(table_plan_t *plan)
+{
+    free(plan->values);
+    free(plan->final);
+    free(plan->in);
+    free(plan->out);
+    free(plan->scratch);
+    anvil_opt_cfg_destroy(&plan->cfg);
+    free(plan);
+}
+
+/* Makes allocation `allocation` a local table where it is one (see above). */
+static anvil_pass_result_t local_table(anvil_ctx_t *ctx, anvil_func_t *func, anvil_instr_t *allocation)
+{
+    anvil_type_t *type = allocation->result->type->data.pointee;
+    size_t alignment = allocation->memory_access.alignment;
+    if ((type->kind != ANVIL_TYPE_ARRAY && type->kind != ANVIL_TYPE_STRUCT) || !type->size || type->size > TABLE_BYTE_LIMIT ||
+        alignment > anvil_ctx_max_global_alignment(ctx) || (alignment && !anvil_alignment_fits(alignment, type)))
+        return ANVIL_PASS_RUN_UNCHANGED;
+    table_plan_t *plan = anvil_ctx_calloc(ctx, 1, sizeof(*plan));
+    if (!plan)
+        return ANVIL_PASS_RUN_ERROR;
+    plan->ctx = ctx;
+    plan->object = allocation->result;
+    plan->size = type->size;
+    /* No merge, no block operation but a fill: every address based on the object has it as its root (table_address). */
+    if (!table_leaves(plan, type, 0) || !anvil_memory_hidden_with(plan->object, 0)) {
+        free(plan);
+        return ANVIL_PASS_RUN_UNCHANGED;
+    }
+    if (!anvil_opt_cfg_build(func, &plan->cfg)) {
+        free(plan);
+        return ANVIL_PASS_RUN_ERROR;
+    }
+    size_t states = plan->cfg.count * plan->leaf_count;
+    if (states > TABLE_STATE_LIMIT) {
+        table_destroy(plan);
+        return ANVIL_PASS_RUN_UNCHANGED;
+    }
+    plan->final = anvil_ctx_calloc(ctx, plan->leaf_count, sizeof(*plan->final));
+    plan->in = anvil_ctx_calloc(ctx, states, sizeof(*plan->in));
+    plan->out = anvil_ctx_calloc(ctx, states, sizeof(*plan->out));
+    plan->scratch = anvil_ctx_calloc(ctx, plan->leaf_count, sizeof(*plan->scratch));
+    if (!plan->final || !plan->in || !plan->out || !plan->scratch) {
+        table_destroy(plan);
+        return ANVIL_PASS_RUN_ERROR;
+    }
+    if (!table_dataflow(plan)) {
+        table_destroy(plan);
+        return anvil_ctx_get_last_error(ctx) == ANVIL_OK ? ANVIL_PASS_RUN_UNCHANGED : ANVIL_PASS_RUN_ERROR;
+    }
+
+    /* Everything the rewrite needs, made before the IR changes. */
+    size_t leaf = 0;
+    anvil_value_t *init = table_initializer(plan, type, 0, &leaf);
+    if (!init || !anvil_global_initializer_valid(func->parent, type, init)) {
+        table_destroy(plan);
+        return ANVIL_PASS_RUN_ERROR;
+    }
+    char name[160];
+    snprintf(name, sizeof(name), "%s.%s", func->name ? func->name : "local", allocation->result->name ? allocation->result->name : "table");
+    /* With the initializer and the alignment checked, only the address constant's allocation can fail once the global
+     * exists; an internal global nothing names is still valid IR. */
+    anvil_value_t *global = anvil_opt_add_internal_global(func->parent, name, type);
+    anvil_value_t *address = global ? anvil_const_symbol_addr(global) : NULL;
+    if (!address || !anvil_global_set_initializer(global, init) || !anvil_global_set_constant(global, true) ||
+        (alignment && !anvil_global_set_alignment(global, alignment))) {
+        table_destroy(plan);
+        return ANVIL_PASS_RUN_ERROR;
+    }
+    for (anvil_block_t *block = func->blocks; block; block = block->next)
+        for (anvil_instr_t *instr = block->first, *next; instr; instr = next) {
+            next = instr->next;
+            if ((instr->op == ANVIL_OP_STORE && table_address(plan, instr->operands[1])) ||
+                (instr->op == ANVIL_OP_MEM_FILL && table_address(plan, instr->operands[ANVIL_MEM_OPERAND_DST])))
+                anvil_opt_erase_instr(instr);
+        }
+    /* A global names its storage as an address operand, its address constant elsewhere.  The allocation, now unused,
+     * stays for dead code elimination: the caller walks the entry block on from it. */
+    for (anvil_block_t *block = func->blocks; block; block = block->next)
+        for (anvil_instr_t *instr = block->first; instr; instr = instr->next)
+            for (size_t operand = 0; operand < instr->num_operands; operand++)
+                if (instr->operands[operand] == allocation->result)
+                    instr->operands[operand] = anvil_sem_operand_is_address(instr->op, operand) ? global : address;
+    table_destroy(plan);
+    return ANVIL_PASS_RUN_CHANGED;
+}
+
 anvil_pass_result_t anvil_pass_sroa(anvil_func_t *func)
 {
     if (!func || !func->parent)
@@ -873,6 +1287,14 @@ anvil_pass_result_t anvil_pass_sroa(anvil_func_t *func)
 
     free(roots);
     anvil_opt_uses_destroy(&uses);
+    /* What splitting left in memory may be a table of constants. */
+    for (anvil_instr_t *instr = func->entry->first; result != ANVIL_PASS_RUN_ERROR && instr; instr = instr->next)
+    {
+        if (instr->op != ANVIL_OP_ALLOCA || instr->num_operands)
+            continue;
+        anvil_pass_result_t table = local_table(ctx, func, instr);
+        result = table == ANVIL_PASS_RUN_UNCHANGED ? result : table;
+    }
     if (result != ANVIL_PASS_RUN_ERROR && anvil_ctx_get_last_error(ctx) != ANVIL_OK)
         result = ANVIL_PASS_RUN_ERROR;
     return result;

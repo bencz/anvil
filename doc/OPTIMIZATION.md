@@ -1577,6 +1577,39 @@ places of the object, or a larger one keeps the object whole. The
 operations' rewrites come before the accesses' own, so a load one of them
 reads that another rewrite replaces reaches the new instructions.
 
+What splitting leaves in memory may be a table of constants (`int t[8] =
+{...}` read at `t[v & 7]`, rebuilt by its stores at each call or each
+iteration). An entry-block array or record of at most 4096 bytes (no union,
+vector or `i1` inside, at most 512 scalars) becomes an internal read-only
+global holding the constants, its stores and fills go, and its loads read the
+global, when:
+
+- every use of an address based on it is address arithmetic (a GEP, a
+  STRUCT_GEP, a pointer BITCAST), a compare, or the address of a load, a
+  store or a fill, so its address never leaves the function
+  (`anvil_memory_hidden_with`, the rule dead-store elimination asks with
+  PHIs, selects and every block operation allowed as well);
+- no access to it is volatile, and every store writes one whole scalar at a
+  constant offset with a constant:
+  an integer of its size, a floating point constant, a null pointer or a
+  string of its type, or an address constant (for a pointer); every fill has
+  a constant byte and size and covers whole scalars (a floating or pointer
+  scalar only with zeros), padding included;
+- a forward dataflow over the blocks, a state per scalar (not stored on some
+  path, one constant on every path, or different ones), shows each load
+  reading only scalars that hold one constant there, never padding, and the
+  same constant at every load. A load at a constant offset reads its bytes;
+  one through a single variable index (`anvil_memory_indexed_offset`) every
+  offset the index can give inside the object; any other, the whole object.
+
+Every activation then holds the same contents, and as nothing outside the
+function sees the address, no activation can tell its object from another's
+(C asks distinct objects only where a program can compare them). The
+constant-offset loads then fold (`const_fold`, the initializer of a
+constant global), the others read the global in place. Scalars no load
+reads take zero in the initializer. The global keeps the allocation's
+alignment (one past `anvil_ctx_max_global_alignment` keeps the allocation).
+
 ### Switch Tables (`ANVIL_PASS_SWITCH_TABLE`) - O2
 
 `src/opt/switch_table.c`. A switch of at least four cases that only chooses

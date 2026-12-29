@@ -265,6 +265,45 @@ static void test_instr_touches(anvil_arch_t arch)
     anvil_ctx_destroy(ctx);
 }
 
+/* anvil_memory_hidden_with: a stack array whose address only reaches
+ * accesses, a compare and a fill is hidden with no option; a select of its
+ * address needs ANVIL_MEMORY_HIDDEN_MERGES, a block copy out of it
+ * ANVIL_MEMORY_HIDDEN_BLOCKS; passed to a call it is never hidden. */
+static void test_hidden_uses(anvil_arch_t arch)
+{
+    for (int shape = 0; shape < 4; shape++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+        anvil_module_t *module = anvil_module_create(ctx, "hidden");
+        anvil_type_t *i32 = anvil_type_i32(ctx), *words = anvil_type_ptr(ctx, i32), *bytes = anvil_type_ptr(ctx, anvil_type_i8(ctx));
+        anvil_type_t *array = anvil_type_array(ctx, i32, 4);
+        anvil_type_t *see_params[] = { bytes };
+        anvil_func_t *see = anvil_func_declare(module, "see", anvil_type_func(ctx, anvil_type_void(ctx), see_params, 1, false));
+        anvil_type_t *params[] = { words, i32 };
+        anvil_func_t *func = anvil_func_create(module, "f", anvil_type_func(ctx, i32, params, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+        anvil_value_t *table = anvil_build_alloca(ctx, array, "t"), *first = anvil_build_bitcast(ctx, table, words, "first");
+        anvil_value_t *raw = anvil_build_bitcast(ctx, table, bytes, "raw");
+        anvil_build_mem_fill(ctx, raw, anvil_const_u8(ctx, 0), anvil_const_i64(ctx, 16), NULL);
+        anvil_value_t *same = anvil_build_zext(ctx, anvil_build_cmp_eq(ctx, first, anvil_func_get_param(func, 0), "same"), i32, "same.word");
+        anvil_value_t *address = first;
+        if (shape == 1)
+            address = anvil_build_select(ctx, anvil_build_cmp_eq(ctx, anvil_func_get_param(func, 1), anvil_const_i32(ctx, 0), "zero"), first, first, "either");
+        if (shape == 2)
+            anvil_build_mem_copy(ctx, anvil_build_bitcast(ctx, anvil_func_get_param(func, 0), bytes, "out"), raw, anvil_const_i64(ctx, 16), NULL);
+        if (shape == 3)
+            anvil_build_call_checked(ctx, anvil_func_get_value(see), &raw, 1, NULL, &(anvil_value_t *){ NULL });
+        anvil_build_ret(ctx, anvil_build_add(ctx, anvil_build_load(ctx, i32, address, "read"), same, "result"));
+        bool plain = anvil_memory_hidden_with(table, 0), merges = anvil_memory_hidden_with(table, ANVIL_MEMORY_HIDDEN_MERGES);
+        bool blocks = anvil_memory_hidden_with(table, ANVIL_MEMORY_HIDDEN_BLOCKS), all = anvil_memory_hidden(table);
+        check(plain == (shape == 0) && merges == (shape <= 1) && blocks == (shape == 0 || shape == 2) && all == (shape <= 2),
+              "an address is hidden through the uses asked for only", arch);
+        char error[256] = { 0 };
+        check(anvil_func_verify(func, error, sizeof(error)), "the hidden-use probe verifies", arch);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 int main(void)
 {
     static const anvil_arch_t archs[] = {
@@ -274,8 +313,10 @@ int main(void)
     for (size_t index = 0; index < sizeof(archs) / sizeof(archs[0]); index++) {
         test_facts(archs[index]);
         test_instr_touches(archs[index]);
+        test_hidden_uses(archs[index]);
     }
     test_instr_touches(ANVIL_ARCH_M68K);
+    test_hidden_uses(ANVIL_ARCH_M68K);
     /* The targets with a vector unit the loop vectorizer uses.  PPC32's
      * AltiVec has no unaligned vector access without VSX (G4: width 0,
      * vector_width_regression), so no loop vectorizes there and its facts
