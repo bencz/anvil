@@ -151,8 +151,17 @@ anvil_value_t *codegen_pointer_offset(mcc_codegen_t *cg, mcc_type_t *pointer_typ
     if (!pointer || !delta) return NULL;
 
     if (!mcc_type_has_vla(pointee)) {
-        anvil_value_t *index = subtract
-            ? anvil_build_neg(cg->anvil_ctx, delta, "ptr.negidx") : delta;
+        /* A step back negates the integer's value as ptrdiff_t: negated
+         * in its own type, an unsigned or a narrower one would wrap. The
+         * result stays inside the object (C11 6.5.6p8), so the negation
+         * does not overflow. */
+        anvil_value_t *index = delta;
+        if (subtract) {
+            anvil_value_t *steps = to_index(cg, delta, "ptr.back");
+            index = steps ? anvil_build_neg(cg->anvil_ctx, steps, "ptr.negidx") : NULL;
+            if (!index) return NULL;
+            anvil_set_no_wrap(index, true);
+        }
         /* Arithmetic on void * steps by bytes (GNU C). */
         anvil_type_t *element = pointee && pointee->kind != TYPE_VOID
             ? codegen_type(cg, pointee) : anvil_type_u8(cg->anvil_ctx);
@@ -165,10 +174,14 @@ anvil_value_t *codegen_pointer_offset(mcc_codegen_t *cg, mcc_type_t *pointer_typ
     anvil_value_t *count = codegen_vla_element_count(cg, pointee);
     anvil_value_t *steps = to_index(cg, delta, "ptr.steps");
     if (!innermost || !count || !steps) return NULL;
+    /* The offset in elements stays inside the object (C11 6.5.6p8). */
     anvil_value_t *offset = anvil_build_mul(cg->anvil_ctx, steps, count,
                                             "ptr.units");
-    if (subtract)
+    anvil_set_no_wrap(offset, true);
+    if (subtract) {
         offset = anvil_build_neg(cg->anvil_ctx, offset, "ptr.negunits");
+        anvil_set_no_wrap(offset, true);
+    }
     anvil_value_t *base = anvil_build_bitcast(
         cg->anvil_ctx, pointer, anvil_type_ptr(cg->anvil_ctx, innermost),
         "ptr.units.base");
@@ -197,11 +210,13 @@ anvil_value_t *codegen_pointer_diff(mcc_codegen_t *cg, mcc_type_t *pointer_type,
         anvil_value_t *count = codegen_vla_element_count(cg, pointee);
         if (!count) return NULL;
         size_t unit = mcc_type_sizeof(codegen_vla_innermost(pointee));
+        /* The bytes of one element of an object that exists. */
         anvil_value_t *units = anvil_build_mul(
             cg->anvil_ctx, count,
             codegen_const_int_for_type(cg, anvil_value_get_type(count),
                                        (int64_t)unit),
             "ptr.vla.size");
+        anvil_set_no_wrap(units, true);
         size = to_index(cg, units, "ptr.size");
     } else {
         size_t unit = pointee && pointee->kind != TYPE_VOID

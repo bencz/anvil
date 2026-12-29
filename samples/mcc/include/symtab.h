@@ -68,6 +68,8 @@ struct mcc_symbol {
     bool is_defined;            /* Has definition (vs just declaration) */
     bool is_noreturn;           /* Function declared _Noreturn */
     bool is_cold;               /* Function declared __attribute__((cold)) */
+    bool is_pure;               /* Function declared __attribute__((pure)) */
+    bool is_const_call;         /* Function declared __attribute__((const)) */
     bool is_used;               /* Has been referenced */
     bool is_parameter;          /* Is function parameter */
     

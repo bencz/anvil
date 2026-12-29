@@ -685,6 +685,15 @@ void codegen_mark_function(mcc_codegen_t *cg, anvil_func_t *func, const mcc_symb
         anvil_func_set_noreturn(func, true);
     if (sym->is_cold || mcc_symbol_entity(sym)->is_cold)
         anvil_func_set_cold(func, true);
+    /* GCC's const and pure promise a call that only computes its result,
+     * returns, and may go when unused: a const one reads no memory, a pure
+     * one reads any but writes none.  Either may return a pointer it was
+     * given. */
+    const mcc_symbol_t *entity = mcc_symbol_entity(sym);
+    if (sym->is_const_call || entity->is_const_call)
+        anvil_func_set_effects(func, ANVIL_EFFECT_CAPTURE_POINTERS);
+    else if (sym->is_pure || entity->is_pure)
+        anvil_func_set_effects(func, ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_CAPTURE_POINTERS);
 }
 
 /* The type the first declaration of the function `sym` takes: its

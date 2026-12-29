@@ -136,6 +136,8 @@ static mcc_ast_node_t *function_declaration(mcc_parser_t *p, mcc_type_t *decl_ty
     func->data.func_decl.is_inline = specs->is_inline;
     func->data.func_decl.is_noreturn = specs->is_noreturn;
     func->data.func_decl.is_cold = specs->is_cold;
+    func->data.func_decl.is_pure = specs->is_pure;
+    func->data.func_decl.is_const_call = specs->is_const_call;
     func->data.func_decl.fenv_access = p->fenv_access;
     if (specs->alignment)
         mcc_error_at(p->ctx, loc, "_Alignas on a function");
@@ -160,8 +162,8 @@ static mcc_ast_node_t *declarator_declaration(mcc_parser_t *p, mcc_type_t *decl_
         }
         return function_declaration(p, decl_type, name, specs, loc, attrs, NULL);
     }
-    if (specs->is_noreturn || specs->is_inline || specs->is_cold)
-        mcc_error_at(p->ctx, loc, "'%s' applies only to functions", specs->is_noreturn ? "_Noreturn" : specs->is_cold ? "cold" : "inline");
+    if (specs->is_noreturn || specs->is_inline || specs->is_cold || specs->is_pure || specs->is_const_call)
+        mcc_error_at(p->ctx, loc, "'%s' applies only to functions", mcc_function_specifier_name(specs));
     mcc_ast_node_t *init = parse_match(p, TOK_ASSIGN) ? parse_initializer(p) : NULL;
     mcc_ast_node_t *var = mcc_ast_create(p->ctx, AST_VAR_DECL, loc);
     if (!var) return NULL;

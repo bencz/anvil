@@ -121,6 +121,10 @@ bool sema_analyze_func_decl(mcc_sema_t *sema, mcc_ast_node_t *decl)
         sym->is_noreturn = true;
     if (sym && decl->data.func_decl.is_cold)
         sym->is_cold = true;
+    if (sym && decl->data.func_decl.is_pure)
+        sym->is_pure = true;
+    if (sym && decl->data.func_decl.is_const_call)
+        sym->is_const_call = true;
     
     if (sym && decl->data.func_decl.is_definition) {
         if (sym->is_defined) {

@@ -51,9 +51,15 @@ typedef struct {
     bool is_inline;
     bool is_noreturn;               /* _Noreturn or __attribute__((noreturn)) */
     bool is_cold;                   /* __attribute__((cold)) */
+    bool is_pure;                   /* __attribute__((pure)) */
+    bool is_const_call;             /* __attribute__((const)) */
     size_t alignment;               /* the strictest _Alignas (0: none) */
     mcc_location_t location;        /* where the first of them stands */
 } mcc_decl_specs_t;
+
+/* The first function specifier or function attribute `specs` holds, as a
+ * diagnostic names it; NULL when it holds none. */
+const char *mcc_function_specifier_name(const mcc_decl_specs_t *specs);
 
 struct mcc_parser {
     mcc_context_t *ctx;

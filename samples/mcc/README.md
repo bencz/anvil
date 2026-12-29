@@ -32,8 +32,11 @@ MCC is a small C compiler sample built on ANVIL. Its main purpose in this reposi
     `__builtin_memcmp`, as ANVIL's block memory operations; `__builtin_expect`,
     as an ANVIL branch hint
   - GNU modes: the function attributes `__attribute__((cold))` and
-    `__attribute__((noreturn))` (ANVIL's cold and noreturn functions); MCC
-    refuses every other GNU attribute
+    `__attribute__((noreturn))` (ANVIL's cold and noreturn functions),
+    `pure` (a function that only reads memory and captures no pointer:
+    ANVIL's read-memory effect) and `const` (one that touches no memory),
+    and `malloc`, accepted with no effect (ANVIL has no fact for a fresh
+    pointer); MCC refuses every other GNU attribute
 - **Code generation through ANVIL**:
   - MCC emits architecture-independent ANVIL source IR.
   - ANVIL verifies and optimizes that IR before invoking a selected backend.
