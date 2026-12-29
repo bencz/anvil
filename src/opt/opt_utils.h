@@ -1199,6 +1199,18 @@ static inline bool anvil_opt_may_leave(const anvil_instr_t *instr)
            instr->op == ANVIL_OP_ALLOCA;
 }
 
+/* Whether `instr` runs whenever its block starts: nothing ahead of it in the block may leave (anvil_opt_may_leave).
+ * With `speculatable_prefix`, nothing ahead of it is anything but a PHI or a speculatable instruction
+ * (anvil_opt_speculatable), so it may also run ahead of them with nothing changed in between. */
+static inline bool anvil_opt_runs_from_block_start(const anvil_instr_t *instr, bool speculatable_prefix)
+{
+    for (const anvil_instr_t *before = instr->parent->first; before != instr; before = before->next) {
+        if (speculatable_prefix ? before->op != ANVIL_OP_PHI && !anvil_opt_speculatable(before) : anvil_opt_may_leave(before))
+            return false;
+    }
+    return true;
+}
+
 /* Forgets what a module run learnt of its functions: the cycle marks and
  * the effects ruled out, which hold only for the bodies it optimized. */
 void anvil_opt_call_facts_clear(anvil_module_t *module);

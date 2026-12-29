@@ -1828,7 +1828,13 @@ static void test_licm_narrow_split(anvil_arch_t arch)
  * a register (no load or store left inside) and writes it back on the
  * exit where it stored.  A call that may touch memory, a store through a
  * pointer that may alias, or a cell only the body reaches with an unproven
- * range keep it in memory.  Allocation failure leaves valid IR. */
+ * range keep it in memory.  A load through a pointer that may alias, a
+ * call that only reads memory and may trap, or one that may trap and
+ * touches no memory leave the store in place and take the load out
+ * (variants 4 to 6); an observable call keeps both (7).  A cell only the
+ * body reaches is loaded ahead of the loop only where that cannot fault: a
+ * global declared elsewhere is promoted (9), a weak one, whose address may
+ * be null, is not (8).  Allocation failure leaves valid IR. */
 static bool run_promotion_case(anvil_arch_t arch, int variant, size_t allowance, bool *completed)
 {
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
@@ -1836,6 +1842,10 @@ static bool run_promotion_case(anvil_arch_t arch, int variant, size_t allowance,
     anvil_type_t *i32 = anvil_type_i32(ctx), *pointer = anvil_type_ptr(ctx, i32);
     anvil_value_t *total = anvil_module_add_global(module, "total", i32, ANVIL_LINK_INTERNAL);
     anvil_func_t *touch = anvil_func_declare(module, "touch", anvil_type_func(ctx, anvil_type_void(ctx), NULL, 0, false));
+    static const unsigned touch_effects[] = { ANVIL_EFFECT_ALL, ANVIL_EFFECT_ALL, ANVIL_EFFECT_ALL, ANVIL_EFFECT_ALL, ANVIL_EFFECT_ALL,
+                                              ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_MAY_TRAP, ANVIL_EFFECT_MAY_TRAP, ANVIL_EFFECT_OBSERVABLE,
+                                              ANVIL_EFFECT_ALL, ANVIL_EFFECT_ALL };
+    anvil_func_set_effects(touch, touch_effects[variant]);
     anvil_type_t *params[] = { i32, pointer };
     anvil_func_t *func = anvil_func_create(module, "accumulate", anvil_type_func(ctx, i32, params, 2, false), ANVIL_LINK_EXTERNAL);
     anvil_block_t *header = anvil_block_create(func, "header"), *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
@@ -1846,8 +1856,11 @@ static bool run_promotion_case(anvil_arch_t arch, int variant, size_t allowance,
     anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, i, anvil_func_get_param(func, 0), "more"), body, exit);
     anvil_set_insert_point(ctx, body);
     anvil_value_t *cell = variant == 3 ? anvil_func_get_param(func, 1) : total;
-    anvil_build_store(ctx, anvil_build_add(ctx, anvil_build_load(ctx, i32, cell, "old"), i, "new"), cell);
-    if (variant == 1)
+    if (variant >= 8)
+        cell = anvil_module_declare_global(module, "elsewhere", i32, variant == 8 ? ANVIL_LINK_WEAK : ANVIL_LINK_EXTERNAL);
+    anvil_value_t *step = variant == 4 ? anvil_build_add(ctx, i, anvil_build_load(ctx, i32, anvil_func_get_param(func, 1), "other"), "step") : i;
+    anvil_build_store(ctx, anvil_build_add(ctx, anvil_build_load(ctx, i32, cell, "old"), step, "new"), cell);
+    if (variant == 1 || (variant >= 5 && variant <= 7))
         anvil_build_call_checked(ctx, anvil_func_get_value(touch), NULL, 0, "call", &(anvil_value_t *){ NULL });
     if (variant == 2)
         anvil_build_store(ctx, i, anvil_func_get_param(func, 1));
@@ -1871,7 +1884,7 @@ static bool run_promotion_case(anvil_arch_t arch, int variant, size_t allowance,
         size_t inside = 0;
         for (anvil_instr_t *instr = body->first; instr; instr = instr->next)
             inside += (instr->op == ANVIL_OP_LOAD || instr->op == ANVIL_OP_STORE) && (instr->op == ANVIL_OP_LOAD ? instr->operands[0] : instr->operands[1]) == cell;
-        valid &= variant == 0 ? inside == 0 : inside == 2;
+        valid &= inside == (variant == 0 || variant == 9 ? 0u : variant >= 4 && variant <= 6 ? 1u : 2u);
         char *assembly = NULL;
         size_t length = 0;
         valid &= anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && length > 0;
@@ -1884,9 +1897,66 @@ static bool run_promotion_case(anvil_arch_t arch, int variant, size_t allowance,
     return valid;
 }
 
+/* do { guard(); s += *p; } while (++i < n), with guard only able to leave
+ * (a trap, an unwind, no return): where the call comes first the loop may
+ * never read *p, so its load stays in the loop (shape 0); read ahead of
+ * the call it is promoted, loaded once before the loop (1).  A division by
+ * a variable ahead of the load may trap as well and keeps it (2). */
+static void test_promotion_after_leaving_call(anvil_arch_t arch)
+{
+    static const unsigned leaving[] = { ANVIL_EFFECT_MAY_TRAP, ANVIL_EFFECT_MAY_UNWIND, ANVIL_EFFECT_MAY_NOT_RETURN };
+    for (int shape = 0; shape < 3; shape++) {
+        for (size_t effect = 0; effect < (shape == 2 ? 1 : sizeof(leaving) / sizeof(leaving[0])); effect++) {
+            anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
+            anvil_module_t *module = anvil_module_create(ctx, "leaving");
+            anvil_type_t *i32 = anvil_type_i32(ctx);
+            anvil_func_t *guard = anvil_func_declare(module, "guard", anvil_type_func(ctx, anvil_type_void(ctx), NULL, 0, false));
+            anvil_func_set_effects(guard, leaving[effect]);
+            anvil_type_t *params[] = { anvil_type_ptr(ctx, i32), i32 };
+            anvil_func_t *func = anvil_func_create(module, "sum", anvil_type_func(ctx, i32, params, 2, false), ANVIL_LINK_EXTERNAL);
+            anvil_value_t *p = anvil_func_get_param(func, 0), *n = anvil_func_get_param(func, 1);
+            anvil_block_t *entry = anvil_func_get_entry(func), *loop = anvil_block_create(func, "loop"), *exit = anvil_block_create(func, "exit");
+            anvil_set_insert_point(ctx, entry);
+            anvil_build_br(ctx, loop);
+            anvil_set_insert_point(ctx, loop);
+            anvil_value_t *i = anvil_build_phi(ctx, i32, "i"), *s = anvil_build_phi(ctx, i32, "s");
+            anvil_value_t *value = shape == 1 ? anvil_build_load(ctx, i32, p, "v") : NULL;
+            anvil_value_t *quotient = shape == 2 ? anvil_build_sdiv(ctx, n, i, "quotient") : NULL;
+            if (shape != 2)
+                anvil_build_call_checked(ctx, anvil_func_get_value(guard), NULL, 0, "call", &(anvil_value_t *){ NULL });
+            if (!value)
+                value = anvil_build_load(ctx, i32, p, "v");
+            anvil_value_t *added = anvil_build_add(ctx, s, quotient ? anvil_build_add(ctx, value, quotient, "both") : value, "added");
+            anvil_value_t *next = marked_no_wrap(anvil_build_add(ctx, i, anvil_const_i32(ctx, 1), "next"));
+            anvil_build_br_cond(ctx, anvil_build_cmp_lt(ctx, next, n, "more"), loop, exit);
+            anvil_phi_add_incoming(i, anvil_const_i32(ctx, 0), entry);
+            anvil_phi_add_incoming(i, next, loop);
+            anvil_phi_add_incoming(s, anvil_const_i32(ctx, 0), entry);
+            anvil_phi_add_incoming(s, added, loop);
+            anvil_set_insert_point(ctx, exit);
+            anvil_build_ret(ctx, added);
+            check(anvil_pass_licm(func) != ANVIL_PASS_RUN_ERROR, "LICM runs");
+            size_t ahead = 0;
+            for (anvil_instr_t *instr = entry->first; instr; instr = instr->next)
+                ahead += instr->op == ANVIL_OP_LOAD && instr->operands[0] == p;
+            char error[256] = { 0 };
+            bool valid = anvil_func_verify(func, error, sizeof(error)) && ahead == (shape == 1 ? 1u : 0u);
+            char *assembly = NULL;
+            size_t length = 0;
+            valid &= anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && length > 0;
+            free(assembly);
+            if (!valid)
+                fprintf(stderr, "leaving call: arch=%d shape=%d effect=%zu ahead=%zu error=%s\n", (int)arch, shape, effect, ahead, error);
+            check(valid, "a cell read only after what may leave is not loaded ahead of the loop");
+            anvil_module_destroy(module);
+            anvil_ctx_destroy(ctx);
+        }
+    }
+}
+
 static void test_promotion_of_cells(anvil_arch_t arch, bool sweep)
 {
-    for (int variant = 0; variant < 4; variant++) {
+    for (int variant = 0; variant < 10; variant++) {
         bool completed = false;
         for (size_t allowance = sweep && variant == 0 ? 0 : SIZE_MAX; !completed; allowance = allowance == SIZE_MAX ? SIZE_MAX : allowance + 1) {
             check(run_promotion_case(arch, variant, allowance, &completed), "LICM keeps a cell in a register only where nothing else may touch it");
@@ -2268,7 +2338,7 @@ int main(void)
     const anvil_arch_t targets[] = {
         ANVIL_ARCH_X86, ANVIL_ARCH_X86_64, ANVIL_ARCH_ARM64,
         ANVIL_ARCH_PPC32, ANVIL_ARCH_PPC64, ANVIL_ARCH_PPC64LE,
-        ANVIL_ARCH_S370, ANVIL_ARCH_S370_XA, ANVIL_ARCH_S390, ANVIL_ARCH_ZARCH,
+        ANVIL_ARCH_S370, ANVIL_ARCH_S370_XA, ANVIL_ARCH_S390, ANVIL_ARCH_ZARCH, ANVIL_ARCH_M68K,
     };
     for (size_t index = 0; index < sizeof(targets) / sizeof(targets[0]); index++)
     {
@@ -2300,6 +2370,7 @@ int main(void)
         test_licm_speculation(targets[index]);
         test_licm_narrow_split(targets[index]);
         test_promotion_of_cells(targets[index], false);
+        test_promotion_after_leaving_call(targets[index]);
         test_promotion_shapes(targets[index]);
         test_read_only_promotion(targets[index]);
         test_identified_objects(targets[index]);

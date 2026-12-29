@@ -252,12 +252,7 @@ static bool hoistable(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *l
         return false;
     if (!anvil_opt_call_kept(instr))
         return true;
-    if (instr->parent != cfg->blocks[loops->loops[loop].header])
-        return false;
-    for (const anvil_instr_t *before = instr->prev; before; before = before->prev)
-        if (before->op != ANVIL_OP_PHI && !anvil_opt_speculatable(before))
-            return false;
-    return true;
+    return instr->parent == cfg->blocks[loops->loops[loop].header] && anvil_opt_runs_from_block_start(instr, true);
 }
 
 static bool has_hoistable_root(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis_t *loops, size_t loop, size_t pointer_bits, readers_t *readers)
@@ -304,16 +299,20 @@ static anvil_value_t *access_address(const anvil_instr_t *access)
 
 
 /* Scalar promotion: a cell the loop reaches through one invariant address
- * and nothing else in the loop may touch lives in a register.  Its value
- * goes to a stack slot, loaded before the loop and, if the loop stores it,
- * written back on each exit where a store happened (a flag slot: a store
- * the program did not make would be a data race); mem2reg then makes the
- * slots values.  The loop's calls have no escaping effect
- * (ANVIL_OPT_CALL_ESCAPES), and none may write the cell, nor read it when
- * the loop stores it (anvil_memory_call_touches); the loop has no atomic or
- * volatile access; the load before the loop cannot fault, as the
- * header (run on every entry) accesses the cell or its range is a known
- * object's. */
+ * lives in a register.  Its value goes to a stack slot, loaded before the
+ * loop; mem2reg then makes the slots values.  Written back: when nothing
+ * else in the loop may read or write the cell and no call has an escaping
+ * effect (ANVIL_OPT_CALL_ESCAPES), the loop's stores go to the slot and
+ * each exit where a store happened writes it back (a flag slot: a store
+ * the program did not make would be a data race).  In place: when nothing
+ * else may write it (an observable call may synchronize with a write
+ * elsewhere), its loads read the slot and its stores stay, each also
+ * written to the slot, so memory holds the cell's value wherever the loop
+ * leaves or another access reads it.  The loop has no atomic or volatile
+ * access; the load before the loop cannot fault (anvil_memory_cannot_fault),
+ * or it runs where the header (run on every entry) accesses the cell
+ * whenever the header starts (anvil_opt_runs_from_block_start: nothing
+ * ahead of the access there may leave, anvil_opt_may_leave). */
 typedef struct {
     anvil_instr_t *accesses[PROMOTE_ACCESS_LIMIT];
     bool group[PROMOTE_ACCESS_LIMIT];
@@ -321,6 +320,7 @@ typedef struct {
     anvil_value_t *address;
     anvil_type_t *type;
     bool stored;
+    bool in_place;
     anvil_instr_t *template_load, *template_store;
     size_t from[PROMOTE_EXIT_LIMIT], to[PROMOTE_EXIT_LIMIT], exits;
 } promotion_plan;
@@ -336,16 +336,17 @@ static bool plan_promotion(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis
      * predecessors; a loop headed by the entry has no preheader. */
     if (header == cfg->entry || cfg->predecessor_offsets[cfg->entry + 1] != cfg->predecessor_offsets[cfg->entry])
         return false;
+    bool escapes = false;
     for (size_t block = 0; block < cfg->count; block++)
     {
         if (!anvil_loop_contains(loops, loop, block))
             continue;
         for (anvil_instr_t *instr = cfg->blocks[block]->first; instr; instr = instr->next)
         {
-            if (anvil_op_is_atomic(instr->op) || instr->memory_access.is_volatile || instr->op == ANVIL_OP_VA_START ||
-                (instr->op == ANVIL_OP_CALL && (anvil_opt_call_effects(instr) & ANVIL_OPT_CALL_ESCAPES)))
+            if (anvil_op_is_atomic(instr->op) || instr->memory_access.is_volatile || instr->op == ANVIL_OP_VA_START)
                 return false;
-            bool touches = (instr->op == ANVIL_OP_CALL && (anvil_opt_call_effects(instr) & (ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_WRITE_MEMORY))) ||
+            escapes |= instr->op == ANVIL_OP_CALL && (anvil_opt_call_effects(instr) & ANVIL_OPT_CALL_ESCAPES);
+            bool touches = (instr->op == ANVIL_OP_CALL && (anvil_opt_call_effects(instr) & (ANVIL_EFFECT_READ_MEMORY | ANVIL_EFFECT_WRITE_MEMORY | ANVIL_EFFECT_OBSERVABLE))) ||
                            anvil_op_is_mem(instr->op) || anvil_op_is_masked_access(instr->op);
             if (!touches && instr->op != ANVIL_OP_LOAD && (instr->op != ANVIL_OP_STORE || instr->num_operands != 2))
                 continue;
@@ -368,7 +369,7 @@ static bool plan_promotion(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis
             (definition != SIZE_MAX && (anvil_loop_contains(loops, loop, definition) || !anvil_opt_cfg_dominates(cfg, definition, header))) ||
             (address->kind == ANVIL_VAL_INSTR && address->data.instr->op == ANVIL_OP_ALLOCA))
             continue;
-        bool valid = true, safe = false;
+        bool safe = false;
         plan->address = address;
         plan->type = type;
         plan->stored = false;
@@ -384,7 +385,7 @@ static bool plan_promotion(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis
             if (plan->group[other])
             {
                 plan->stored |= access->op == ANVIL_OP_STORE;
-                safe |= anvil_opt_cfg_index(cfg, access->parent) == header;
+                safe |= anvil_opt_cfg_index(cfg, access->parent) == header && anvil_opt_runs_from_block_start(access, false);
                 if (access->op == ANVIL_OP_LOAD && !plan->template_load)
                     plan->template_load = access;
                 if (access->op == ANVIL_OP_STORE && !plan->template_store)
@@ -398,23 +399,26 @@ static bool plan_promotion(const anvil_opt_cfg_t *cfg, const anvil_loop_analysis
         /* Another access that may overlap the cell conflicts when one side
          * writes: two reads of the same memory never do.  Alias classes
          * separate a store from a later load only (anvil_alias_class_t), so
-         * they never let a store of the cell pass another store. */
-        for (size_t other = 0; other < plan->count && valid; other++)
+         * they never let a store of the cell pass another store: a
+         * write-back moves the loop's stores, in place they stay. */
+        bool write_back = plan->stored && !escapes, in_place = plan->template_load != NULL;
+        for (size_t other = 0; other < plan->count && (write_back || in_place); other++)
         {
             const anvil_instr_t *access = plan->accesses[other];
-            valid = plan->group[other] ||
-                    (!anvil_memory_instr_touches(access, address, size, plan->stored ? NULL : cell_class, ANVIL_MEMORY_WRITES, 0) &&
-                     (!plan->stored || !anvil_memory_instr_touches(access, address, size, cell_class, ANVIL_MEMORY_READS, 0)));
+            if (plan->group[other])
+                continue;
+            write_back = write_back && !anvil_memory_instr_touches(access, address, size, NULL, ANVIL_MEMORY_WRITES, 0) &&
+                         !anvil_memory_instr_touches(access, address, size, cell_class, ANVIL_MEMORY_READS, 0);
+            in_place = in_place && !anvil_memory_instr_touches(access, address, size, cell_class, ANVIL_MEMORY_WRITES, ANVIL_EFFECT_OBSERVABLE);
         }
-        const anvil_value_t *object;
-        size_t offset;
-        if (!valid || (!safe && !anvil_memory_bounded_range(address, size, &object, &offset)))
+        plan->in_place = !write_back;
+        if ((!write_back && !in_place) || (!safe && !anvil_memory_cannot_fault(address, size)))
             continue;
 
         /* The loop's exit edges, where a stored cell is written back. */
         plan->exits = 0;
         bool fits = true;
-        for (size_t block = 0; block < cfg->count && fits && plan->stored; block++)
+        for (size_t block = 0; block < cfg->count && fits && !plan->in_place; block++)
         {
             if (!anvil_loop_contains(loops, loop, block))
                 continue;
@@ -453,11 +457,12 @@ static anvil_pass_result_t promote_memory(anvil_ctx_t *ctx, anvil_func_t *func, 
     anvil_type_t *pointer = anvil_type_ptr(ctx, type), *flag_type = anvil_type_i1(ctx), *flag_pointer = anvil_type_ptr(ctx, flag_type);
     anvil_value_t *yes = anvil_const_i1(ctx, true), *no = anvil_const_i1(ctx, false);
     anvil_instr_t *slot = pointer ? anvil_instr_create(ctx, ANVIL_OP_ALLOCA, pointer, "promoted.slot") : NULL;
-    anvil_instr_t *flag = plan.stored && flag_pointer ? anvil_instr_create(ctx, ANVIL_OP_ALLOCA, flag_pointer, "promoted.stored") : NULL;
+    bool write_back = !plan.in_place;
+    anvil_instr_t *flag = write_back && flag_pointer ? anvil_instr_create(ctx, ANVIL_OP_ALLOCA, flag_pointer, "promoted.stored") : NULL;
     anvil_instr_t *initial = anvil_opt_make_instr(ctx, ANVIL_OP_LOAD, type, address, NULL, "promoted");
     anvil_instr_t *keep = slot && initial ? anvil_opt_make_instr(ctx, ANVIL_OP_STORE, ctx->type_void, initial->result, slot->result, NULL) : NULL;
     anvil_instr_t *clear = flag && no ? anvil_opt_make_instr(ctx, ANVIL_OP_STORE, ctx->type_void, no, flag->result, NULL) : NULL;
-    if (!keep || (plan.stored && (!clear || !yes)) || (plan.template_load && !anvil_instr_copy_attributes(initial, plan.template_load)))
+    if (!keep || (write_back && (!clear || !yes)) || (plan.template_load && !anvil_instr_copy_attributes(initial, plan.template_load)))
         return ANVIL_PASS_RUN_ERROR;
     /* The preheader's load may run where the loop's would not: no store
      * order makes its alias class's promise there (anvil_alias_class_t). */
@@ -466,11 +471,17 @@ static anvil_pass_result_t promote_memory(anvil_ctx_t *ctx, anvil_func_t *func, 
     /* A write-back stands for whichever of the cell's stores ran last: it
      * keeps their alias class only when they all share one. */
     const anvil_alias_class_t *written = plan.template_store ? plan.template_store->memory_access.alias_class : NULL;
+    /* Each of the cell's stores marks the flag, or in place also writes the slot. */
     for (size_t index = 0; index < plan.count && plan.stored; index++)
     {
-        if (plan.group[index] && plan.accesses[index]->op == ANVIL_OP_STORE && plan.accesses[index]->memory_access.alias_class != written)
+        anvil_instr_t *access = plan.accesses[index];
+        if (!plan.group[index] || access->op != ANVIL_OP_STORE)
+            continue;
+        if (access->memory_access.alias_class != written)
             written = NULL;
-        if (plan.group[index] && plan.accesses[index]->op == ANVIL_OP_STORE && !(marks[index] = anvil_opt_make_instr(ctx, ANVIL_OP_STORE, ctx->type_void, yes, flag->result, NULL)))
+        marks[index] = write_back ? anvil_opt_make_instr(ctx, ANVIL_OP_STORE, ctx->type_void, yes, flag->result, NULL)
+                                  : anvil_opt_make_instr(ctx, ANVIL_OP_STORE, ctx->type_void, access->operands[0], slot->result, NULL);
+        if (!marks[index])
             return ANVIL_PASS_RUN_ERROR;
     }
     /* Each exit edge: test the flag, write back where a store happened. */
@@ -521,7 +532,8 @@ static anvil_pass_result_t promote_memory(anvil_ctx_t *ctx, anvil_func_t *func, 
             access->operands[0] = slot->result;
             continue;
         }
-        access->operands[1] = slot->result;
+        if (write_back)
+            access->operands[1] = slot->result;
         marks[index]->loc = access->loc;
         if (access->next)
             anvil_opt_insert_before(access->next, marks[index]);

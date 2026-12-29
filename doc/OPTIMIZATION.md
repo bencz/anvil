@@ -671,24 +671,40 @@ inner loop's preheader, `gep (gep X, k), start`, takes its invariant start
 once before the outer loop; DCE then drops what it leaves unread.
 
 Scalar promotion: a cell the loop reaches through one address from outside
-it lives in a register when no other access in the loop may touch it
-(`anvil_memory_alias` says NO, or the alias classes do for a store and a
-load, never for two stores), or, for a cell the loop only reads, when the
-others that may touch it only read too (`for (i = 0; i < *n; i++) s += a[i]`
-loads `*n` once). The load before the loop takes no alias class (it may run
-where the loop's would not), and a write-back keeps the class of the cell's
-stores only when they all share one. Its type is one mem2reg keeps in values
-(`anvil_opt_scalar_type`). The loop's calls may not trap, unwind, fail to
-return or be observable (`ANVIL_OPT_CALL_ESCAPES`), none may write the cell,
-nor read it when the loop stores it (`anvil_memory_call_touches`); the loop
-has no atomic or volatile access; the entry block
-must have no predecessors (mem2reg's condition) and not head the loop. Loading the cell
-before the loop must not fault, so the header (run on every entry) accesses
-it, or its range lies inside a known object. Its value goes to a stack slot:
-loaded in the preheader, read and written in the loop. If the loop stores it,
-a flag records the store, and each exit edge writes the value back only when
-the flag is set, as a store the program did not make would be a data race.
-mem2reg then turns both slots into values. It runs, with copy propagation,
+it lives in a register, in one of two ways (`anvil_memory_instr_touches`
+decides what the other accesses of the loop may touch):
+
+- written back: no other access may read or write it (`anvil_memory_alias`
+  says NO, or the alias classes do for a store and a later load, never for
+  two stores), and no call may trap, unwind, fail to return or be observable
+  (`ANVIL_OPT_CALL_ESCAPES`). The loop's stores go to a stack slot; a flag
+  records a store, and each exit edge writes the value back only when the
+  flag is set, as a store the program did not make would be a data race.
+- in place: no other access may write it, with the classes for the cell's
+  loads, and no call is observable (it may synchronize with a write
+  elsewhere). The loop's loads read the slot; its stores stay where they
+  are and write the slot as well, so memory holds the cell's value wherever
+  the loop leaves or another access reads it, and a trap or a call that
+  does not return sees it too. A cell the loop only reads takes this way
+  (`for (i = 0; i < *n; i++) s += a[i]` loads `*n` once), and so does one
+  that loads and stores beside a read that may overlap it (a counter
+  `hits++` beside `data[i]`), as clang's promotion keeps the store.
+
+The load before the loop takes no alias class (it may run where the loop's
+would not), and a write-back keeps the class of the cell's stores only when
+they all share one. Its type is one mem2reg keeps in values
+(`anvil_opt_scalar_type`). The loop has no atomic or volatile access; the
+entry block must have no predecessors (mem2reg's condition) and not head the
+loop. Loading the cell before the loop must not fault: its range lies inside
+a known object other than a weak declaration, whose address may be null
+(`anvil_memory_cannot_fault`), or the header (run on every entry) accesses
+it whenever the header starts (`anvil_opt_runs_from_block_start`, shared
+with load elimination: nothing ahead of the access may leave the function,
+`anvil_opt_may_leave`, as a call that may trap, unwind or not return, a
+fault, a trap or a stack allocation does; with `guard(); s += *p;` or
+`d = a / b; s += *p;` the program may leave before reading `*p`, so the load
+stays in the loop). Its value goes to the slot, loaded in the preheader;
+mem2reg then turns the slots into values. It runs, with copy propagation,
 right after each promotion, so an enclosing loop sees the cell's accesses
 around the inner loop as its own in the same run. A cell that only the body
 reaches (`for (...) *p += x;` through a pointer) is not promoted: that would

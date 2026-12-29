@@ -641,12 +641,7 @@ static bool merge_pays(load_elim_t *pass, size_t origin, const anvil_instr_t *ad
  * block may trap or leave, unless the address cannot fault. */
 static bool load_runs_after(const anvil_instr_t *load)
 {
-    if (anvil_memory_cannot_fault(load->operands[0], load->result->type->size))
-        return true;
-    for (const anvil_instr_t *instr = load->parent->first; instr != load; instr = instr->next)
-        if (anvil_opt_may_leave(instr))
-            return false;
-    return true;
+    return anvil_memory_cannot_fault(load->operands[0], load->result->type->size) || anvil_opt_runs_from_block_start(load, false);
 }
 
 /* Frees the instructions the search made and did not link, newest first,
