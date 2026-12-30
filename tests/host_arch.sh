@@ -48,7 +48,7 @@ host_runs() {
 }
 
 # host_native_runtimes: the runtime generators' targets (tests/target_name.h)
-# the host runs natively, one a line followed by the host C compiler's flags
+# the host runs natively, one per line, followed by the host C compiler's flags
 # that build their programs: the host's own target, then i386 on an x86-64
 # host (host_runs x86); nothing on a host ANVIL has no target for.
 host_native_runtimes() {

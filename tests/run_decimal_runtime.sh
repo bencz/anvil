@@ -157,7 +157,7 @@ windows() {
 }
 
 run_all() {
-    # The host runs its own target and, on x86-64, i386 natively (tests/host_arch.sh).
+    # The targets the host runs natively (host_native_runtimes).
     [ -n "$host_runtime_target" ] || echo "decimal host ${level:--O0}: skipped (no ANVIL target for this host)"
     while read -r target flags; do
         [ -n "$target" ] && native "$target" $flags < /dev/null

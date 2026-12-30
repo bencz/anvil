@@ -53,12 +53,17 @@ def chain(path, start):
 
 
 def preprocess(triple, flags, text):
-    """The non-blank lines clang's preprocessor makes of `text` for `triple`, or None when it has no such target."""
+    """The non-blank lines clang's preprocessor makes of `text` for `triple`, or None when it fails."""
     result = subprocess.run(["clang", "--target=" + triple, *flags, "-E", "-P", "-x", "c", "-"], input=text,
                             capture_output=True, text=True)
     if result.returncode != 0:
         return None
     return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
+def has_target(triple, flags):
+    """Whether clang preprocesses for `triple` at all (an empty file, none of the copies)."""
+    return preprocess(triple, flags, "") is not None
 
 
 def main():
@@ -73,14 +78,14 @@ def main():
     checked = 0
     for triple, flags, expected in HOSTS:
         label = " ".join([triple, *flags])
-        names = preprocess(triple, flags, header)
-        if names is None:
+        if not has_target(triple, flags):
             print("[skip] host conditions for %s: clang has no such target" % label)
             continue
+        names = preprocess(triple, flags, header)
         windows = preprocess(triple, flags, "_WIN32\n") != ["_WIN32"]
         mcc = preprocess(triple, flags, mcc_windows if windows else mcc_posix)
         cob = preprocess(triple, flags, cobcy)
-        found = names[-1].strip('"')
+        found = names[-1].strip('"') if names else "?"
         mcc_name = mcc[-1].removeprefix("MCC_ARCH_").lower() if mcc else "?"
         mcc_name = "" if mcc_name == "count" else mcc_name
         cob_match = re.search(r'return "([a-z0-9_]+)";', " ".join(cob or []))
@@ -91,6 +96,9 @@ def main():
             print("%s: host_target.h '%s', MCC '%s', cobcy '%s'; expected '%s' (cobcy '%s')" %
                   (label, found, mcc_name, cob_name, expected, cob_expected))
             failed = 1
+    if checked == 0:
+        print("Host conditions: clang preprocesses for none of the listed hosts")
+        return 1
     print("Host conditions: %d hosts checked, the three copies %s" % (checked, "differ" if failed else "agree"))
     return failed
 

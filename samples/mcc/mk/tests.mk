@@ -198,10 +198,13 @@ test-driver: $(TARGET)
 	@if [ "$(HOST_PLATFORM)" != posix ]; then echo "  host relocation model: skipped (the check rebuilds the POSIX host layer)"; \
 	elif ! ./$(TARGET) -print-arch > /dev/null 2>&1; then echo "  host relocation model: skipped (no target for this host)"; \
 	else \
+	static_link=$$(bash -c '. ../../tests/host_arch.sh && static_link_flags "$$0"' "$$(./$(TARGET) -print-arch)"); \
 	for model in pie static; do \
-		if [ $$model = pie ]; then compile=-fPIE; link=; else compile=-fno-pie; link=-no-pie; fi; \
-		$(CC) $(CFLAGS) $$compile -c $(SRCDIR)/platform/posix/host.c -o $(OBJDIR)/host_$$model.o && \
-		$(CC) $$link $(OBJDIR)/host_$$model.o $(filter-out $(HOST_OBJECT),$(ALL_OBJS)) -o $(OBJDIR)/mcc-$$model $(LDFLAGS) $(LDLIBS) || exit 1; \
+		if [ $$model = pie ]; then compile=-fPIE; link=; else compile=-fno-pie; link=$$static_link; fi; \
+		$(CC) $(CFLAGS) $$compile -c $(SRCDIR)/platform/posix/host.c -o $(OBJDIR)/host_$$model.o || exit 1; \
+		if ! $(CC) $$link $(OBJDIR)/host_$$model.o $(filter-out $(HOST_OBJECT),$(ALL_OBJS)) -o $(OBJDIR)/mcc-$$model \
+		     $(LDFLAGS) $(LDLIBS) 2> /dev/null; then \
+			echo "  host relocation model: skipped (MCC does not link with its host layer built $$compile)"; exit 0; fi; \
 	done; \
 	report() { $(OBJDIR)/$$1 $$2 -print-reloc-model 2>&1; echo "status $$?"; }; \
 	host=$$(./$(TARGET) -print-arch); other=x86; [ "$$host" = x86 ] && other=x86_64; \

@@ -6,12 +6,13 @@
 # --pie's code beside a position-independent reference (-fPIE), its default
 # code beside a position-dependent one (-fno-pie).  The rare kernel calls a
 # function of its driver, a call whose form follows the model on x86-64.
-# One run of that kernel on the host (tests/host_arch.sh), measuring nothing
-# (run.sh --check).
+# That kernel runs once beside each reference on the host (tests/host_arch.sh),
+# measuring nothing (run.sh --check), with clang as the reference compiler.
+# BUILD_DIR: the build directory, as the Makefile names it (default build).
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/tests/host_arch.sh"
-GEN="$ROOT/build/bench_ir/anvil-bench-gen"
+GEN="$ROOT/${BUILD_DIR:-build}/bench_ir/anvil-bench-gen"
 make -s -C "$ROOT" bench-ir > /dev/null || exit 1
 tmpdir="$(mktemp -d /tmp/anvil-bench-reloc.XXXXXX)"
 trap 'rm -rf "$tmpdir"' EXIT
@@ -33,16 +34,25 @@ done
 
 if [ -z "$host_arch" ] || ! "$GEN" rare /dev/null --arch="$host_arch" -O2 --print-reloc-model > /dev/null 2>&1; then
     echo "bench/ir relocation model on the host: skipped (no bench/ir target for this host)"
+elif ! command -v clang > /dev/null 2>&1; then
+    echo "bench/ir relocation model on the host: skipped (clang unavailable)"
 else
+    # run.sh names the generator's flags (its CPU model for the target among
+    # them): --pie exactly beside the position-independent reference, and the
+    # kernel's code is the code of those flags.
     for ref in -fPIE -fno-pie; do
-        flags=(--arch="$host_arch" -O2)
-        [ "$ref" = -fPIE ] && flags+=(--pie)
-        "$GEN" rare "$tmpdir/expected.s" "${flags[@]}" || exit 1
-        if ! bash "$ROOT/bench/ir/run.sh" --check --ref-cflags="$ref" --asm="$tmpdir/asm" rare > "$tmpdir/run.log" 2>&1; then
+        if ! bash "$ROOT/bench/ir/run.sh" --check --cc=clang --ref-cflags="$ref" --asm="$tmpdir/asm" rare > "$tmpdir/run.log" 2>&1; then
             cat "$tmpdir/run.log"
             check "run.sh --ref-cflags=$ref" failed passed
             continue
         fi
+        read -r -a flags <<< "$(sed -n 's/^kernels: anvil-bench-gen KERNEL OUT.s //p' "$tmpdir/run.log")"
+        pie=no
+        [[ " ${flags[*]} " == *" --pie "* ]] && pie=yes
+        expected=no
+        [ "$ref" = -fPIE ] && expected=yes
+        check "run.sh --ref-cflags=$ref, --pie" "$pie" "$expected"
+        "$GEN" rare "$tmpdir/expected.s" ${flags[@]+"${flags[@]}"} || exit 1
         cmp -s "$tmpdir/expected.s" "$tmpdir/asm/$host_arch/rare.anvil.s" ||
             check "run.sh --ref-cflags=$ref" "other code" "anvil-bench-gen ${flags[*]}'s"
     done

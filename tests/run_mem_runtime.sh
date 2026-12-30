@@ -152,7 +152,7 @@ gnu_emulated() {    # label target cpu triple qemu-name qemu-model soft-float gc
     report "$label" $?
 }
 
-# The host runs its own target and, on x86-64, i386 natively (tests/host_arch.sh).
+# The targets the host runs natively (host_native_runtimes).
 # The lowering for accesses aligned to 4 and to 8 (no target needs them yet) runs on x86, where misaligned ones work,
 # and is checked by the CPU where every access it makes is of at most that many bytes (EFLAGS.AC: the 486's are at
 # most 4, x86-64's scalars at most 8).  The 386 has no vector unit: its accesses stop at 4 bytes below an alignment of 8.

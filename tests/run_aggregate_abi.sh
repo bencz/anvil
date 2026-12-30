@@ -135,7 +135,7 @@ gnu_emulated() {    # target triple qemu-name qemu-model soft-float gcc-flags...
 }
 
 for opt in "" -O2; do
-    # The host runs its own target and, on x86-64, i386 natively (tests/host_arch.sh).
+    # The targets the host runs natively (host_native_runtimes).
     [ -n "$host_runtime_target" ] || echo "aggregate ABI host: skipped (no ANVIL target for this host)"
     while read -r target flags; do
         [ -n "$target" ] || continue

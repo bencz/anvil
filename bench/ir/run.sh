@@ -41,7 +41,7 @@
 #
 # --check builds and runs each program once and compares their outputs,
 # measuring nothing (a functional check, for a machine that must not be
-# timed).
+# timed); it prints the generator's flags first.
 #
 # Usage: bench/ir/run.sh [--arch=x86_64|x86|arm64|ppc64|ppc64le|ppc32|s390x|m68k (default: the host's)] [--cpu=NAME] [--qemu-cpu=NAME]
 #                        [--ref-cflags=FLAGS] [--runner=CMD] [--opt=-O2] [--runs=3] [--cc=clang] [--asm=DIR] [--insns] [--intrinsics] [--check]
@@ -156,7 +156,7 @@ elif [ -n "$QEMU" ]; then
 fi
 
 make -s -C "$ROOT" bench-ir >/dev/null
-GEN="$ROOT/build/bench_ir/anvil-bench-gen"
+GEN="$ROOT/${BUILD_DIR:-build}/bench_ir/anvil-bench-gen"
 WORK="$(mktemp -d /tmp/anvil-bench-ir.XXXXXX)"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -240,6 +240,7 @@ REPORT=$MODE
 [ "$HOST_INSNS" = 1 ] && REPORT=count
 [ "$CHECK" = 1 ] && REPORT=check
 if [ "$REPORT" = check ]; then
+    echo "kernels: anvil-bench-gen KERNEL OUT.s ${GEN_FLAGS[*]}"
     printf "%-13s %s\n" kernel output
 elif [ "$REPORT" = time ]; then
     printf "%-13s %10s %10s %7s\n" kernel "$CC(ms)" "anvil(ms)" ratio
