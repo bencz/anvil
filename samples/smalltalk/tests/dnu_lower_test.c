@@ -272,21 +272,30 @@ int main(void)
           == ST_SELECTOR_OK && selector_id == 3u);
     CHECK(st_selector_table_freeze(&selectors));
 
-    lowered_t host = {0};
+    lowered_t x86 = {0};
     CHECK(lower_target(
-        st_test_exec_arch(), &graph, method, &selectors, &host));
-    if (host.assembly != NULL) {
-        CHECK(execute_on_host(&host));
-    }
+        ANVIL_ARCH_X86_64, &graph, method, &selectors, &x86));
     lowered_t arm = {0};
     CHECK(lower_target(
         ANVIL_ARCH_ARM64, &graph, method, &selectors, &arm));
-    CHECK(arm.root_capacity == host.root_capacity);
-    CHECK(arm.safepoint_count == host.safepoint_count);
+    CHECK(arm.root_capacity == x86.root_capacity);
+    CHECK(arm.safepoint_count == x86.safepoint_count);
     if (arm.assembly != NULL) {
         CHECK(st_test_cross_assemble(arm.assembly, "aarch64-linux-gnu"));
     }
 
+    lowered_t host = {0};
+    if (ST_TEST_HOST_RUNS) {
+        CHECK(lower_target(
+            ST_TEST_HOST_ARCH, &graph, method, &selectors, &host));
+        CHECK(host.root_capacity == x86.root_capacity);
+        CHECK(host.safepoint_count == x86.safepoint_count);
+    }
+    if (!ST_TEST_HOST_RUNS || host.assembly != NULL) {
+        CHECK(execute_on_host(&host));
+    }
+
+    free(x86.assembly);
     free(host.assembly);
     free(arm.assembly);
     st_selector_table_destroy(&selectors);

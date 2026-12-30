@@ -273,16 +273,14 @@ int main(void)
           binding->primitive->implementation_kind ==
               ST_PRIMITIVE_RUNTIME_CONTROL_SYMBOL);
 
-    char *host_assembly = NULL;
-    uint32_t host_roots = 0u;
-    uint32_t host_safepoints = 0u;
+    char *x86_assembly = NULL;
+    uint32_t x86_roots = 0u;
+    uint32_t x86_safepoints = 0u;
     CHECK(lower_for_target(
-        st_test_exec_arch(), &graph, method, binding,
-        &host_assembly, &host_roots, &host_safepoints));
-    CHECK(host_safepoints == 2u);
-    if (host_assembly != NULL)
-        CHECK(execute_on_host(host_assembly, host_roots));
-    free(host_assembly);
+        ANVIL_ARCH_X86_64, &graph, method, binding,
+        &x86_assembly, &x86_roots, &x86_safepoints));
+    CHECK(x86_safepoints == 2u);
+    free(x86_assembly);
 
     char *arm_assembly = NULL;
     uint32_t arm_roots = 0u;
@@ -290,10 +288,23 @@ int main(void)
     CHECK(lower_for_target(
         ANVIL_ARCH_ARM64, &graph, method, binding,
         &arm_assembly, &arm_roots, &arm_safepoints));
-    CHECK(arm_roots == host_roots && arm_safepoints == host_safepoints);
+    CHECK(arm_roots == x86_roots && arm_safepoints == x86_safepoints);
     if (arm_assembly != NULL)
         CHECK(st_test_cross_assemble(arm_assembly, "aarch64-linux-gnu"));
     free(arm_assembly);
+
+    char *host_assembly = NULL;
+    uint32_t host_roots = 0u;
+    uint32_t host_safepoints = 0u;
+    if (ST_TEST_HOST_RUNS) {
+        CHECK(lower_for_target(
+            ST_TEST_HOST_ARCH, &graph, method, binding,
+            &host_assembly, &host_roots, &host_safepoints));
+        CHECK(host_roots == x86_roots && host_safepoints == x86_safepoints);
+    }
+    if (!ST_TEST_HOST_RUNS || host_assembly != NULL)
+        CHECK(execute_on_host(host_assembly, host_roots));
+    free(host_assembly);
 
     st_primitive_result_destroy(&primitives);
     st_primitive_catalog_destroy(&catalog);

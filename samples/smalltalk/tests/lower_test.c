@@ -2689,781 +2689,790 @@ int main(void)
                    "selector test table is incomplete");
     _Static_assert(ARRAY_COUNT(symbols) == EXECUTED_METHOD_COUNT,
                    "symbol test table is incomplete");
-    compiled_t compiled[EXECUTED_METHOD_COUNT];
-    memset(compiled, 0, sizeof(compiled));
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(st_test_exec_arch(), NULL);
-    CHECK(ctx != NULL);
-    size_t compiled_count = 0u;
-    if (ctx) {
-        for (size_t index = 0u; index < EXECUTED_METHOD_COUNT; index++) {
-            if (!compile_method(ctx, &graph, classes[index], selectors[index],
-                                symbols[index], NULL, NULL,
-                                &compiled[index])) break;
-            compiled_count++;
-        }
-        CHECK(compiled_count == EXECUTED_METHOD_COUNT);
-        if (compiled_count == EXECUTED_METHOD_COUNT) {
-            CHECK(anvil_type_size(compiled[0].result.frame_type)
-                  == sizeof(StFrame));
-            CHECK(anvil_type_struct_field_offset(
-                      compiled[0].result.frame_type,
-                      ST_FRAME_RECEIVER_FIELD) == offsetof(StFrame, receiver));
-            CHECK(anvil_type_struct_field_offset(
-                      compiled[0].result.frame_type,
-                      ST_FRAME_SAFEPOINT_FIELD) == offsetof(StFrame,
-                                                             safepoint_id));
-            CHECK(anvil_type_func_cc_value(compiled[0].result.method_type)
-                  == ANVIL_CC_SYSV);
-            CHECK(compiled[7].result.function->num_blocks >= 4u);
-            CHECK(function_has_op(compiled[7].result.function, ANVIL_OP_PHI));
-            CHECK(compiled[8].result.function->num_blocks >= 4u);
-            CHECK(function_has_op(compiled[8].result.function, ANVIL_OP_PHI));
-            execute_host_methods(compiled, compiled_count);
-        }
-    }
-    for (size_t index = 0u; index < compiled_count; index++)
-        compiled_destroy(&compiled[index]);
-
-    if (ctx) {
-        compiled_t caller;
-        compiled_t nlr_callee;
-        compiled_t super_send;
-        const st_class_graph_method_t *super_method = find_method(
-            &graph, "Probe", "superSend");
-        CHECK(compile_method(ctx, &graph, "Probe", "general",
-                             "st_Probe_general", &send_selectors, NULL,
-                             &caller));
-        CHECK(compile_method(ctx, &graph, "Probe", "nlrSend:",
-                             "st_Probe_nlrSend", &send_selectors,
-                             NULL, &nlr_callee));
-        CHECK(compile_method(ctx, &graph, "Probe", "superSend",
-                             "st_Probe_superSend", &send_selectors,
-                             NULL, &super_send));
-        if (caller.result.module && nlr_callee.result.module)
-            execute_host_general_send(&caller, &nlr_callee, and_id);
-        if (super_send.result.module && super_method) {
-            CHECK(super_send.result.send_site_count == 1u);
-            CHECK(first_site_has_lexical_owner(&super_send,
-                                               super_method->owner));
-        }
-        compiled_destroy(&caller);
-        compiled_destroy(&nlr_callee);
-        compiled_destroy(&super_send);
-
-        compiled_t cascade_code;
-        CHECK(compile_method(ctx, &graph, "Probe", "cascade",
-                             "st_Probe_cascade", &send_selectors, NULL,
-                             &cascade_code));
-        CHECK(cascade_code.result.module != NULL
-              && cascade_code.result.function != NULL);
-        CHECK(cascade_code.result.send_site_count == 2u);
-        CHECK(cascade_code.result.safepoint_count == 3u
-              && cascade_code.result.root_map_count == 3u);
-        CHECK(cascade_code.result.required_root_capacity == 4u);
-        if (cascade_code.result.module != NULL && cascade_code.assembly != NULL)
-            execute_host_cascade(&cascade_code, yourself_id);
-        compiled_destroy(&cascade_code);
-
-        {
-            const st_class_graph_method_t *literal_method = find_method(
-                &graph, "Probe", "twoStrings");
-            st_sema_result_t literal_sema;
-            st_lower_result_t literal_result;
-            st_lower_options_t literal_options = {
-                .symbol_name = "st_Probe_twoStrings",
-                .linkage = ANVIL_LINK_EXTERNAL,
-                .literal_base_index = 41u
-            };
-            CHECK(analyze(&graph, literal_method, &literal_sema));
-            st_lower_result_init(&literal_result);
-            CHECK(st_lower_method(
-                      &literal_result, ctx, &graph, literal_method->id,
-                      &literal_sema, &literal_options) == ST_LOWER_OK);
-            CHECK(literal_result.string_literal_count == 2u
-                  && literal_result.string_literals != NULL);
-            if (literal_result.string_literal_count == 2u) {
-                CHECK(literal_result.string_literals[0].literal_id == 41u);
-                CHECK(literal_result.string_literals[0].length == 5u);
-                CHECK(memcmp(literal_result.string_literals[0].bytes,
-                             "first", 5u) == 0);
-                CHECK(literal_result.string_literals[1].literal_id == 42u);
-                CHECK(literal_result.string_literals[1].length == 6u);
-                CHECK(memcmp(literal_result.string_literals[1].bytes,
-                             "second", 6u) == 0);
+    /* x86-64's lowering and its checks run on every host; the host's own
+     * lowering, when it is another target, runs them too and executes. */
+    const anvil_arch_t lowering_archs[] = {ANVIL_ARCH_X86_64, ST_TEST_HOST_ARCH};
+    const size_t lowering_count = ST_TEST_HOST_RUNS && ST_TEST_HOST_ARCH != ANVIL_ARCH_X86_64 ? 2u : 1u;
+    anvil_ctx_t *ctx = NULL;
+    for (size_t lowering = 0u; lowering < lowering_count; lowering++) {
+        const bool execute = lowering_archs[lowering] == st_test_exec_arch();
+        compiled_t compiled[EXECUTED_METHOD_COUNT];
+        memset(compiled, 0, sizeof(compiled));
+        ctx = anvil_ctx_create_for_target(lowering_archs[lowering], NULL);
+        CHECK(ctx != NULL);
+        size_t compiled_count = 0u;
+        if (ctx) {
+            for (size_t index = 0u; index < EXECUTED_METHOD_COUNT; index++) {
+                if (!compile_method(ctx, &graph, classes[index], selectors[index],
+                                    symbols[index], NULL, NULL,
+                                    &compiled[index])) break;
+                compiled_count++;
             }
-            char *literal_assembly = NULL;
-            size_t literal_assembly_length = 0u;
-            CHECK(literal_result.module != NULL
-                  && anvil_module_codegen(
-                      literal_result.module, &literal_assembly,
-                      &literal_assembly_length) == ANVIL_OK);
-            CHECK(literal_assembly != NULL
-                  && strstr(literal_assembly,
-                            "st_image_runtime_literal_load") != NULL);
-            free(literal_assembly);
-            st_lower_result_t overflow_result;
-            st_lower_options_t overflow_options = {
-                .symbol_name = "st_Probe_literalOverflow",
-                .linkage = ANVIL_LINK_EXTERNAL,
-                .literal_base_index = UINT32_MAX
-            };
-            st_lower_result_init(&overflow_result);
-            CHECK(st_lower_method(
-                      &overflow_result, ctx, &graph, literal_method->id,
-                      &literal_sema, &overflow_options)
-                  == ST_LOWER_ERR_OVERFLOW);
-            CHECK(overflow_result.module == NULL
-                  && overflow_result.string_literals == NULL);
-            st_lower_result_destroy(&overflow_result);
-            st_sema_result_destroy(&literal_sema);
-            CHECK(literal_result.string_literals != NULL
-                  && memcmp(literal_result.string_literals[1].bytes,
-                            "second", 6u) == 0);
-            st_lower_result_destroy(&literal_result);
+            CHECK(compiled_count == EXECUTED_METHOD_COUNT);
+            if (compiled_count == EXECUTED_METHOD_COUNT) {
+                CHECK(anvil_type_size(compiled[0].result.frame_type)
+                      == sizeof(StFrame));
+                CHECK(anvil_type_struct_field_offset(
+                          compiled[0].result.frame_type,
+                          ST_FRAME_RECEIVER_FIELD) == offsetof(StFrame, receiver));
+                CHECK(anvil_type_struct_field_offset(
+                          compiled[0].result.frame_type,
+                          ST_FRAME_SAFEPOINT_FIELD) == offsetof(StFrame,
+                                                                 safepoint_id));
+                CHECK(anvil_type_func_cc_value(compiled[0].result.method_type)
+                      == ANVIL_CC_SYSV);
+                CHECK(compiled[7].result.function->num_blocks >= 4u);
+                CHECK(function_has_op(compiled[7].result.function, ANVIL_OP_PHI));
+                CHECK(compiled[8].result.function->num_blocks >= 4u);
+                CHECK(function_has_op(compiled[8].result.function, ANVIL_OP_PHI));
+                if (execute)
+                    execute_host_methods(compiled, compiled_count);
+            }
         }
+        for (size_t index = 0u; index < compiled_count; index++)
+            compiled_destroy(&compiled[index]);
 
-        {
-            const uint32_t transcript_external_id = UINT32_C(0xf0000001);
-            const st_class_graph_method_t *global_method = find_method(
-                &graph, "Probe", "globalRead");
-            st_sema_result_t global_sema;
-            st_lower_result_t global_result;
-            const st_lower_global_binding_t globals[] = {
-                { UINT32_C(0xf0000001), 7u }
-            };
-            st_lower_options_t global_options = {
-                .symbol_name = "st_Probe_globalRead",
-                .linkage = ANVIL_LINK_EXTERNAL,
-                .globals = globals,
-                .global_count = ARRAY_COUNT(globals)
-            };
-            CHECK(analyze_with_external_global(
-                &graph, global_method, "Transcript",
-                transcript_external_id, &global_sema));
-            st_lower_result_init(&global_result);
-            CHECK(st_lower_method(
-                      &global_result, ctx, &graph, global_method->id,
-                      &global_sema, &global_options) == ST_LOWER_OK);
-            char *global_assembly = NULL;
-            size_t global_assembly_length = 0u;
-            CHECK(global_result.module != NULL
-                  && anvil_module_codegen(
-                      global_result.module, &global_assembly,
-                      &global_assembly_length) == ANVIL_OK);
-            CHECK(global_assembly != NULL
-                  && strstr(global_assembly,
-                            "st_image_runtime_global_load") != NULL
-                  && strstr(global_assembly,
-                            "st_aot_image_runtime_contract_violation")
-                      != NULL);
-            free(global_assembly);
-            st_lower_result_destroy(&global_result);
+        if (ctx) {
+            compiled_t caller;
+            compiled_t nlr_callee;
+            compiled_t super_send;
+            const st_class_graph_method_t *super_method = find_method(
+                &graph, "Probe", "superSend");
+            CHECK(compile_method(ctx, &graph, "Probe", "general",
+                                 "st_Probe_general", &send_selectors, NULL,
+                                 &caller));
+            CHECK(compile_method(ctx, &graph, "Probe", "nlrSend:",
+                                 "st_Probe_nlrSend", &send_selectors,
+                                 NULL, &nlr_callee));
+            CHECK(compile_method(ctx, &graph, "Probe", "superSend",
+                                 "st_Probe_superSend", &send_selectors,
+                                 NULL, &super_send));
+            if (execute && caller.result.module && nlr_callee.result.module)
+                execute_host_general_send(&caller, &nlr_callee, and_id);
+            if (super_send.result.module && super_method) {
+                CHECK(super_send.result.send_site_count == 1u);
+                CHECK(first_site_has_lexical_owner(&super_send,
+                                                   super_method->owner));
+            }
+            compiled_destroy(&caller);
+            compiled_destroy(&nlr_callee);
+            compiled_destroy(&super_send);
 
-            st_lower_result_t missing_global;
-            st_lower_options_t missing_options = {
-                .symbol_name = "st_Probe_missingGlobal",
-                .linkage = ANVIL_LINK_EXTERNAL
-            };
-            st_lower_result_init(&missing_global);
-            CHECK(st_lower_method(
-                      &missing_global, ctx, &graph, global_method->id,
-                      &global_sema, &missing_options)
-                  == ST_LOWER_ERR_UNSUPPORTED);
-            CHECK(missing_global.module == NULL
-                  && missing_global.diagnostic.code
-                    == ST_LOWER_DIAG_UNSUPPORTED_BINDING);
-            st_lower_result_destroy(&missing_global);
+            compiled_t cascade_code;
+            CHECK(compile_method(ctx, &graph, "Probe", "cascade",
+                                 "st_Probe_cascade", &send_selectors, NULL,
+                                 &cascade_code));
+            CHECK(cascade_code.result.module != NULL
+                  && cascade_code.result.function != NULL);
+            CHECK(cascade_code.result.send_site_count == 2u);
+            CHECK(cascade_code.result.safepoint_count == 3u
+                  && cascade_code.result.root_map_count == 3u);
+            CHECK(cascade_code.result.required_root_capacity == 4u);
+            if (execute && cascade_code.result.module != NULL && cascade_code.assembly != NULL)
+                execute_host_cascade(&cascade_code, yourself_id);
+            compiled_destroy(&cascade_code);
 
-            const st_lower_global_binding_t duplicate_globals[] = {
-                { 1u, 7u }, { 2u, 7u }
-            };
-            st_lower_options_t duplicate_options = {
-                .symbol_name = "st_Probe_duplicateGlobal",
-                .linkage = ANVIL_LINK_EXTERNAL,
-                .globals = duplicate_globals,
-                .global_count = ARRAY_COUNT(duplicate_globals)
-            };
-            st_lower_result_t duplicate_result;
-            st_lower_result_init(&duplicate_result);
-            CHECK(st_lower_method(
-                      &duplicate_result, ctx, &graph, global_method->id,
-                      &global_sema, &duplicate_options)
-                  == ST_LOWER_ERR_INVALID_ARGUMENT);
-            CHECK(duplicate_result.module == NULL);
-            st_lower_result_destroy(&duplicate_result);
-            st_sema_result_destroy(&global_sema);
-        }
-
-        {
-            const uint32_t transcript_external_id = UINT32_C(0xf0000001);
-            const st_lower_global_binding_t globals[] = {
-                { UINT32_C(0xf0000001), 7u }
-            };
-            const st_class_graph_method_t *global_method = find_method(
-                &graph, "Probe", "globalRead");
-            const st_class_graph_method_t *stream_method = find_class_method(
-                &graph, "Probe", "streamWrite:next:from:");
-            const st_primitive_binding_t *stream_binding =
-                find_primitive_binding(
-                    &primitive_bindings,
-                    stream_method ? stream_method->node : NULL);
-            st_sema_result_t global_sema;
-            compiled_t global_runtime = {0};
-            compiled_t literal_runtime = {0};
-            compiled_t stream_runtime = {0};
-            st_lower_result_init(&global_runtime.result);
-            CHECK(analyze_with_external_global(
-                &graph, global_method, "Transcript",
-                transcript_external_id, &global_sema));
-            st_lower_options_t global_options = {
-                .symbol_name = "st_Probe_globalRead",
-                .linkage = ANVIL_LINK_EXTERNAL,
-                .globals = globals,
-                .global_count = ARRAY_COUNT(globals)
-            };
-            CHECK(st_lower_method(
-                      &global_runtime.result, ctx, &graph, global_method->id,
-                      &global_sema, &global_options) == ST_LOWER_OK);
-            CHECK(global_runtime.result.module != NULL
-                  && anvil_module_codegen(
-                      global_runtime.result.module, &global_runtime.assembly,
-                      &global_runtime.assembly_length) == ANVIL_OK);
-            st_sema_result_destroy(&global_sema);
-            CHECK(compile_method(
-                ctx, &graph, "Probe", "twoStrings", "st_Probe_twoStrings",
-                &send_selectors, NULL, &literal_runtime));
-            CHECK(compile_method(
-                ctx, &graph, "Probe", "streamWrite:next:from:",
-                "st_Probe_streamWrite", &send_selectors, stream_binding,
-                &stream_runtime));
-            if (global_runtime.assembly && literal_runtime.assembly
-                    && stream_runtime.assembly)
-                execute_host_image_and_stream_lowering(
-                    &global_runtime, &literal_runtime, &stream_runtime);
-            compiled_destroy(&global_runtime);
-            compiled_destroy(&literal_runtime);
-            compiled_destroy(&stream_runtime);
-        }
-
-        static const char *const closure_selectors[CLOSURE_METHOD_COUNT] = {
-            "closureMake0", "closureMake1", "closureCall0",
-            "closureCall1", "closureNlr", "closureCapture:",
-            "closureSelf", "closureReturned", "closureArity2",
-            "closureArity3", "closureNestedCall:",
-            "closureCellSiblings", "closureSend", "closureWhileLoop"
-        };
-        static const char *const closure_symbols[CLOSURE_METHOD_COUNT] = {
-            "st_Probe_closureMake0", "st_Probe_closureMake1",
-            "st_Probe_closureCall0", "st_Probe_closureCall1",
-            "st_Probe_closureNlr", "st_Probe_closureCapture",
-            "st_Probe_closureSelf", "st_Probe_closureReturned",
-            "st_Probe_closureArity2", "st_Probe_closureArity3",
-            "st_Probe_closureNestedCall",
-            "st_Probe_closureCellSiblings", "st_Probe_closureSend",
-            "st_Probe_closureWhileLoop"
-        };
-        compiled_t closure_methods[CLOSURE_METHOD_COUNT];
-        memset(closure_methods, 0, sizeof(closure_methods));
-        bool closures_compiled = true;
-        for (size_t index = 0u; index < CLOSURE_METHOD_COUNT; index++) {
-            closures_compiled = compile_method(
-                ctx, &graph, "Probe", closure_selectors[index],
-                closure_symbols[index], &send_selectors, NULL,
-                &closure_methods[index]) && closures_compiled;
-            if (closure_methods[index].result.module) {
-                const st_lower_block_artifact_t *block =
-                    closure_methods[index].result.blocks;
-                size_t expected_blocks = index == 10u || index == 11u
-                        || index == 13u
-                    ? 2u : 1u;
-                CHECK(closure_methods[index].result.block_count
-                      == expected_blocks);
-                CHECK(block != NULL && block->function != NULL);
-                CHECK(block != NULL && block->lexical_ordinal == 0u);
-                CHECK(block != NULL && block->descriptor_symbol.bytes != NULL
-                      && block->descriptor_symbol.length != 0u);
-                CHECK(block != NULL
-                      && block->method_descriptor_symbol.bytes != NULL
-                      && block->method_descriptor_symbol.length != 0u);
-                if (index == 0u) {
-                    CHECK(block->method_flags == 0u);
-                } else if (index == 8u) {
-                    CHECK(block->arity == 2u);
-                } else if (index == 9u) {
-                    CHECK(block->arity == 3u);
-                } else if (index == 10u) {
-                    CHECK(closure_methods[index].result.blocks[1]
-                          .lexical_ordinal == 1u);
-                } else if (index == 11u) {
-                    const st_lower_block_artifact_t *sibling =
-                        &closure_methods[index].result.blocks[1];
-                    CHECK((block->flags & ST_AOT_BLOCK_HAS_CELLS) != 0u
-                          && (sibling->flags & ST_AOT_BLOCK_HAS_CELLS) != 0u);
-                    CHECK(block->capture_count == 1u
-                          && sibling->capture_count == 1u
-                          && block->captures[0].kind == ST_AOT_CAPTURE_CELL
-                          && sibling->captures[0].kind == ST_AOT_CAPTURE_CELL
-                          && block->captures[0].binding_id
-                             == sibling->captures[0].binding_id);
-                } else if (index == 12u) {
-                    CHECK((block->method_flags & ST_METHOD_CAN_UNWIND) != 0u
-                          && (block->method_flags
-                              & ST_METHOD_HAS_NON_LOCAL_RETURN) == 0u
-                          && (block->flags & ST_AOT_BLOCK_HAS_HOME) == 0u);
-                } else if (index == 13u) {
-                    const st_lower_block_artifact_t *body =
-                        &closure_methods[index].result.blocks[1];
-                    CHECK(closure_methods[index].result.send_site_count == 1u);
-                    CHECK(block->capture_count == 1u
-                          && block->captures[0].kind == ST_AOT_CAPTURE_CELL);
-                    CHECK(body->capture_count == 2u
-                          && body->captures[0].kind == ST_AOT_CAPTURE_CELL
-                          && body->captures[1].kind == ST_AOT_CAPTURE_CELL);
+            {
+                const st_class_graph_method_t *literal_method = find_method(
+                    &graph, "Probe", "twoStrings");
+                st_sema_result_t literal_sema;
+                st_lower_result_t literal_result;
+                st_lower_options_t literal_options = {
+                    .symbol_name = "st_Probe_twoStrings",
+                    .linkage = ANVIL_LINK_EXTERNAL,
+                    .literal_base_index = 41u
+                };
+                CHECK(analyze(&graph, literal_method, &literal_sema));
+                st_lower_result_init(&literal_result);
+                CHECK(st_lower_method(
+                          &literal_result, ctx, &graph, literal_method->id,
+                          &literal_sema, &literal_options) == ST_LOWER_OK);
+                CHECK(literal_result.string_literal_count == 2u
+                      && literal_result.string_literals != NULL);
+                if (literal_result.string_literal_count == 2u) {
+                    CHECK(literal_result.string_literals[0].literal_id == 41u);
+                    CHECK(literal_result.string_literals[0].length == 5u);
+                    CHECK(memcmp(literal_result.string_literals[0].bytes,
+                                 "first", 5u) == 0);
+                    CHECK(literal_result.string_literals[1].literal_id == 42u);
+                    CHECK(literal_result.string_literals[1].length == 6u);
+                    CHECK(memcmp(literal_result.string_literals[1].bytes,
+                                 "second", 6u) == 0);
                 }
+                char *literal_assembly = NULL;
+                size_t literal_assembly_length = 0u;
+                CHECK(literal_result.module != NULL
+                      && anvil_module_codegen(
+                          literal_result.module, &literal_assembly,
+                          &literal_assembly_length) == ANVIL_OK);
+                CHECK(literal_assembly != NULL
+                      && strstr(literal_assembly,
+                                "st_image_runtime_literal_load") != NULL);
+                free(literal_assembly);
+                st_lower_result_t overflow_result;
+                st_lower_options_t overflow_options = {
+                    .symbol_name = "st_Probe_literalOverflow",
+                    .linkage = ANVIL_LINK_EXTERNAL,
+                    .literal_base_index = UINT32_MAX
+                };
+                st_lower_result_init(&overflow_result);
+                CHECK(st_lower_method(
+                          &overflow_result, ctx, &graph, literal_method->id,
+                          &literal_sema, &overflow_options)
+                      == ST_LOWER_ERR_OVERFLOW);
+                CHECK(overflow_result.module == NULL
+                      && overflow_result.string_literals == NULL);
+                st_lower_result_destroy(&overflow_result);
+                st_sema_result_destroy(&literal_sema);
+                CHECK(literal_result.string_literals != NULL
+                      && memcmp(literal_result.string_literals[1].bytes,
+                                "second", 6u) == 0);
+                st_lower_result_destroy(&literal_result);
             }
-        }
-        st_selector_id_t yourself_selector = 0u;
-        CHECK(st_selector_lookup(&send_selectors, "yourself",
-                                 sizeof("yourself") - 1u,
-                                 &yourself_selector));
-        const st_class_graph_method_t *while_true_method = find_method(
-            &graph, "Block", "whileTrue:");
-        const st_primitive_binding_t *while_true_binding =
-            find_primitive_binding(
-                &primitive_bindings,
-                while_true_method != NULL ? while_true_method->node : NULL);
-        compiled_t while_true_code;
-        CHECK(while_true_binding != NULL
-              && while_true_binding->primitive->implementation_kind
-                    == ST_PRIMITIVE_RUNTIME_SYMBOL);
-        bool while_true_compiled = compile_method_with_global(
-            ctx, &graph, "Block", "whileTrue:", "st_Block_whileTrue",
-            &send_selectors, while_true_binding, "Error", 0u,
-            &while_true_code);
-        CHECK(while_true_compiled);
-        if (while_true_compiled) {
-            CHECK(strstr(
-                while_true_code.assembly,
-                "st_aot_block_while_true_primitive_execute") != NULL);
-        }
-        if (closures_compiled && while_true_compiled)
-            execute_host_closures(
-                closure_methods, &while_true_code,
-                yourself_selector, while_true_id);
-        compiled_destroy(&while_true_code);
-        for (size_t index = 0u; index < CLOSURE_METHOD_COUNT; index++)
-            compiled_destroy(&closure_methods[index]);
 
-        const char *general_closures[2] = {
-            "closureCell", "closureNested:"
-        };
-        for (size_t index = 0u; index < 2u; index++) {
-            const st_class_graph_method_t *method = find_method(
-                &graph, "Probe", general_closures[index]);
-            st_sema_result_t sema;
-            st_lower_result_t rejected;
-            st_lower_options_t options = {
-                .symbol_name = "st_rejected_closure",
-                .linkage = ANVIL_LINK_EXTERNAL,
-                .selectors = &send_selectors
-            };
-            CHECK(analyze(&graph, method, &sema));
-            st_lower_result_init(&rejected);
-            CHECK(st_lower_method(&rejected, ctx, &graph, method->id,
-                                  &sema, &options)
-                  == ST_LOWER_OK);
-            CHECK(rejected.module != NULL && rejected.function != NULL
-                  && rejected.block_count == index + 1u
-                  && rejected.blocks != NULL);
-            for (size_t block_index = 0u;
-                 block_index < rejected.block_count; block_index++)
-                CHECK(rejected.blocks[block_index].lexical_ordinal
-                      == block_index);
-            st_lower_result_destroy(&rejected);
-            st_sema_result_destroy(&sema);
-        }
-        compiled_t dynamic_closure_send;
-        CHECK(compile_method(ctx, &graph, "Probe", "dynamicValue:",
-                             "st_Probe_dynamicValue", &send_selectors,
-                             NULL, &dynamic_closure_send));
-        if (dynamic_closure_send.result.module) {
-            CHECK(dynamic_closure_send.result.block_count == 0u);
-            CHECK(dynamic_closure_send.result.send_site_count == 1u);
-        }
-        compiled_destroy(&dynamic_closure_send);
-
-        compiled_t nested_send;
-        CHECK(compile_method(ctx, &graph, "Probe", "nestedSend",
-                             "st_Probe_nestedSend", &send_selectors,
-                             NULL, &nested_send));
-        if (nested_send.result.module != NULL) {
-            CHECK(nested_send.result.send_site_count == 3u);
-            CHECK(native_assemble(nested_send.assembly));
-        }
-        compiled_destroy(&nested_send);
-
-        struct {
-            const char *class_name;
-            const char *selector;
-            const char *symbol;
-        } primitive_cases[4] = {
-            { "Object", "=", "st_Object_identity_primitive" },
-            { "Character", "value", "st_Character_value_primitive" },
-            { "Probe", "primitiveAdd:", "st_Probe_primitiveAdd" },
-            { "Probe", "primitiveDivide:", "st_Probe_primitiveDivide" }
-        };
-        compiled_t primitive_methods[5];
-        memset(primitive_methods, 0, sizeof(primitive_methods));
-        for (size_t index = 0u; index < 4u; index++) {
-            const st_class_graph_method_t *method = find_method(
-                &graph, primitive_cases[index].class_name,
-                primitive_cases[index].selector);
-            const st_primitive_binding_t *binding = find_primitive_binding(
-                &primitive_bindings, method ? method->node : NULL);
-            CHECK(binding != NULL);
-            CHECK(compile_method(
-                ctx, &graph, primitive_cases[index].class_name,
-                primitive_cases[index].selector,
-                primitive_cases[index].symbol, &send_selectors, binding,
-                &primitive_methods[index]));
-            if (primitive_methods[index].result.module) {
-                CHECK(primitive_methods[index].result.has_primitive);
-                CHECK(primitive_methods[index].result.primitive_intrinsic_id
-                      == binding->primitive->intrinsic_id);
-                CHECK(primitive_methods[index].result.primitive_failure_policy
-                      == binding->primitive->failure_policy);
-            }
-        }
-        {
-            const st_class_graph_method_t *identity_method = find_method(
-                &graph, "Object", "=");
-            const st_class_graph_method_t *character_method = find_method(
-                &graph, "Character", "value");
-            const st_primitive_binding_t *wrong_binding =
-                find_primitive_binding(
-                    &primitive_bindings,
-                    identity_method ? identity_method->node : NULL);
-            st_sema_result_t sema;
-            st_lower_result_t invalid;
-            st_lower_options_t options = {
-                .symbol_name = "st_invalid_primitive_binding",
-                .linkage = ANVIL_LINK_EXTERNAL,
-                .primitive_binding = wrong_binding
-            };
-            CHECK(analyze(&graph, character_method, &sema));
-            st_lower_result_init(&invalid);
-            CHECK(st_lower_method(&invalid, ctx, &graph,
-                                  character_method->id, &sema, &options)
-                  == ST_LOWER_ERR_INVALID_ARGUMENT);
-            CHECK(invalid.module == NULL && invalid.function == NULL);
-            CHECK(invalid.diagnostic.code == ST_LOWER_DIAG_INVALID_INPUT);
-            st_lower_result_destroy(&invalid);
-            st_sema_result_destroy(&sema);
-        }
-        const st_class_graph_method_t *negated = find_method(
-            &graph, "SmallInteger", "negated");
-        const st_primitive_binding_t *negated_binding =
-            find_primitive_binding(&primitive_bindings,
-                                   negated ? negated->node : NULL);
-        CHECK(negated_binding != NULL);
-        CHECK(compile_method(ctx, &graph, "SmallInteger", "negated",
-                             "st_SmallInteger_negated_primitive",
-                             &send_selectors, negated_binding,
-                             &primitive_methods[4]));
-        if (primitive_methods[4].result.module) {
-            CHECK(primitive_methods[4].result.has_primitive);
-            CHECK(primitive_methods[4].result.send_site_count == 1u);
-            CHECK(primitive_methods[4].result.root_map_count == 2u);
-        }
-        if (primitive_methods[0].result.module
-                && primitive_methods[1].result.module
-                && primitive_methods[2].result.module
-                && primitive_methods[3].result.module
-                && primitive_methods[4].result.module)
-            execute_host_primitives(primitive_methods);
-        for (size_t index = 0u; index < 5u; index++)
-            compiled_destroy(&primitive_methods[index]);
-
-        {
-            const st_class_graph_method_t *stream_method = find_class_method(
-                &graph, "Probe", "streamWrite:next:from:");
-            const st_primitive_binding_t *stream_binding =
-                find_primitive_binding(
-                    &primitive_bindings,
-                    stream_method ? stream_method->node : NULL);
-            compiled_t stream_method_code;
-            CHECK(stream_binding != NULL
-                  && stream_binding->primitive->implementation_kind
-                    == ST_PRIMITIVE_RUNTIME_SYMBOL);
-            CHECK(compile_method(
-                ctx, &graph, "Probe", "streamWrite:next:from:",
-                "st_Probe_streamWrite", &send_selectors, stream_binding,
-                &stream_method_code));
-            if (stream_method_code.result.module != NULL) {
-                CHECK(stream_method_code.result.has_primitive);
-                CHECK(stream_method_code.result.primitive_intrinsic_id
-                      == ST_PRIMITIVE_INVALID_INTRINSIC_ID);
-                CHECK(stream_method_code.result.primitive_failure_policy
-                      == ST_PRIMITIVE_FALL_THROUGH);
-                CHECK(stream_method_code.result.safepoint_count == 1u);
-                CHECK(stream_method_code.result.root_map_count == 1u);
-                CHECK(stream_method_code.result.required_root_capacity == 4u);
-                CHECK(strstr(stream_method_code.assembly,
-                             "st_aot_stream_write_primitive_execute")
-                      != NULL);
-                CHECK(strstr(stream_method_code.assembly,
-                             "st_stream_write_primitive_execute") == NULL);
-            }
-            compiled_destroy(&stream_method_code);
-        }
-
-        {
-            const st_class_graph_method_t *symbol_method = find_method(
-                &graph, "Probe", "asSymbolRuntime");
-            const st_primitive_binding_t *symbol_binding =
-                find_primitive_binding(
-                    &primitive_bindings,
-                    symbol_method ? symbol_method->node : NULL);
-            compiled_t symbol_method_code;
-            CHECK(symbol_binding != NULL
-                  && symbol_binding->primitive->implementation_kind
-                    == ST_PRIMITIVE_RUNTIME_SYMBOL);
-            CHECK(symbol_binding != NULL
-                  && symbol_binding->primitive->intrinsic_id
-                    == ST_PRIMITIVE_INVALID_INTRINSIC_ID);
-            CHECK(compile_method(
-                ctx, &graph, "Probe", "asSymbolRuntime",
-                "st_Probe_asSymbolRuntime", &send_selectors, symbol_binding,
-                &symbol_method_code));
-            if (symbol_method_code.result.module != NULL) {
-                CHECK(symbol_method_code.result.has_primitive);
-                CHECK(symbol_method_code.result.primitive_intrinsic_id
-                      == ST_PRIMITIVE_INVALID_INTRINSIC_ID);
-                CHECK(symbol_method_code.result.primitive_failure_policy
-                      == ST_PRIMITIVE_FALL_THROUGH);
-                CHECK(symbol_method_code.result.safepoint_count == 1u);
-                CHECK(symbol_method_code.result.root_map_count == 1u);
-                CHECK(symbol_method_code.result.required_root_capacity == 1u);
-                CHECK(strstr(
-                    symbol_method_code.assembly,
-                    "st_aot_string_as_symbol_primitive_execute") != NULL);
-            }
-            compiled_destroy(&symbol_method_code);
-        }
-
-        {
-            static const char *const selectors[NUMERIC_AOT_METHOD_COUNT] = {
-                "numericBinary:with:",
-                "numericCompare:",
-                "numericShift:",
-                "numericLargeFloat",
-                "numericSmallFloat",
-                "numericHash",
-                "floatAdd:",
-                "floatRounded",
-                "floatHash"
-            };
-            static const char *const symbols[NUMERIC_AOT_METHOD_COUNT] = {
-                "st_Probe_numericBinary",
-                "st_Probe_numericCompare",
-                "st_Probe_numericShift",
-                "st_Probe_numericLargeFloat",
-                "st_Probe_numericSmallFloat",
-                "st_Probe_numericHash",
-                "st_Probe_floatAdd",
-                "st_Probe_floatRounded",
-                "st_Probe_floatHash"
-            };
-            static const char *const bridge_symbols[
-                NUMERIC_AOT_METHOD_COUNT] = {
-                "st_aot_large_integer_binary_primitive_execute",
-                "st_aot_large_integer_compare_primitive_execute",
-                "st_aot_large_integer_shift_primitive_execute",
-                "st_aot_large_integer_as_float_primitive_execute",
-                "st_aot_small_integer_as_float_primitive_execute",
-                "st_aot_integer_hash_primitive_execute",
-                "st_aot_float_add_primitive_execute",
-                "st_aot_float_rounded_primitive_execute",
-                "st_aot_float_hash_primitive_execute"
-            };
-            compiled_t numeric_methods[NUMERIC_AOT_METHOD_COUNT];
-            bool numeric_ready = true;
-
-            memset(numeric_methods, 0, sizeof(numeric_methods));
-            for (size_t index = 0u;
-                 index < NUMERIC_AOT_METHOD_COUNT; index++) {
-                const st_class_graph_method_t *method = find_method(
-                    &graph, "Probe", selectors[index]);
-                const st_primitive_binding_t *binding =
-                    find_primitive_binding(
-                        &primitive_bindings,
-                        method != NULL ? method->node : NULL);
-                CHECK(binding != NULL
-                      && binding->primitive->implementation_kind
-                        == ST_PRIMITIVE_RUNTIME_SYMBOL
-                      && binding->primitive->intrinsic_id
-                        == ST_PRIMITIVE_INVALID_INTRINSIC_ID);
-                numeric_ready = compile_method(
-                    ctx, &graph, "Probe", selectors[index], symbols[index],
-                    &send_selectors, binding, &numeric_methods[index])
-                    && numeric_ready;
-                if (numeric_methods[index].result.module != NULL) {
-                    CHECK(numeric_methods[index].result.has_primitive);
-                    CHECK(numeric_methods[index].result.safepoint_count >= 1u);
-                    CHECK(strstr(
-                        numeric_methods[index].assembly,
-                        bridge_symbols[index]) != NULL);
-                }
-            }
-            if (numeric_ready)
-                execute_host_numeric_primitives(numeric_methods);
-            for (size_t index = 0u;
-                 index < NUMERIC_AOT_METHOD_COUNT; index++)
-                compiled_destroy(&numeric_methods[index]);
-        }
-
-        {
-            static const char *const selectors[3] = {
-                "blockValue0", "blockValue1:", "blockWhileTrue:"
-            };
-            static const char *const symbols[3] = {
-                "st_Probe_blockValue0", "st_Probe_blockValue1",
-                "st_Probe_blockWhileTrue"
-            };
-            static const char *const bridge_symbols[3] = {
-                "st_aot_block_value_primitive_execute",
-                "st_aot_block_value_primitive_1_execute",
-                "st_aot_block_while_true_primitive_execute"
-            };
-            compiled_t block_methods[3];
-            memset(block_methods, 0, sizeof(block_methods));
-            bool block_methods_ready = true;
-            for (size_t index = 0u; index < 3u; ++index) {
-                const st_class_graph_method_t *method = find_method(
-                    &graph, "Probe", selectors[index]);
-                const st_primitive_binding_t *binding =
-                    find_primitive_binding(
-                        &primitive_bindings,
-                        method != NULL ? method->node : NULL);
-                CHECK(binding != NULL
-                      && binding->primitive->implementation_kind
-                        == ST_PRIMITIVE_RUNTIME_SYMBOL
-                      && binding->primitive->intrinsic_id
-                        == ST_PRIMITIVE_INVALID_INTRINSIC_ID);
-                block_methods_ready = compile_method(
-                    ctx, &graph, "Probe", selectors[index], symbols[index],
-                    &send_selectors, binding, &block_methods[index])
-                    && block_methods_ready;
-                if (block_methods[index].result.module != NULL) {
-                    CHECK(strstr(
-                        block_methods[index].assembly,
-                        bridge_symbols[index])
+            {
+                const uint32_t transcript_external_id = UINT32_C(0xf0000001);
+                const st_class_graph_method_t *global_method = find_method(
+                    &graph, "Probe", "globalRead");
+                st_sema_result_t global_sema;
+                st_lower_result_t global_result;
+                const st_lower_global_binding_t globals[] = {
+                    { UINT32_C(0xf0000001), 7u }
+                };
+                st_lower_options_t global_options = {
+                    .symbol_name = "st_Probe_globalRead",
+                    .linkage = ANVIL_LINK_EXTERNAL,
+                    .globals = globals,
+                    .global_count = ARRAY_COUNT(globals)
+                };
+                CHECK(analyze_with_external_global(
+                    &graph, global_method, "Transcript",
+                    transcript_external_id, &global_sema));
+                st_lower_result_init(&global_result);
+                CHECK(st_lower_method(
+                          &global_result, ctx, &graph, global_method->id,
+                          &global_sema, &global_options) == ST_LOWER_OK);
+                char *global_assembly = NULL;
+                size_t global_assembly_length = 0u;
+                CHECK(global_result.module != NULL
+                      && anvil_module_codegen(
+                          global_result.module, &global_assembly,
+                          &global_assembly_length) == ANVIL_OK);
+                CHECK(global_assembly != NULL
+                      && strstr(global_assembly,
+                                "st_image_runtime_global_load") != NULL
+                      && strstr(global_assembly,
+                                "st_aot_image_runtime_contract_violation")
                           != NULL);
-                    CHECK(block_methods[index].result.safepoint_count >= 1u);
+                free(global_assembly);
+                st_lower_result_destroy(&global_result);
+
+                st_lower_result_t missing_global;
+                st_lower_options_t missing_options = {
+                    .symbol_name = "st_Probe_missingGlobal",
+                    .linkage = ANVIL_LINK_EXTERNAL
+                };
+                st_lower_result_init(&missing_global);
+                CHECK(st_lower_method(
+                          &missing_global, ctx, &graph, global_method->id,
+                          &global_sema, &missing_options)
+                      == ST_LOWER_ERR_UNSUPPORTED);
+                CHECK(missing_global.module == NULL
+                      && missing_global.diagnostic.code
+                        == ST_LOWER_DIAG_UNSUPPORTED_BINDING);
+                st_lower_result_destroy(&missing_global);
+
+                const st_lower_global_binding_t duplicate_globals[] = {
+                    { 1u, 7u }, { 2u, 7u }
+                };
+                st_lower_options_t duplicate_options = {
+                    .symbol_name = "st_Probe_duplicateGlobal",
+                    .linkage = ANVIL_LINK_EXTERNAL,
+                    .globals = duplicate_globals,
+                    .global_count = ARRAY_COUNT(duplicate_globals)
+                };
+                st_lower_result_t duplicate_result;
+                st_lower_result_init(&duplicate_result);
+                CHECK(st_lower_method(
+                          &duplicate_result, ctx, &graph, global_method->id,
+                          &global_sema, &duplicate_options)
+                      == ST_LOWER_ERR_INVALID_ARGUMENT);
+                CHECK(duplicate_result.module == NULL);
+                st_lower_result_destroy(&duplicate_result);
+                st_sema_result_destroy(&global_sema);
+            }
+
+            {
+                const uint32_t transcript_external_id = UINT32_C(0xf0000001);
+                const st_lower_global_binding_t globals[] = {
+                    { UINT32_C(0xf0000001), 7u }
+                };
+                const st_class_graph_method_t *global_method = find_method(
+                    &graph, "Probe", "globalRead");
+                const st_class_graph_method_t *stream_method = find_class_method(
+                    &graph, "Probe", "streamWrite:next:from:");
+                const st_primitive_binding_t *stream_binding =
+                    find_primitive_binding(
+                        &primitive_bindings,
+                        stream_method ? stream_method->node : NULL);
+                st_sema_result_t global_sema;
+                compiled_t global_runtime = {0};
+                compiled_t literal_runtime = {0};
+                compiled_t stream_runtime = {0};
+                st_lower_result_init(&global_runtime.result);
+                CHECK(analyze_with_external_global(
+                    &graph, global_method, "Transcript",
+                    transcript_external_id, &global_sema));
+                st_lower_options_t global_options = {
+                    .symbol_name = "st_Probe_globalRead",
+                    .linkage = ANVIL_LINK_EXTERNAL,
+                    .globals = globals,
+                    .global_count = ARRAY_COUNT(globals)
+                };
+                CHECK(st_lower_method(
+                          &global_runtime.result, ctx, &graph, global_method->id,
+                          &global_sema, &global_options) == ST_LOWER_OK);
+                CHECK(global_runtime.result.module != NULL
+                      && anvil_module_codegen(
+                          global_runtime.result.module, &global_runtime.assembly,
+                          &global_runtime.assembly_length) == ANVIL_OK);
+                st_sema_result_destroy(&global_sema);
+                CHECK(compile_method(
+                    ctx, &graph, "Probe", "twoStrings", "st_Probe_twoStrings",
+                    &send_selectors, NULL, &literal_runtime));
+                CHECK(compile_method(
+                    ctx, &graph, "Probe", "streamWrite:next:from:",
+                    "st_Probe_streamWrite", &send_selectors, stream_binding,
+                    &stream_runtime));
+                if (execute && global_runtime.assembly && literal_runtime.assembly
+                        && stream_runtime.assembly)
+                    execute_host_image_and_stream_lowering(
+                        &global_runtime, &literal_runtime, &stream_runtime);
+                compiled_destroy(&global_runtime);
+                compiled_destroy(&literal_runtime);
+                compiled_destroy(&stream_runtime);
+            }
+
+            static const char *const closure_selectors[CLOSURE_METHOD_COUNT] = {
+                "closureMake0", "closureMake1", "closureCall0",
+                "closureCall1", "closureNlr", "closureCapture:",
+                "closureSelf", "closureReturned", "closureArity2",
+                "closureArity3", "closureNestedCall:",
+                "closureCellSiblings", "closureSend", "closureWhileLoop"
+            };
+            static const char *const closure_symbols[CLOSURE_METHOD_COUNT] = {
+                "st_Probe_closureMake0", "st_Probe_closureMake1",
+                "st_Probe_closureCall0", "st_Probe_closureCall1",
+                "st_Probe_closureNlr", "st_Probe_closureCapture",
+                "st_Probe_closureSelf", "st_Probe_closureReturned",
+                "st_Probe_closureArity2", "st_Probe_closureArity3",
+                "st_Probe_closureNestedCall",
+                "st_Probe_closureCellSiblings", "st_Probe_closureSend",
+                "st_Probe_closureWhileLoop"
+            };
+            compiled_t closure_methods[CLOSURE_METHOD_COUNT];
+            memset(closure_methods, 0, sizeof(closure_methods));
+            bool closures_compiled = true;
+            for (size_t index = 0u; index < CLOSURE_METHOD_COUNT; index++) {
+                closures_compiled = compile_method(
+                    ctx, &graph, "Probe", closure_selectors[index],
+                    closure_symbols[index], &send_selectors, NULL,
+                    &closure_methods[index]) && closures_compiled;
+                if (closure_methods[index].result.module) {
+                    const st_lower_block_artifact_t *block =
+                        closure_methods[index].result.blocks;
+                    size_t expected_blocks = index == 10u || index == 11u
+                            || index == 13u
+                        ? 2u : 1u;
+                    CHECK(closure_methods[index].result.block_count
+                          == expected_blocks);
+                    CHECK(block != NULL && block->function != NULL);
+                    CHECK(block != NULL && block->lexical_ordinal == 0u);
+                    CHECK(block != NULL && block->descriptor_symbol.bytes != NULL
+                          && block->descriptor_symbol.length != 0u);
+                    CHECK(block != NULL
+                          && block->method_descriptor_symbol.bytes != NULL
+                          && block->method_descriptor_symbol.length != 0u);
+                    if (index == 0u) {
+                        CHECK(block->method_flags == 0u);
+                    } else if (index == 8u) {
+                        CHECK(block->arity == 2u);
+                    } else if (index == 9u) {
+                        CHECK(block->arity == 3u);
+                    } else if (index == 10u) {
+                        CHECK(closure_methods[index].result.blocks[1]
+                              .lexical_ordinal == 1u);
+                    } else if (index == 11u) {
+                        const st_lower_block_artifact_t *sibling =
+                            &closure_methods[index].result.blocks[1];
+                        CHECK((block->flags & ST_AOT_BLOCK_HAS_CELLS) != 0u
+                              && (sibling->flags & ST_AOT_BLOCK_HAS_CELLS) != 0u);
+                        CHECK(block->capture_count == 1u
+                              && sibling->capture_count == 1u
+                              && block->captures[0].kind == ST_AOT_CAPTURE_CELL
+                              && sibling->captures[0].kind == ST_AOT_CAPTURE_CELL
+                              && block->captures[0].binding_id
+                                 == sibling->captures[0].binding_id);
+                    } else if (index == 12u) {
+                        CHECK((block->method_flags & ST_METHOD_CAN_UNWIND) != 0u
+                              && (block->method_flags
+                                  & ST_METHOD_HAS_NON_LOCAL_RETURN) == 0u
+                              && (block->flags & ST_AOT_BLOCK_HAS_HOME) == 0u);
+                    } else if (index == 13u) {
+                        const st_lower_block_artifact_t *body =
+                            &closure_methods[index].result.blocks[1];
+                        CHECK(closure_methods[index].result.send_site_count == 1u);
+                        CHECK(block->capture_count == 1u
+                              && block->captures[0].kind == ST_AOT_CAPTURE_CELL);
+                        CHECK(body->capture_count == 2u
+                              && body->captures[0].kind == ST_AOT_CAPTURE_CELL
+                              && body->captures[1].kind == ST_AOT_CAPTURE_CELL);
+                    }
                 }
             }
-            if (block_methods_ready)
-                execute_host_block_primitives(block_methods);
-            for (size_t index = 0u; index < 3u; ++index)
-                compiled_destroy(&block_methods[index]);
-        }
-
-        static const char *const heap_classes[11] = {
-            "Object", "Probe", "Probe", "Probe", "Probe", "Behavior",
-            "Probe", "Object", "Object", "Probe", "String"
-        };
-        static const char *const heap_selectors[11] = {
-            "size", "heapAt:", "heapAt:put:", "heapInstVarAt:",
-            "heapInstVarAt:put:", "new", "heapNew:", "class", "hash",
-            "heapStringEquals:", "hash"
-        };
-        static const char *const heap_symbols[11] = {
-            "st_Probe_heapSize", "st_Probe_heapAt", "st_Probe_heapAtPut",
-            "st_Probe_heapIvarAt", "st_Probe_heapIvarAtPut",
-            "st_Probe_heapNew", "st_Probe_heapNewSize", "st_Probe_heapClass",
-            "st_Probe_heapHash", "st_Probe_heapStringEquals",
-            "st_String_hash_primitive"
-        };
-        compiled_t heap_methods[11];
-        memset(heap_methods, 0, sizeof(heap_methods));
-        for (size_t index = 0u; index < 11u; index++) {
-            const st_class_graph_method_t *method = find_method(
-                &graph, heap_classes[index], heap_selectors[index]);
-            const st_primitive_binding_t *binding = find_primitive_binding(
-                &primitive_bindings, method ? method->node : NULL);
-            CHECK(binding != NULL);
-            CHECK(compile_method(ctx, &graph, heap_classes[index],
-                                 heap_selectors[index],
-                                 heap_symbols[index], &send_selectors,
-                                 binding, &heap_methods[index]));
-            if (heap_methods[index].result.module) {
-                CHECK(heap_methods[index].result.safepoint_count == 1u);
-                CHECK(heap_methods[index].result.root_map_count == 1u);
-                CHECK(heap_methods[index].result.required_root_capacity
-                      == method->node->as.method.arguments.count + 1u);
-            }
-        }
-        bool all_heap = true;
-        for (size_t index=0u;index<11u;index++)
-            all_heap = all_heap && heap_methods[index].result.module != NULL;
-        if (all_heap) execute_host_heap_primitives(heap_methods);
-        for (size_t index=0u;index<11u;index++)
-            compiled_destroy(&heap_methods[index]);
-
-        {
-            static const char *const selectors[3] = {
-                "ivarRead", "ivarWrite:", "ivarSecond:"
-            };
-            static const char *const symbols[3] = {
-                "st_Probe_ivarRead",
-                "st_Probe_ivarWrite",
-                "st_Probe_ivarSecond"
-            };
-            compiled_t ivar_methods[3];
-            bool ivar_ready = true;
-
-            memset(ivar_methods, 0, sizeof(ivar_methods));
-            for (size_t index = 0u; index < 3u; index++) {
-                ivar_ready = compile_method(
-                    ctx, &graph, "Probe", selectors[index], symbols[index],
-                    &send_selectors, NULL, &ivar_methods[index])
-                    && ivar_ready;
-                if (ivar_methods[index].result.module != NULL) {
-                    CHECK(strstr(
-                        ivar_methods[index].assembly,
-                        "st_aot_heap_primitive_execute") != NULL);
-                    CHECK(strstr(
-                        ivar_methods[index].assembly,
-                        "st_aot_heap_primitive_contract_violation") != NULL);
-                    CHECK(ivar_methods[index].result.safepoint_count == 0u);
-                }
-            }
-            if (ivar_ready) {
-                execute_host_instance_variables(ivar_methods);
-            }
-            for (size_t index = 0u; index < 3u; index++) {
-                compiled_destroy(&ivar_methods[index]);
-            }
-
-            compiled_t closure_ivar;
-            CHECK(compile_method(
-                ctx, &graph, "Probe", "ivarClosureRead",
-                "st_Probe_ivarClosureRead", &send_selectors, NULL,
-                &closure_ivar));
-            if (closure_ivar.result.module != NULL) {
-                CHECK(closure_ivar.result.block_count == 1u);
-                CHECK(closure_ivar.result.blocks != NULL
-                      && closure_ivar.result.blocks[0].capture_count == 1u
-                      && closure_ivar.result.blocks[0].captures[0].kind
-                          == ST_AOT_CAPTURE_SELF);
+            st_selector_id_t yourself_selector = 0u;
+            CHECK(st_selector_lookup(&send_selectors, "yourself",
+                                     sizeof("yourself") - 1u,
+                                     &yourself_selector));
+            const st_class_graph_method_t *while_true_method = find_method(
+                &graph, "Block", "whileTrue:");
+            const st_primitive_binding_t *while_true_binding =
+                find_primitive_binding(
+                    &primitive_bindings,
+                    while_true_method != NULL ? while_true_method->node : NULL);
+            compiled_t while_true_code;
+            CHECK(while_true_binding != NULL
+                  && while_true_binding->primitive->implementation_kind
+                        == ST_PRIMITIVE_RUNTIME_SYMBOL);
+            bool while_true_compiled = compile_method_with_global(
+                ctx, &graph, "Block", "whileTrue:", "st_Block_whileTrue",
+                &send_selectors, while_true_binding, "Error", 0u,
+                &while_true_code);
+            CHECK(while_true_compiled);
+            if (while_true_compiled) {
                 CHECK(strstr(
-                    closure_ivar.assembly,
-                    "st_aot_heap_primitive_execute") != NULL);
+                    while_true_code.assembly,
+                    "st_aot_block_while_true_primitive_execute") != NULL);
             }
-            compiled_destroy(&closure_ivar);
+            if (execute && closures_compiled && while_true_compiled)
+                execute_host_closures(
+                    closure_methods, &while_true_code,
+                    yourself_selector, while_true_id);
+            compiled_destroy(&while_true_code);
+            for (size_t index = 0u; index < CLOSURE_METHOD_COUNT; index++)
+                compiled_destroy(&closure_methods[index]);
+
+            const char *general_closures[2] = {
+                "closureCell", "closureNested:"
+            };
+            for (size_t index = 0u; index < 2u; index++) {
+                const st_class_graph_method_t *method = find_method(
+                    &graph, "Probe", general_closures[index]);
+                st_sema_result_t sema;
+                st_lower_result_t rejected;
+                st_lower_options_t options = {
+                    .symbol_name = "st_rejected_closure",
+                    .linkage = ANVIL_LINK_EXTERNAL,
+                    .selectors = &send_selectors
+                };
+                CHECK(analyze(&graph, method, &sema));
+                st_lower_result_init(&rejected);
+                CHECK(st_lower_method(&rejected, ctx, &graph, method->id,
+                                      &sema, &options)
+                      == ST_LOWER_OK);
+                CHECK(rejected.module != NULL && rejected.function != NULL
+                      && rejected.block_count == index + 1u
+                      && rejected.blocks != NULL);
+                for (size_t block_index = 0u;
+                     block_index < rejected.block_count; block_index++)
+                    CHECK(rejected.blocks[block_index].lexical_ordinal
+                          == block_index);
+                st_lower_result_destroy(&rejected);
+                st_sema_result_destroy(&sema);
+            }
+            compiled_t dynamic_closure_send;
+            CHECK(compile_method(ctx, &graph, "Probe", "dynamicValue:",
+                                 "st_Probe_dynamicValue", &send_selectors,
+                                 NULL, &dynamic_closure_send));
+            if (dynamic_closure_send.result.module) {
+                CHECK(dynamic_closure_send.result.block_count == 0u);
+                CHECK(dynamic_closure_send.result.send_site_count == 1u);
+            }
+            compiled_destroy(&dynamic_closure_send);
+
+            compiled_t nested_send;
+            CHECK(compile_method(ctx, &graph, "Probe", "nestedSend",
+                                 "st_Probe_nestedSend", &send_selectors,
+                                 NULL, &nested_send));
+            if (nested_send.result.module != NULL) {
+                CHECK(nested_send.result.send_site_count == 3u);
+                CHECK(native_assemble(nested_send.assembly));
+            }
+            compiled_destroy(&nested_send);
+
+            struct {
+                const char *class_name;
+                const char *selector;
+                const char *symbol;
+            } primitive_cases[4] = {
+                { "Object", "=", "st_Object_identity_primitive" },
+                { "Character", "value", "st_Character_value_primitive" },
+                { "Probe", "primitiveAdd:", "st_Probe_primitiveAdd" },
+                { "Probe", "primitiveDivide:", "st_Probe_primitiveDivide" }
+            };
+            compiled_t primitive_methods[5];
+            memset(primitive_methods, 0, sizeof(primitive_methods));
+            for (size_t index = 0u; index < 4u; index++) {
+                const st_class_graph_method_t *method = find_method(
+                    &graph, primitive_cases[index].class_name,
+                    primitive_cases[index].selector);
+                const st_primitive_binding_t *binding = find_primitive_binding(
+                    &primitive_bindings, method ? method->node : NULL);
+                CHECK(binding != NULL);
+                CHECK(compile_method(
+                    ctx, &graph, primitive_cases[index].class_name,
+                    primitive_cases[index].selector,
+                    primitive_cases[index].symbol, &send_selectors, binding,
+                    &primitive_methods[index]));
+                if (primitive_methods[index].result.module) {
+                    CHECK(primitive_methods[index].result.has_primitive);
+                    CHECK(primitive_methods[index].result.primitive_intrinsic_id
+                          == binding->primitive->intrinsic_id);
+                    CHECK(primitive_methods[index].result.primitive_failure_policy
+                          == binding->primitive->failure_policy);
+                }
+            }
+            {
+                const st_class_graph_method_t *identity_method = find_method(
+                    &graph, "Object", "=");
+                const st_class_graph_method_t *character_method = find_method(
+                    &graph, "Character", "value");
+                const st_primitive_binding_t *wrong_binding =
+                    find_primitive_binding(
+                        &primitive_bindings,
+                        identity_method ? identity_method->node : NULL);
+                st_sema_result_t sema;
+                st_lower_result_t invalid;
+                st_lower_options_t options = {
+                    .symbol_name = "st_invalid_primitive_binding",
+                    .linkage = ANVIL_LINK_EXTERNAL,
+                    .primitive_binding = wrong_binding
+                };
+                CHECK(analyze(&graph, character_method, &sema));
+                st_lower_result_init(&invalid);
+                CHECK(st_lower_method(&invalid, ctx, &graph,
+                                      character_method->id, &sema, &options)
+                      == ST_LOWER_ERR_INVALID_ARGUMENT);
+                CHECK(invalid.module == NULL && invalid.function == NULL);
+                CHECK(invalid.diagnostic.code == ST_LOWER_DIAG_INVALID_INPUT);
+                st_lower_result_destroy(&invalid);
+                st_sema_result_destroy(&sema);
+            }
+            const st_class_graph_method_t *negated = find_method(
+                &graph, "SmallInteger", "negated");
+            const st_primitive_binding_t *negated_binding =
+                find_primitive_binding(&primitive_bindings,
+                                       negated ? negated->node : NULL);
+            CHECK(negated_binding != NULL);
+            CHECK(compile_method(ctx, &graph, "SmallInteger", "negated",
+                                 "st_SmallInteger_negated_primitive",
+                                 &send_selectors, negated_binding,
+                                 &primitive_methods[4]));
+            if (primitive_methods[4].result.module) {
+                CHECK(primitive_methods[4].result.has_primitive);
+                CHECK(primitive_methods[4].result.send_site_count == 1u);
+                CHECK(primitive_methods[4].result.root_map_count == 2u);
+            }
+            if (execute && primitive_methods[0].result.module
+                    && primitive_methods[1].result.module
+                    && primitive_methods[2].result.module
+                    && primitive_methods[3].result.module
+                    && primitive_methods[4].result.module)
+                execute_host_primitives(primitive_methods);
+            for (size_t index = 0u; index < 5u; index++)
+                compiled_destroy(&primitive_methods[index]);
+
+            {
+                const st_class_graph_method_t *stream_method = find_class_method(
+                    &graph, "Probe", "streamWrite:next:from:");
+                const st_primitive_binding_t *stream_binding =
+                    find_primitive_binding(
+                        &primitive_bindings,
+                        stream_method ? stream_method->node : NULL);
+                compiled_t stream_method_code;
+                CHECK(stream_binding != NULL
+                      && stream_binding->primitive->implementation_kind
+                        == ST_PRIMITIVE_RUNTIME_SYMBOL);
+                CHECK(compile_method(
+                    ctx, &graph, "Probe", "streamWrite:next:from:",
+                    "st_Probe_streamWrite", &send_selectors, stream_binding,
+                    &stream_method_code));
+                if (stream_method_code.result.module != NULL) {
+                    CHECK(stream_method_code.result.has_primitive);
+                    CHECK(stream_method_code.result.primitive_intrinsic_id
+                          == ST_PRIMITIVE_INVALID_INTRINSIC_ID);
+                    CHECK(stream_method_code.result.primitive_failure_policy
+                          == ST_PRIMITIVE_FALL_THROUGH);
+                    CHECK(stream_method_code.result.safepoint_count == 1u);
+                    CHECK(stream_method_code.result.root_map_count == 1u);
+                    CHECK(stream_method_code.result.required_root_capacity == 4u);
+                    CHECK(strstr(stream_method_code.assembly,
+                                 "st_aot_stream_write_primitive_execute")
+                          != NULL);
+                    CHECK(strstr(stream_method_code.assembly,
+                                 "st_stream_write_primitive_execute") == NULL);
+                }
+                compiled_destroy(&stream_method_code);
+            }
+
+            {
+                const st_class_graph_method_t *symbol_method = find_method(
+                    &graph, "Probe", "asSymbolRuntime");
+                const st_primitive_binding_t *symbol_binding =
+                    find_primitive_binding(
+                        &primitive_bindings,
+                        symbol_method ? symbol_method->node : NULL);
+                compiled_t symbol_method_code;
+                CHECK(symbol_binding != NULL
+                      && symbol_binding->primitive->implementation_kind
+                        == ST_PRIMITIVE_RUNTIME_SYMBOL);
+                CHECK(symbol_binding != NULL
+                      && symbol_binding->primitive->intrinsic_id
+                        == ST_PRIMITIVE_INVALID_INTRINSIC_ID);
+                CHECK(compile_method(
+                    ctx, &graph, "Probe", "asSymbolRuntime",
+                    "st_Probe_asSymbolRuntime", &send_selectors, symbol_binding,
+                    &symbol_method_code));
+                if (symbol_method_code.result.module != NULL) {
+                    CHECK(symbol_method_code.result.has_primitive);
+                    CHECK(symbol_method_code.result.primitive_intrinsic_id
+                          == ST_PRIMITIVE_INVALID_INTRINSIC_ID);
+                    CHECK(symbol_method_code.result.primitive_failure_policy
+                          == ST_PRIMITIVE_FALL_THROUGH);
+                    CHECK(symbol_method_code.result.safepoint_count == 1u);
+                    CHECK(symbol_method_code.result.root_map_count == 1u);
+                    CHECK(symbol_method_code.result.required_root_capacity == 1u);
+                    CHECK(strstr(
+                        symbol_method_code.assembly,
+                        "st_aot_string_as_symbol_primitive_execute") != NULL);
+                }
+                compiled_destroy(&symbol_method_code);
+            }
+
+            {
+                static const char *const selectors[NUMERIC_AOT_METHOD_COUNT] = {
+                    "numericBinary:with:",
+                    "numericCompare:",
+                    "numericShift:",
+                    "numericLargeFloat",
+                    "numericSmallFloat",
+                    "numericHash",
+                    "floatAdd:",
+                    "floatRounded",
+                    "floatHash"
+                };
+                static const char *const symbols[NUMERIC_AOT_METHOD_COUNT] = {
+                    "st_Probe_numericBinary",
+                    "st_Probe_numericCompare",
+                    "st_Probe_numericShift",
+                    "st_Probe_numericLargeFloat",
+                    "st_Probe_numericSmallFloat",
+                    "st_Probe_numericHash",
+                    "st_Probe_floatAdd",
+                    "st_Probe_floatRounded",
+                    "st_Probe_floatHash"
+                };
+                static const char *const bridge_symbols[
+                    NUMERIC_AOT_METHOD_COUNT] = {
+                    "st_aot_large_integer_binary_primitive_execute",
+                    "st_aot_large_integer_compare_primitive_execute",
+                    "st_aot_large_integer_shift_primitive_execute",
+                    "st_aot_large_integer_as_float_primitive_execute",
+                    "st_aot_small_integer_as_float_primitive_execute",
+                    "st_aot_integer_hash_primitive_execute",
+                    "st_aot_float_add_primitive_execute",
+                    "st_aot_float_rounded_primitive_execute",
+                    "st_aot_float_hash_primitive_execute"
+                };
+                compiled_t numeric_methods[NUMERIC_AOT_METHOD_COUNT];
+                bool numeric_ready = true;
+
+                memset(numeric_methods, 0, sizeof(numeric_methods));
+                for (size_t index = 0u;
+                     index < NUMERIC_AOT_METHOD_COUNT; index++) {
+                    const st_class_graph_method_t *method = find_method(
+                        &graph, "Probe", selectors[index]);
+                    const st_primitive_binding_t *binding =
+                        find_primitive_binding(
+                            &primitive_bindings,
+                            method != NULL ? method->node : NULL);
+                    CHECK(binding != NULL
+                          && binding->primitive->implementation_kind
+                            == ST_PRIMITIVE_RUNTIME_SYMBOL
+                          && binding->primitive->intrinsic_id
+                            == ST_PRIMITIVE_INVALID_INTRINSIC_ID);
+                    numeric_ready = compile_method(
+                        ctx, &graph, "Probe", selectors[index], symbols[index],
+                        &send_selectors, binding, &numeric_methods[index])
+                        && numeric_ready;
+                    if (numeric_methods[index].result.module != NULL) {
+                        CHECK(numeric_methods[index].result.has_primitive);
+                        CHECK(numeric_methods[index].result.safepoint_count >= 1u);
+                        CHECK(strstr(
+                            numeric_methods[index].assembly,
+                            bridge_symbols[index]) != NULL);
+                    }
+                }
+                if (execute && numeric_ready)
+                    execute_host_numeric_primitives(numeric_methods);
+                for (size_t index = 0u;
+                     index < NUMERIC_AOT_METHOD_COUNT; index++)
+                    compiled_destroy(&numeric_methods[index]);
+            }
+
+            {
+                static const char *const selectors[3] = {
+                    "blockValue0", "blockValue1:", "blockWhileTrue:"
+                };
+                static const char *const symbols[3] = {
+                    "st_Probe_blockValue0", "st_Probe_blockValue1",
+                    "st_Probe_blockWhileTrue"
+                };
+                static const char *const bridge_symbols[3] = {
+                    "st_aot_block_value_primitive_execute",
+                    "st_aot_block_value_primitive_1_execute",
+                    "st_aot_block_while_true_primitive_execute"
+                };
+                compiled_t block_methods[3];
+                memset(block_methods, 0, sizeof(block_methods));
+                bool block_methods_ready = true;
+                for (size_t index = 0u; index < 3u; ++index) {
+                    const st_class_graph_method_t *method = find_method(
+                        &graph, "Probe", selectors[index]);
+                    const st_primitive_binding_t *binding =
+                        find_primitive_binding(
+                            &primitive_bindings,
+                            method != NULL ? method->node : NULL);
+                    CHECK(binding != NULL
+                          && binding->primitive->implementation_kind
+                            == ST_PRIMITIVE_RUNTIME_SYMBOL
+                          && binding->primitive->intrinsic_id
+                            == ST_PRIMITIVE_INVALID_INTRINSIC_ID);
+                    block_methods_ready = compile_method(
+                        ctx, &graph, "Probe", selectors[index], symbols[index],
+                        &send_selectors, binding, &block_methods[index])
+                        && block_methods_ready;
+                    if (block_methods[index].result.module != NULL) {
+                        CHECK(strstr(
+                            block_methods[index].assembly,
+                            bridge_symbols[index])
+                              != NULL);
+                        CHECK(block_methods[index].result.safepoint_count >= 1u);
+                    }
+                }
+                if (execute && block_methods_ready)
+                    execute_host_block_primitives(block_methods);
+                for (size_t index = 0u; index < 3u; ++index)
+                    compiled_destroy(&block_methods[index]);
+            }
+
+            static const char *const heap_classes[11] = {
+                "Object", "Probe", "Probe", "Probe", "Probe", "Behavior",
+                "Probe", "Object", "Object", "Probe", "String"
+            };
+            static const char *const heap_selectors[11] = {
+                "size", "heapAt:", "heapAt:put:", "heapInstVarAt:",
+                "heapInstVarAt:put:", "new", "heapNew:", "class", "hash",
+                "heapStringEquals:", "hash"
+            };
+            static const char *const heap_symbols[11] = {
+                "st_Probe_heapSize", "st_Probe_heapAt", "st_Probe_heapAtPut",
+                "st_Probe_heapIvarAt", "st_Probe_heapIvarAtPut",
+                "st_Probe_heapNew", "st_Probe_heapNewSize", "st_Probe_heapClass",
+                "st_Probe_heapHash", "st_Probe_heapStringEquals",
+                "st_String_hash_primitive"
+            };
+            compiled_t heap_methods[11];
+            memset(heap_methods, 0, sizeof(heap_methods));
+            for (size_t index = 0u; index < 11u; index++) {
+                const st_class_graph_method_t *method = find_method(
+                    &graph, heap_classes[index], heap_selectors[index]);
+                const st_primitive_binding_t *binding = find_primitive_binding(
+                    &primitive_bindings, method ? method->node : NULL);
+                CHECK(binding != NULL);
+                CHECK(compile_method(ctx, &graph, heap_classes[index],
+                                     heap_selectors[index],
+                                     heap_symbols[index], &send_selectors,
+                                     binding, &heap_methods[index]));
+                if (heap_methods[index].result.module) {
+                    CHECK(heap_methods[index].result.safepoint_count == 1u);
+                    CHECK(heap_methods[index].result.root_map_count == 1u);
+                    CHECK(heap_methods[index].result.required_root_capacity
+                          == method->node->as.method.arguments.count + 1u);
+                }
+            }
+            bool all_heap = true;
+            for (size_t index=0u;index<11u;index++)
+                all_heap = all_heap && heap_methods[index].result.module != NULL;
+            if (execute && all_heap) execute_host_heap_primitives(heap_methods);
+            for (size_t index=0u;index<11u;index++)
+                compiled_destroy(&heap_methods[index]);
+
+            {
+                static const char *const selectors[3] = {
+                    "ivarRead", "ivarWrite:", "ivarSecond:"
+                };
+                static const char *const symbols[3] = {
+                    "st_Probe_ivarRead",
+                    "st_Probe_ivarWrite",
+                    "st_Probe_ivarSecond"
+                };
+                compiled_t ivar_methods[3];
+                bool ivar_ready = true;
+
+                memset(ivar_methods, 0, sizeof(ivar_methods));
+                for (size_t index = 0u; index < 3u; index++) {
+                    ivar_ready = compile_method(
+                        ctx, &graph, "Probe", selectors[index], symbols[index],
+                        &send_selectors, NULL, &ivar_methods[index])
+                        && ivar_ready;
+                    if (ivar_methods[index].result.module != NULL) {
+                        CHECK(strstr(
+                            ivar_methods[index].assembly,
+                            "st_aot_heap_primitive_execute") != NULL);
+                        CHECK(strstr(
+                            ivar_methods[index].assembly,
+                            "st_aot_heap_primitive_contract_violation") != NULL);
+                        CHECK(ivar_methods[index].result.safepoint_count == 0u);
+                    }
+                }
+                if (execute && ivar_ready) {
+                    execute_host_instance_variables(ivar_methods);
+                }
+                for (size_t index = 0u; index < 3u; index++) {
+                    compiled_destroy(&ivar_methods[index]);
+                }
+
+                compiled_t closure_ivar;
+                CHECK(compile_method(
+                    ctx, &graph, "Probe", "ivarClosureRead",
+                    "st_Probe_ivarClosureRead", &send_selectors, NULL,
+                    &closure_ivar));
+                if (closure_ivar.result.module != NULL) {
+                    CHECK(closure_ivar.result.block_count == 1u);
+                    CHECK(closure_ivar.result.blocks != NULL
+                          && closure_ivar.result.blocks[0].capture_count == 1u
+                          && closure_ivar.result.blocks[0].captures[0].kind
+                              == ST_AOT_CAPTURE_SELF);
+                    CHECK(strstr(
+                        closure_ivar.assembly,
+                        "st_aot_heap_primitive_execute") != NULL);
+                }
+                compiled_destroy(&closure_ivar);
+            }
         }
+        anvil_ctx_destroy(ctx);
     }
-    anvil_ctx_destroy(ctx);
 
     ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ARM64, NULL);
     CHECK(ctx != NULL);

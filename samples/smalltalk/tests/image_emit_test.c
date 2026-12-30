@@ -485,13 +485,15 @@ static void test_target(const image_fixture_t *fixture, anvil_arch_t arch)
             CHECK(strstr(assembly, "st_image_selectors") != NULL);
             CHECK(strstr(assembly, "st_image_strings+") != NULL);
         }
-        if (arch == st_test_exec_arch() && ST_TEST_HOST_RUNS)
+        if (ST_TEST_HOST_RUNS && arch == ST_TEST_HOST_ARCH)
             test_native_object_and_link(assembly, length, &result,
                                         application_class_id);
-        else if (arch == st_test_exec_arch())
-            st_test_skip_run("image metadata link");
+        else if (arch == ANVIL_ARCH_X86_64)
+            CHECK(st_test_cross_assemble(assembly, "x86_64-linux-gnu"));
         else if (arch == ANVIL_ARCH_ARM64)
             CHECK(st_test_cross_assemble(assembly, "aarch64-linux-gnu"));
+        if (!ST_TEST_HOST_RUNS && arch == ANVIL_ARCH_X86_64)
+            st_test_skip_run("image metadata link");
         free(assembly);
     }
     st_image_emit_result_destroy(&result);
@@ -553,14 +555,16 @@ static void test_aot_target(const image_fixture_t *fixture,
             CHECK(strstr(assembly, "st_image_root_maps") != NULL);
             CHECK(strstr(assembly, "st_image_root_bitmap_words") != NULL);
         }
-        if (arch == st_test_exec_arch() && ST_TEST_HOST_RUNS)
+        if (ST_TEST_HOST_RUNS && arch == ST_TEST_HOST_ARCH)
             test_native_aot_object_and_link(assembly, length,
                 fixture->graph.method_count,
                 fixture->graph.methods[artifacts->run_index].id);
-        else if (arch == st_test_exec_arch())
-            st_test_skip_run("image AOT link");
+        else if (arch == ANVIL_ARCH_X86_64)
+            CHECK(st_test_cross_assemble(assembly, "x86_64-linux-gnu"));
         else if (arch == ANVIL_ARCH_ARM64)
             CHECK(st_test_cross_assemble(assembly, "aarch64-linux-gnu"));
+        if (!ST_TEST_HOST_RUNS && arch == ANVIL_ARCH_X86_64)
+            st_test_skip_run("image AOT link");
         free(assembly);
     }
     st_image_emit_result_destroy(&result);
