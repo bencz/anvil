@@ -7,21 +7,23 @@
 #include <unistd.h>
 #include <sys/wait.h>
 
-/* The target triples whose GNU assembler the host's own `as` is (it takes
- * the family's widths and byte orders through flags such as --32, -a32 and
- * -mbig). */
+/* The GNU assemblers (<triple>-as, the whole triple) the host's own `as`
+ * is: the Linux ELF ones of the host's processor family (it takes the
+ * family's widths and byte orders through flags such as --32, -a32 and
+ * -mbig), never one of another object format (COFF, Mach-O). */
 #if defined(ANVIL_TEST_HOST_X86_64) || defined(ANVIL_TEST_HOST_X86)
-static const char *const host_as_triples[] = {"x86_64-", "i386-", "i486-", "i586-", "i686-"};
+static const char *const host_as_tools[] = {"x86_64-linux-gnu-as", "i386-linux-gnu-as", "i486-linux-gnu-as", "i586-linux-gnu-as",
+                                            "i686-linux-gnu-as"};
 #elif defined(ANVIL_TEST_HOST_ARM64)
-static const char *const host_as_triples[] = {"aarch64-"};
+static const char *const host_as_tools[] = {"aarch64-linux-gnu-as"};
 #elif defined(ANVIL_TEST_HOST_PPC64LE) || defined(ANVIL_TEST_HOST_PPC64) || defined(ANVIL_TEST_HOST_PPC32)
-static const char *const host_as_triples[] = {"powerpc-", "powerpc64-", "powerpc64le-"};
+static const char *const host_as_tools[] = {"powerpc-linux-gnu-as", "powerpc64-linux-gnu-as", "powerpc64le-linux-gnu-as"};
 #elif defined(ANVIL_TEST_HOST_S390X)
-static const char *const host_as_triples[] = {"s390x-"};
+static const char *const host_as_tools[] = {"s390x-linux-gnu-as"};
 #elif defined(ANVIL_TEST_HOST_M68K)
-static const char *const host_as_triples[] = {"m68k-"};
+static const char *const host_as_tools[] = {"m68k-linux-gnu-as"};
 #else
-static const char *const host_as_triples[] = {NULL};
+static const char *const host_as_tools[] = {NULL};
 #endif
 
 /* Whether `command` (a shell command line) runs and exits with status 0. */
@@ -97,7 +99,8 @@ static int cross_assemble(const char *assembly, const char *target)
 }
 
 /* The GNU assembler `tool` (<triple>-as) names: `tool` itself when it is on
- * the path, else the host's `as` when that is the assembler of its triple;
+ * the path, else the host's `as` when that is the assembler of its triple
+ * (host_as_tools);
  * NULL when neither is available. */
 static const char *find_gnu_assembler(const char *tool)
 {
@@ -105,9 +108,8 @@ static const char *find_gnu_assembler(const char *tool)
     snprintf(probe, sizeof(probe), "%s --version >/dev/null 2>&1", tool);
     if (command_succeeds(probe))
         return tool;
-    for (size_t i = 0; i < sizeof(host_as_triples) / sizeof(host_as_triples[0]); i++)
-        if (host_as_triples[i] && strncmp(tool, host_as_triples[i], strlen(host_as_triples[i])) == 0 &&
-            command_succeeds("as --version >/dev/null 2>&1"))
+    for (size_t i = 0; i < sizeof(host_as_tools) / sizeof(host_as_tools[0]); i++)
+        if (host_as_tools[i] && strcmp(tool, host_as_tools[i]) == 0 && command_succeeds("as --version >/dev/null 2>&1"))
             return "as";
     return NULL;
 }

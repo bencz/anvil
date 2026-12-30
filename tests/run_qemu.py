@@ -100,7 +100,8 @@ def link_command(cc, arch, sysroot, objects, binary, triple="", linker="", cflag
     # targets): GCC's from the cross packages beside the sysroot.
     support = sorted(Path(sysroot).parent.glob("lib/gcc-cross/" + target["target"] + "/*/libgcc.a"))
     # Explicit CRT objects also support extracted Debian cross sysroots,
-    # whose libc linker script refers to the original installation paths.
+    # whose libc linker script refers to the original installation paths;
+    # crt1.o is the start file of a position-dependent executable (-no-pie).
     return compiler_command(cc, arch, sysroot, triple, cflags) + [
         *([] if not linker else ["-fuse-ld=lld" if linker == "lld" else "--ld-path=" + linker]), "-nostdlib", "-no-pie",
         "-Wl,-dynamic-linker," + target["loader"],

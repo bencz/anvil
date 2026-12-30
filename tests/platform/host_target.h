@@ -4,22 +4,23 @@
 /* The host's target, from the predefined macros of the compiler that builds
  * the tests, under the conditions of MCC's and cobcy's default targets
  * (samples/mcc/src/platform/posix/host.c and windows/host.c,
- * samples/cobcy/src/main.c): the ELF targets are Linux's ABIs, so x32 and
- * AArch64 ILP32 (ILP32 on a 64-bit processor) and big-endian ELFv2 PowerPC
- * 64 are none of them.  tests/host_arch.sh preprocesses this file, so the
+ * samples/cobcy/src/main.c, compared for every listed host by
+ * tests/check_host_conditions.py): the ELF targets are Linux's ABIs, so x32,
+ * AArch64 ILP32 (ILP32 on a 64-bit processor), big-endian AArch64,
+ * little-endian 32-bit PowerPC and big-endian ELFv2 PowerPC 64 are none of
+ * them.  tests/host_arch.sh preprocesses this file, so the
  * scripts see the same host.  ANVIL_TEST_HOST_NAME: the -arch name of MCC, cobcy and
  * bench/ir/run.sh ("" for none); ANVIL_TEST_HOST_RUNTIME: the runtime
  * generators' name (tests/target_name.h, "" for none); ANVIL_TEST_HOST_ARCH:
  * the anvil_arch_t constant (for arm64_macos and x86_64_windows with the
- * Darwin and Win64 ABIs); one ANVIL_TEST_HOST_<target> macro for #if.
+ * Darwin and Win64 ABIs); one ANVIL_TEST_HOST_<target> macro for #if on
+ * the Linux targets.
  * The file includes nothing, for the preprocessor run of the scripts. */
 #if defined(__APPLE__) && defined(__aarch64__)
-#define ANVIL_TEST_HOST_ARM64_MACOS 1
 #define ANVIL_TEST_HOST_ARCH ANVIL_ARCH_ARM64
 #define ANVIL_TEST_HOST_NAME "arm64_macos"
 #define ANVIL_TEST_HOST_RUNTIME ""
 #elif defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
-#define ANVIL_TEST_HOST_X86_64_WINDOWS 1
 #define ANVIL_TEST_HOST_ARCH ANVIL_ARCH_X86_64
 #define ANVIL_TEST_HOST_NAME "x86_64_windows"
 #define ANVIL_TEST_HOST_RUNTIME "win64"
@@ -33,7 +34,7 @@
 #define ANVIL_TEST_HOST_ARCH ANVIL_ARCH_X86
 #define ANVIL_TEST_HOST_NAME "x86"
 #define ANVIL_TEST_HOST_RUNTIME "i386"
-#elif defined(__linux__) && defined(__aarch64__) && !defined(__ILP32__)
+#elif defined(__linux__) && defined(__aarch64__) && !defined(__ILP32__) && !defined(__AARCH64EB__)
 #define ANVIL_TEST_HOST_ARM64 1
 #define ANVIL_TEST_HOST_ARCH ANVIL_ARCH_ARM64
 #define ANVIL_TEST_HOST_NAME "arm64"
@@ -48,7 +49,7 @@
 #define ANVIL_TEST_HOST_ARCH ANVIL_ARCH_PPC64
 #define ANVIL_TEST_HOST_NAME "ppc64"
 #define ANVIL_TEST_HOST_RUNTIME "ppc64"
-#elif defined(__linux__) && defined(__powerpc__) && !defined(__powerpc64__)
+#elif defined(__linux__) && defined(__powerpc__) && !defined(__powerpc64__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 #define ANVIL_TEST_HOST_PPC32 1
 #define ANVIL_TEST_HOST_ARCH ANVIL_ARCH_PPC32
 #define ANVIL_TEST_HOST_NAME "ppc32"

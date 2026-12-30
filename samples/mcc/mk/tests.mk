@@ -191,16 +191,17 @@ test-driver: $(TARGET)
 	if [ "$$($(OBJDIR)/mcc-no-host -arch=arm64 -print-arch)" != arm64 ]; then echo "  no host target, -arch=arm64: wrong target"; exit 1; fi; \
 	echo "  no host target: REJECTED without -arch; -arch=arm64 still selects its target"; \
 	else echo "  no host target: skipped (the check rebuilds the POSIX host layer)"; fi
-	@# MCC built by a compiler that makes position-independent executables (and by one that does not): the host's
-	@# code takes that model where the backend has it, as -fPIE gives it; each MCC's code is the code of the flag of the
-	@# model it reports, and the flags and other targets give what they give without a host model.
+	@# MCC built by a compiler that makes position-independent executables (and by one that does not: its host layer
+	@# compiled with -fPIE and with -fno-pie): the host's code takes that model where the backend has it, as -fPIE gives
+	@# it; each MCC's code is the code of the flag of the model it reports, and the flags and other targets give what
+	@# they give without a host model.
 	@if [ "$(HOST_PLATFORM)" != posix ]; then echo "  host relocation model: skipped (the check rebuilds the POSIX host layer)"; \
 	elif ! ./$(TARGET) -print-arch > /dev/null 2>&1; then echo "  host relocation model: skipped (no target for this host)"; \
 	else \
 	for model in pie static; do \
-		if [ $$model = pie ]; then define=-D__PIE__=2; else define="-U__PIE__ -U__pie__"; fi; \
-		$(CC) $(CFLAGS) $$define -c $(SRCDIR)/platform/posix/host.c -o $(OBJDIR)/host_$$model.o && \
-		$(CC) $(OBJDIR)/host_$$model.o $(filter-out $(HOST_OBJECT),$(ALL_OBJS)) -o $(OBJDIR)/mcc-$$model $(LDFLAGS) $(LDLIBS) || exit 1; \
+		if [ $$model = pie ]; then compile=-fPIE; link=; else compile=-fno-pie; link=-no-pie; fi; \
+		$(CC) $(CFLAGS) $$compile -c $(SRCDIR)/platform/posix/host.c -o $(OBJDIR)/host_$$model.o && \
+		$(CC) $$link $(OBJDIR)/host_$$model.o $(filter-out $(HOST_OBJECT),$(ALL_OBJS)) -o $(OBJDIR)/mcc-$$model $(LDFLAGS) $(LDLIBS) || exit 1; \
 	done; \
 	report() { $(OBJDIR)/$$1 $$2 -print-reloc-model 2>&1; echo "status $$?"; }; \
 	host=$$(./$(TARGET) -print-arch); other=x86; [ "$$host" = x86 ] && other=x86_64; \

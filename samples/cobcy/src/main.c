@@ -30,7 +30,8 @@ static const struct {
 };
 
 /* The -arch name of the host's target, as its compiler predefines it (the
- * conditions of tests/platform/host_target.h), or NULL: cobcy has no form
+ * conditions of tests/platform/host_target.h, which
+ * tests/check_host_conditions.py compares with these), or NULL: cobcy has no form
  * for macOS and Linux s390x programs (its zarch is the HLASM form for MVS). */
 static const char *host_target(void)
 {
@@ -40,13 +41,13 @@ static const char *host_target(void)
     return "x86_64";
 #elif defined(__linux__) && defined(__i386__)
     return "x86";
-#elif defined(__linux__) && defined(__aarch64__) && !defined(__ILP32__)
+#elif defined(__linux__) && defined(__aarch64__) && !defined(__ILP32__) && !defined(__AARCH64EB__)
     return "arm64";
 #elif defined(__linux__) && defined(__powerpc64__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
     return "ppc64le";
 #elif defined(__linux__) && defined(__powerpc64__) && (!defined(_CALL_ELF) || _CALL_ELF == 1)
     return "ppc64";
-#elif defined(__linux__) && defined(__powerpc__) && !defined(__powerpc64__)
+#elif defined(__linux__) && defined(__powerpc__) && !defined(__powerpc64__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
     return "ppc32";
 #elif defined(__linux__) && defined(__m68k__)
     return "m68k";

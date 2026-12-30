@@ -3,7 +3,8 @@
 #include <direct.h>
 #include <limits.h>
 
-/* The target without -arch (the conditions of tests/platform/host_target.h):
+/* The target without -arch (the conditions of tests/platform/host_target.h,
+ * compared by tests/check_host_conditions.py):
  * Windows x64 on an x86-64 Windows host; none
  * (MCC_ARCH_COUNT: -arch is needed) on another Windows host. */
 #if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))

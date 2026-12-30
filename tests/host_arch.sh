@@ -47,6 +47,19 @@ host_runs() {
     return 1
 }
 
+# host_native_runtimes: the runtime generators' targets (tests/target_name.h)
+# the host runs natively, one a line followed by the host C compiler's flags
+# that build their programs: the host's own target, then i386 on an x86-64
+# host (host_runs x86); nothing on a host ANVIL has no target for.
+host_native_runtimes() {
+    if [ -n "$host_runtime_target" ]; then
+        echo "$host_runtime_target"
+    fi
+    if [ "$host_arch" != x86 ] && host_native_flags=$(host_runs x86); then
+        echo "i386 $host_native_flags"
+    fi
+}
+
 # llvm_tool NAME: the LLVM tool NAME (llvm-dwarfdump) on the path, else the
 # one beside clang (clang -print-prog-name), where distributions that version
 # their LLVM install it; nothing when neither has it.

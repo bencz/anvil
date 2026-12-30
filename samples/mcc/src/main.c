@@ -964,7 +964,9 @@ int main(int argc, char **argv)
 
     if (opts.arch == MCC_ARCH_COUNT) {
         fprintf(stderr, "Error: no target for this host: name one with -arch=\n");
-        free(include_paths); free(defines); free(input_files);
+        free(include_paths);
+        free(defines);
+        free(input_files);
         return 1;
     }
 
@@ -973,7 +975,9 @@ int main(int argc, char **argv)
 
     if (print_arch) {
         printf("%s\n", mcc_arch_name(opts.arch));
-        free(include_paths); free(defines); free(input_files);
+        free(include_paths);
+        free(defines);
+        free(input_files);
         return 0;
     }
 

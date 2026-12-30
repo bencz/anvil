@@ -135,17 +135,14 @@ gnu_emulated() {    # target triple qemu-name qemu-model soft-float gcc-flags...
 }
 
 for opt in "" -O2; do
-    # The host runs its own target and, on x86-64, i386 natively (tests/host_arch.sh, host_runs).
-    if [ -n "$host_runtime_target" ]; then
-        native "$host_runtime_target"
-    else
-        echo "aggregate ABI host: skipped (no ANVIL target for this host)"
-    fi
-    if x86_flags=$(host_runs x86); then
-        [ "$host_arch" = x86 ] || native i386 $x86_flags
+    # The host runs its own target and, on x86-64, i386 natively (tests/host_arch.sh).
+    [ -n "$host_runtime_target" ] || echo "aggregate ABI host: skipped (no ANVIL target for this host)"
+    while read -r target flags; do
+        [ -n "$target" ] || continue
+        native "$target" $flags < /dev/null
         # The x87 unit: the i486's doubles live there.
-        native i386-i486 $x86_flags
-    fi
+        [ "$target" = i386 ] && native i386-i486 $flags < /dev/null
+    done <<< "$(host_native_runtimes)"
     emulated aarch64 aarch64-linux-gnu aarch64 "$lld"
     emulated ppc32 powerpc-linux-gnu ppc "$lld"
     # ld.lld does not link the ELFv1 ABI.

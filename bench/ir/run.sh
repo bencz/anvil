@@ -39,8 +39,13 @@
 # --asm=DIR keeps both compilers' assembly of each kernel, side by side
 # (DIR/<arch>/<kernel>.clang.s and .anvil.s), for reading the differences.
 #
+# --check builds and runs each program once and compares their outputs,
+# measuring nothing (a functional check, for a machine that must not be
+# timed).
+#
 # Usage: bench/ir/run.sh [--arch=x86_64|x86|arm64|ppc64|ppc64le|ppc32|s390x|m68k (default: the host's)] [--cpu=NAME] [--qemu-cpu=NAME]
-#                        [--ref-cflags=FLAGS] [--runner=CMD] [--opt=-O2] [--runs=3] [--cc=clang] [--asm=DIR] [--insns] [--intrinsics] [kernel ...]
+#                        [--ref-cflags=FLAGS] [--runner=CMD] [--opt=-O2] [--runs=3] [--cc=clang] [--asm=DIR] [--insns] [--intrinsics] [--check]
+#                        [kernel ...]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -48,7 +53,7 @@ DIR="$ROOT/bench/ir"
 # reference_cpu: the reference compiler's and qemu's names of ANVIL's model.
 source "$ROOT/tests/reference_cpu.sh"
 source "$ROOT/tests/host_arch.sh"
-ARCH="$host_arch"; CPU=""; QEMU_CPU=""; REF_CFLAGS=""; RUNNER=""; OPT=-O2; RUNS=3; CC=""; ASM_DIR=""; HOST_INSNS=0; INTRINSICS=0; KERNELS=()
+ARCH="$host_arch"; CPU=""; QEMU_CPU=""; REF_CFLAGS=""; RUNNER=""; OPT=-O2; RUNS=3; CC=""; ASM_DIR=""; HOST_INSNS=0; INTRINSICS=0; CHECK=0; KERNELS=()
 for arg in "$@"; do
     case "$arg" in
         --arch=*) ARCH="${arg#--arch=}" ;;
@@ -62,6 +67,7 @@ for arg in "$@"; do
         --asm=*) ASM_DIR="${arg#--asm=}" ;;
         --insns) HOST_INSNS=1 ;;
         --intrinsics) INTRINSICS=1 ;;
+        --check) CHECK=1 ;;
         -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0"; exit 0 ;;
         *) KERNELS+=("$arg") ;;
     esac
@@ -232,7 +238,10 @@ if [ "$KERNEL_MODEL" = static ]; then
 fi
 REPORT=$MODE
 [ "$HOST_INSNS" = 1 ] && REPORT=count
-if [ "$REPORT" = time ]; then
+[ "$CHECK" = 1 ] && REPORT=check
+if [ "$REPORT" = check ]; then
+    printf "%-13s %s\n" kernel output
+elif [ "$REPORT" = time ]; then
     printf "%-13s %10s %10s %7s\n" kernel "$CC(ms)" "anvil(ms)" ratio
 else
     printf "%-13s %12s %12s %7s\n" kernel "$CC(insns)" "anvil(insns)" ratio
@@ -258,7 +267,9 @@ for k in "${KERNELS[@]}"; do
         status=1
         continue
     fi
-    if [ "$REPORT" = time ]; then
+    if [ "$REPORT" = check ]; then
+        printf "%-13s %s\n" "$k" "the same as the reference's"
+    elif [ "$REPORT" = time ]; then
         ref=$(best_ms "$WORK/$k.ref"); anvil=$(best_ms "$WORK/$k.anvil")
         printf "%-13s %10s %10s %7s\n" "$k" "$ref" "$anvil" "$(awk -v a="$anvil" -v r="$ref" 'BEGIN { printf "%.2fx", r ? a / r : 0 }')"
     else
