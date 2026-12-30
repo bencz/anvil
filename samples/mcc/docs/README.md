@@ -310,7 +310,8 @@ the processor's ELF target, x86-64, i386, ARM64, PowerPC 64 LE, 64 BE and
 `src/platform/windows/host.c`: Windows x64). The ELF targets are Linux's: on
 another system (FreeBSD, AIX), with x32, AArch64 ILP32, big-endian AArch64,
 little-endian 32-bit PowerPC or big-endian ELFv2 PowerPC 64, on macOS on x86-64
-or another processor, MCC has no default and asks for `-arch=`;
+or another processor, and on an Apple system other than macOS (iOS, watchOS
+and the rest), MCC has no default and asks for `-arch=`;
 `tests/platform/host_target.h` holds the same conditions for the tests. The
 driver test checks that the two agree on the current host, and
 `tests/check_host_conditions.py` (run by `make tests`) compares them, and

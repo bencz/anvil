@@ -193,41 +193,47 @@ test-driver: $(TARGET)
 	else echo "  no host target: skipped (the check rebuilds the POSIX host layer)"; fi
 	@# MCC built by a compiler that makes position-independent executables (and by one that does not: its host layer
 	@# compiled with -fPIE and with -fno-pie): the host's code takes that model where the backend has it, as -fPIE gives
-	@# it; each MCC's code is the code of the flag of the model it reports, and the flags and other targets give what
-	@# they give without a host model.
+	@# it, and otherwise the target's own, which mcc-no-host (no host model) gives with -arch=; each MCC's code is the
+	@# code of the flag of the model it reports, and the flags and other targets give what they give without a host
+	@# model.  An MCC whose -fno-pie host layer does not link skips the checks of that one.
 	@if [ "$(HOST_PLATFORM)" != posix ]; then echo "  host relocation model: skipped (the check rebuilds the POSIX host layer)"; \
 	elif ! ./$(TARGET) -print-arch > /dev/null 2>&1; then echo "  host relocation model: skipped (no target for this host)"; \
 	else \
-	static_link=$$(bash -c '. ../../tests/host_arch.sh && static_link_flags "$$0"' "$$(./$(TARGET) -print-arch)"); \
+	host=$$(./$(TARGET) -print-arch); other=x86; [ "$$host" = x86 ] && other=x86_64; \
+	static_link=$$(bash -c '. ../../tests/host_arch.sh && static_link_flags "$$0"' "$$host"); \
+	models=; \
 	for model in pie static; do \
 		if [ $$model = pie ]; then compile=-fPIE; link=; else compile=-fno-pie; link=$$static_link; fi; \
 		$(CC) $(CFLAGS) $$compile -c $(SRCDIR)/platform/posix/host.c -o $(OBJDIR)/host_$$model.o || exit 1; \
-		if ! $(CC) $$link $(OBJDIR)/host_$$model.o $(filter-out $(HOST_OBJECT),$(ALL_OBJS)) -o $(OBJDIR)/mcc-$$model \
-		     $(LDFLAGS) $(LDLIBS) 2> $(OBJDIR)/reloc_link.err; then \
-			cat $(OBJDIR)/reloc_link.err; [ $$model = static ] || exit 1; \
-			echo "  host relocation model: skipped (MCC does not link with its host layer built -fno-pie)"; exit 0; fi; \
+		if $(CC) $$link $(OBJDIR)/host_$$model.o $(filter-out $(HOST_OBJECT),$(ALL_OBJS)) -o $(OBJDIR)/mcc-$$model \
+		     $(LDFLAGS) $(LDLIBS) 2> $(OBJDIR)/reloc_link.err; then models="$$models $$model"; \
+		else cat $(OBJDIR)/reloc_link.err; [ $$model = static ] || exit 1; \
+			echo "  host relocation model: the -fno-pie host layer does not link; its checks are skipped"; fi; \
 	done; \
-	report() { $(OBJDIR)/$$1 $$2 -print-reloc-model 2>&1; echo "status $$?"; }; \
-	host=$$(./$(TARGET) -print-arch); other=x86; [ "$$host" = x86 ] && other=x86_64; \
-	pie=$$(./$(TARGET) -fPIE -print-reloc-model 2> /dev/null) || pie=$$($(OBJDIR)/mcc-static -print-reloc-model); \
-	if [ "$$($(OBJDIR)/mcc-pie -print-reloc-model)" != "$$pie" ]; then echo "  host relocation model: not $$pie"; exit 1; fi; \
-	for option in -fno-pie -fPIE -fPIC -arch=$$other; do \
-		if [ "$$(report mcc-pie $$option)" != "$$(report mcc-static $$option)" ]; then \
-			echo "  $$option: the host's relocation model changed what it gives"; exit 1; fi; \
-	done; \
-	for mcc in mcc-pie mcc-static; do \
-		case $$($(OBJDIR)/$$mcc -print-reloc-model) in static) flag=-fno-pie ;; pie) flag=-fPIE ;; pic) flag=-fPIC ;; *) echo "  $$mcc: no relocation model"; exit 1 ;; esac; \
-		$(OBJDIR)/$$mcc -o $(OBJDIR)/reloc_default.s $(TESTDIR)/driver/extern_data.c && \
+	report() { "$$@" -print-reloc-model 2>&1; echo "status $$?"; }; \
+	own=$$($(OBJDIR)/mcc-no-host -arch=$$host -print-reloc-model) || exit 1; \
+	pie=$$(./$(TARGET) -fPIE -print-reloc-model 2> /dev/null) || pie=$$own; \
+	$(OBJDIR)/mcc-no-host -arch=$$host -o $(OBJDIR)/reloc_own.s $(TESTDIR)/driver/extern_data.c || exit 1; \
+	for model in $$models; do \
+		mcc=$(OBJDIR)/mcc-$$model; expected=$$own; [ $$model = pie ] && expected=$$pie; \
+		found=$$($$mcc -print-reloc-model); \
+		if [ "$$found" != "$$expected" ]; then echo "  host relocation model, mcc-$$model: $$found, not $$expected"; exit 1; fi; \
+		for option in -fno-pie -fPIE -fPIC; do \
+			if [ "$$(report $$mcc $$option)" != "$$(report $(OBJDIR)/mcc-no-host -arch=$$host $$option)" ]; then \
+				echo "  mcc-$$model $$option: the host's relocation model changed what it gives"; exit 1; fi; \
+		done; \
+		if [ "$$(report $$mcc -arch=$$other)" != "$$(report $(OBJDIR)/mcc-no-host -arch=$$other)" ]; then \
+			echo "  mcc-$$model -arch=$$other: the host's relocation model changed what it gives"; exit 1; fi; \
+		case $$found in static) flag=-fno-pie ;; pie) flag=-fPIE ;; pic) flag=-fPIC ;; *) echo "  mcc-$$model: no relocation model"; exit 1 ;; esac; \
+		$$mcc -o $(OBJDIR)/reloc_default.s $(TESTDIR)/driver/extern_data.c && \
 		./$(TARGET) $$flag -o $(OBJDIR)/reloc_flag.s $(TESTDIR)/driver/extern_data.c || exit 1; \
 		if ! cmp -s $(OBJDIR)/reloc_default.s $(OBJDIR)/reloc_flag.s; then \
-			echo "  $$mcc: the code is not the one $$flag gives"; exit 1; fi; \
+			echo "  mcc-$$model: the code is not the one $$flag gives"; exit 1; fi; \
+		if [ "$$found" != "$$own" ] && cmp -s $(OBJDIR)/reloc_default.s $(OBJDIR)/reloc_own.s; then \
+			echo "  mcc-$$model: $$found and the target's own model ($$own) give the same code"; exit 1; fi; \
 	done; \
-	$(OBJDIR)/mcc-pie -o $(OBJDIR)/reloc_pie.s $(TESTDIR)/driver/extern_data.c && \
-	$(OBJDIR)/mcc-static -o $(OBJDIR)/reloc_static.s $(TESTDIR)/driver/extern_data.c || exit 1; \
-	if [ "$$pie" != "$$($(OBJDIR)/mcc-static -print-reloc-model)" ] && cmp -s $(OBJDIR)/reloc_pie.s $(OBJDIR)/reloc_static.s; then \
-		echo "  host relocation model: $$pie and the default model give the same code"; exit 1; fi; \
 	if pic=$$(./$(TARGET) -fPIC -print-reloc-model 2> /dev/null) && [ "$$pic" != pic ]; then echo "  -fPIC: $$pic"; exit 1; fi; \
-	echo "  host relocation model ($$pie where the building compiler makes PIE): OK"; fi
+	echo "  host relocation model ($$pie where the building compiler makes PIE, $$own where it does not; checked:$$models): OK"; fi
 
 test-branch-hints: $(TARGET)
 	@mkdir -p $(OBJDIR)

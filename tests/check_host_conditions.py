@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """The three copies of the host conditions agree on every listed host.
 
+host_target.h's runtime name, anvil_arch_t constant and ANVIL_TEST_HOST_<X>
+macro (which tests/platform/posix/host.c and the Smalltalk tests key on) are
+checked against its -arch name as well.
+
 tests/platform/host_target.h (the tests and tests/host_arch.sh), MCC's
 src/platform/posix/host.c and windows/host.c, and cobcy's host_target() in
 src/main.c each name the host's target from the predefined macros of the
@@ -22,6 +26,23 @@ MCC_WINDOWS = ROOT / "samples/mcc/src/platform/windows/host.c"
 COBCY = ROOT / "samples/cobcy/src/main.c"
 COBCY_NONE = {"arm64_macos", "s390x"}
 
+# What host_target.h gives for each -arch name: the runtime generators' name,
+# the anvil_arch_t constant and the ANVIL_TEST_HOST_<target> macro (none for
+# the non-ELF hosts).
+HEADER_NAMES = {
+    "x86_64": ("x86_64", "ANVIL_ARCH_X86_64", "ANVIL_TEST_HOST_X86_64"),
+    "x86": ("i386", "ANVIL_ARCH_X86", "ANVIL_TEST_HOST_X86"),
+    "arm64": ("aarch64", "ANVIL_ARCH_ARM64", "ANVIL_TEST_HOST_ARM64"),
+    "arm64_macos": ("", "ANVIL_ARCH_ARM64", None),
+    "x86_64_windows": ("win64", "ANVIL_ARCH_X86_64", None),
+    "ppc64le": ("ppc64le", "ANVIL_ARCH_PPC64LE", "ANVIL_TEST_HOST_PPC64LE"),
+    "ppc64": ("ppc64", "ANVIL_ARCH_PPC64", "ANVIL_TEST_HOST_PPC64"),
+    "ppc32": ("ppc32", "ANVIL_ARCH_PPC32", "ANVIL_TEST_HOST_PPC32"),
+    "s390x": ("s390x", "ANVIL_ARCH_ZARCH", "ANVIL_TEST_HOST_S390X"),
+    "m68k": ("m68k", "ANVIL_ARCH_M68K", "ANVIL_TEST_HOST_M68K"),
+    "": ("", "ANVIL_ARCH_NONE", None),
+}
+
 # (triple, extra clang flags, the host's -arch name or "" for none).
 HOSTS = [
     ("x86_64-linux-gnu", [], "x86_64"),
@@ -29,6 +50,8 @@ HOSTS = [
     ("aarch64-linux-gnu", [], "arm64"),
     ("aarch64_be-linux-gnu", [], ""),
     ("arm64-apple-darwin", [], "arm64_macos"),
+    ("arm64-apple-ios", [], ""),
+    ("arm64_32-apple-watchos", [], ""),
     ("x86_64-apple-darwin", [], ""),
     ("powerpc64le-linux-gnu", [], "ppc64le"),
     ("powerpc64-linux-gnu", ["-mabi=elfv1"], "ppc64"),
@@ -70,7 +93,9 @@ def main():
     if not shutil.which("clang"):
         print("[skip] host conditions: clang unavailable")
         return 0
-    header = '#include "%s"\nANVIL_TEST_HOST_NAME\n' % HEADER
+    macros = sorted(set(re.findall(r"#define (ANVIL_TEST_HOST_[A-Z0-9_]+) 1", HEADER.read_text())))
+    header = '#include "%s"\nANVIL_TEST_HOST_NAME ANVIL_TEST_HOST_RUNTIME ANVIL_TEST_HOST_ARCH\n' % HEADER
+    header += "".join("#ifdef %s\ndefined_%s\n#endif\n" % (macro, macro) for macro in macros)
     mcc_posix = chain(MCC_POSIX, r"#if defined") + "HOST_TARGET\n"
     mcc_windows = chain(MCC_WINDOWS, r"#if defined") + "HOST_TARGET\n"
     cobcy = chain(COBCY, r"#if defined\(_WIN32\)")
@@ -85,7 +110,10 @@ def main():
         windows = preprocess(triple, flags, "_WIN32\n") != ["_WIN32"]
         mcc = preprocess(triple, flags, mcc_windows if windows else mcc_posix)
         cob = preprocess(triple, flags, cobcy)
-        found = names[-1].strip('"') if names else "?"
+        values = next((line.split() for line in names or [] if line.startswith('"')), None)
+        found = values[0].strip('"') if values and len(values) == 3 else "?"
+        header_found = (values[1].strip('"'), values[2]) if values and len(values) == 3 else None
+        defined = [line.removeprefix("defined_") for line in names or [] if line.startswith("defined_")]
         mcc_name = mcc[-1].removeprefix("MCC_ARCH_").lower() if mcc else "?"
         mcc_name = "" if mcc_name == "count" else mcc_name
         cob_match = re.search(r'return "([a-z0-9_]+)";', " ".join(cob or []))
@@ -95,6 +123,11 @@ def main():
         if (found, mcc_name, cob_name) != (expected, expected, cob_expected):
             print("%s: host_target.h '%s', MCC '%s', cobcy '%s'; expected '%s' (cobcy '%s')" %
                   (label, found, mcc_name, cob_name, expected, cob_expected))
+            failed = 1
+        runtime, arch, macro = HEADER_NAMES[expected]
+        if header_found != (runtime, arch) or defined != ([macro] if macro else []):
+            print("%s: host_target.h runtime and architecture %s, macros %s; expected ('%s', '%s'), %s" %
+                  (label, header_found, defined, runtime, arch, [macro] if macro else []))
             failed = 1
     if checked == 0:
         print("Host conditions: clang preprocesses for none of the listed hosts")

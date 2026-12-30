@@ -6,10 +6,11 @@
  * predefines it, or none (MCC_ARCH_COUNT: -arch is needed) on a host MCC
  * has no target for.  The ELF targets are Linux's ABIs: x32, AArch64 ILP32
  * (ILP32 on a 64-bit processor), big-endian AArch64, little-endian 32-bit
- * PowerPC and big-endian ELFv2 PowerPC 64 are none of them.  The same
+ * PowerPC and big-endian ELFv2 PowerPC 64 are none of them, and the Apple
+ * one is macOS's (not iOS's or watchOS's ILP32 one).  The same
  * conditions as tests/platform/host_target.h
  * (tests/check_host_conditions.py compares them). */
-#if defined(__APPLE__) && defined(__aarch64__)
+#if defined(__APPLE__) && defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) && defined(__aarch64__) && !defined(__ILP32__)
 #define HOST_TARGET MCC_ARCH_ARM64_MACOS
 #elif defined(__linux__) && defined(__x86_64__) && !defined(__ILP32__)
 #define HOST_TARGET MCC_ARCH_X86_64

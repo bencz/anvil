@@ -8,7 +8,9 @@
  * tests/check_host_conditions.py): the ELF targets are Linux's ABIs, so x32,
  * AArch64 ILP32 (ILP32 on a 64-bit processor), big-endian AArch64,
  * little-endian 32-bit PowerPC and big-endian ELFv2 PowerPC 64 are none of
- * them.  tests/host_arch.sh preprocesses this file, so the
+ * them; the Apple ARM64 target is macOS's (clang predefines
+ * __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ there), not iOS's or
+ * watchOS's ILP32 one.  tests/host_arch.sh preprocesses this file, so the
  * scripts see the same host.  ANVIL_TEST_HOST_NAME: the -arch name of MCC, cobcy and
  * bench/ir/run.sh ("" for none); ANVIL_TEST_HOST_RUNTIME: the runtime
  * generators' name (tests/target_name.h, "" for none); ANVIL_TEST_HOST_ARCH:
@@ -16,7 +18,7 @@
  * Darwin and Win64 ABIs); one ANVIL_TEST_HOST_<target> macro for #if on
  * the Linux targets.
  * The file includes nothing, for the preprocessor run of the scripts. */
-#if defined(__APPLE__) && defined(__aarch64__)
+#if defined(__APPLE__) && defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) && defined(__aarch64__) && !defined(__ILP32__)
 #define ANVIL_TEST_HOST_ARCH ANVIL_ARCH_ARM64
 #define ANVIL_TEST_HOST_NAME "arm64_macos"
 #define ANVIL_TEST_HOST_RUNTIME ""

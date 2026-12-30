@@ -7,21 +7,14 @@
 #include <unistd.h>
 #include <sys/wait.h>
 
-/* The GNU assemblers (<triple>-as, the whole triple) the host's own `as`
- * is: the Linux ELF ones of the host's processor family (it takes the
- * family's widths and byte orders through flags such as --32, -a32 and
- * -mbig), never one of another object format (COFF, Mach-O). */
+/* The GNU assemblers the tests request (<triple>-as, the whole triple)
+ * that the host's own `as` is: the Linux ELF ones of the host's processor
+ * family (it takes the family's widths and byte orders through flags such
+ * as --32, -a32 and -mbig), never one of another object format. */
 #if defined(ANVIL_TEST_HOST_X86_64) || defined(ANVIL_TEST_HOST_X86)
-static const char *const host_as_tools[] = {"x86_64-linux-gnu-as", "i386-linux-gnu-as", "i486-linux-gnu-as", "i586-linux-gnu-as",
-                                            "i686-linux-gnu-as"};
-#elif defined(ANVIL_TEST_HOST_ARM64)
-static const char *const host_as_tools[] = {"aarch64-linux-gnu-as"};
+static const char *const host_as_tools[] = {"i686-linux-gnu-as"};
 #elif defined(ANVIL_TEST_HOST_PPC64LE) || defined(ANVIL_TEST_HOST_PPC64) || defined(ANVIL_TEST_HOST_PPC32)
-static const char *const host_as_tools[] = {"powerpc-linux-gnu-as", "powerpc64-linux-gnu-as", "powerpc64le-linux-gnu-as"};
-#elif defined(ANVIL_TEST_HOST_S390X)
-static const char *const host_as_tools[] = {"s390x-linux-gnu-as"};
-#elif defined(ANVIL_TEST_HOST_M68K)
-static const char *const host_as_tools[] = {"m68k-linux-gnu-as"};
+static const char *const host_as_tools[] = {"powerpc64-linux-gnu-as", "powerpc64le-linux-gnu-as"};
 #else
 static const char *const host_as_tools[] = {NULL};
 #endif
