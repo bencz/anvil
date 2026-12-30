@@ -3543,7 +3543,7 @@ call.
   `sync`/`lwsync`/`isync`.
 - SystemZ: no atomic operation is printed yet (the HLASM printer fails on
   one); compare-and-swap (`CS`/`CSG`) and the z196 interlocked-access
-  facility (`LAA`, `LAN`, `LAO`, `LAX`) are open.
+  facility (`LAA`, `LAN`, `LAO`, `LAX`) are open (R425).
 
 ### Writeback Addressing
 

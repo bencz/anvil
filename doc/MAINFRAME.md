@@ -776,7 +776,7 @@ and the MCC execution corpus,
 "--target-cflags=--target=s390x-linux-gnu --sysroot=DIR -static -fuse-ld=lld"`
 with an s390x C library in DIR (binfmt runs the binaries through qemu).
 `alignas_c11` and `keyword_spellings_c23` ask for 16-aligned automatic
-objects (refused), and clang's unoptimized `tail_recursion_c99` overflows
+objects (refused, R426), and clang's unoptimized `tail_recursion_c99` overflows
 qemu's stack while ANVIL's -O2 and -O3 loops do not. Those two scripts
 assemble with clang's integrated assembler; `tests/run_qemu.py --corpus
 --arch=s390x` assembles and links MCC's output with GNU binutils
