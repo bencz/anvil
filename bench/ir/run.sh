@@ -29,18 +29,23 @@
 # user-mode instructions they execute (perf stat), which a busy machine
 # does not disturb.
 #
+# --intrinsics takes a kernel's reference from ref/intrinsics/ where one is
+# there: the kernel written with the reference compiler's intrinsics for
+# the target's instructions (each file falls back to the plain reference
+# where the target or CPU lacks them), the best C a programmer writes.
+#
 # --asm=DIR keeps both compilers' assembly of each kernel, side by side
 # (DIR/<arch>/<kernel>.clang.s and .anvil.s), for reading the differences.
 #
 # Usage: bench/ir/run.sh [--arch=x86_64|x86|arm64|ppc64|ppc64le|ppc32|s390x|m68k] [--cpu=NAME] [--qemu-cpu=NAME] [--ref-cflags=FLAGS] [--runner=CMD]
-#                        [--opt=-O2] [--runs=3] [--cc=clang] [--asm=DIR] [--insns] [kernel ...]
+#                        [--opt=-O2] [--runs=3] [--cc=clang] [--asm=DIR] [--insns] [--intrinsics] [kernel ...]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 DIR="$ROOT/bench/ir"
 # reference_cpu: the reference compiler's and qemu's names of ANVIL's model.
 source "$ROOT/tests/reference_cpu.sh"
-ARCH=x86_64; CPU=""; QEMU_CPU=""; REF_CFLAGS=""; RUNNER=""; OPT=-O2; RUNS=3; CC=""; ASM_DIR=""; HOST_INSNS=0; KERNELS=()
+ARCH=x86_64; CPU=""; QEMU_CPU=""; REF_CFLAGS=""; RUNNER=""; OPT=-O2; RUNS=3; CC=""; ASM_DIR=""; HOST_INSNS=0; INTRINSICS=0; KERNELS=()
 for arg in "$@"; do
     case "$arg" in
         --arch=*) ARCH="${arg#--arch=}" ;;
@@ -53,6 +58,7 @@ for arg in "$@"; do
         --cc=*) CC="${arg#--cc=}" ;;
         --asm=*) ASM_DIR="${arg#--asm=}" ;;
         --insns) HOST_INSNS=1 ;;
+        --intrinsics) INTRINSICS=1 ;;
         -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0"; exit 0 ;;
         *) KERNELS+=("$arg") ;;
     esac
@@ -199,15 +205,17 @@ else
 fi
 status=0
 for k in "${KERNELS[@]}"; do
+    ref_source="$DIR/ref/$k.c"
+    [ "$INTRINSICS" = 1 ] && [ -f "$DIR/ref/intrinsics/$k.c" ] && ref_source="$DIR/ref/intrinsics/$k.c"
     "$CC" $TARGET_CFLAGS "${DRIVER_FLAGS[@]}" -c "$DIR/driver/$k.c" -o "$WORK/$k.driver.o"
-    "$CC" $TARGET_CFLAGS "${REF_FLAGS[@]}" -c "$DIR/ref/$k.c" -o "$WORK/$k.ref.o"
+    "$CC" $TARGET_CFLAGS "${REF_FLAGS[@]}" -c "$ref_source" -o "$WORK/$k.ref.o"
     link "$WORK/$k.ref" "$WORK/$k.driver.o" "$WORK/$k.ref.o"
     "$GEN" "$k" "$WORK/$k.s" "${GEN_FLAGS[@]}"
     "$CC" $TARGET_CFLAGS ${CPU_CFLAGS[@]+"${CPU_CFLAGS[@]}"} -c "$WORK/$k.s" -o "$WORK/$k.anvil.o"
     link "$WORK/$k.anvil" "$WORK/$k.driver.o" "$WORK/$k.anvil.o"
     if [ -n "$ASM_DIR" ]; then
         mkdir -p "$ASM_DIR/$ARCH"
-        "$CC" $TARGET_CFLAGS "${REF_FLAGS[@]}" -S -o "$ASM_DIR/$ARCH/$k.clang.s" "$DIR/ref/$k.c"
+        "$CC" $TARGET_CFLAGS "${REF_FLAGS[@]}" -S -o "$ASM_DIR/$ARCH/$k.clang.s" "$ref_source"
         cp "$WORK/$k.s" "$ASM_DIR/$ARCH/$k.anvil.s"
     fi
     expected=$(${RUN[@]+"${RUN[@]}"} "$WORK/$k.ref"); got=$(${RUN[@]+"${RUN[@]}"} "$WORK/$k.anvil")
