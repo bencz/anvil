@@ -270,6 +270,21 @@ static bool systemz_declare_vector_scratch(anvil_mir_func_t *mir, anvil_cpu_feat
     return true;
 }
 
+/* The atomic operations on a byte or halfword work through pool
+ * registers besides the printer's temporaries (systemz_atomic_scratch). */
+static bool systemz_declare_atomic_scratch(anvil_mir_func_t *mir)
+{
+    for (size_t index = 0; index < anvil_mir_num_instrs(mir); index++) {
+        anvil_mir_instr_info_t info;
+        if (!anvil_mir_get_instr_info(mir, index, &info))
+            return false;
+        uint64_t scratch = systemz_atomic_scratch(mir, index, &info);
+        if (scratch && !anvil_mir_set_instr_scratch(mir, index, ANVIL_MIR_REG_GPR, info.scratch[ANVIL_MIR_REG_GPR] | scratch))
+            return false;
+    }
+    return true;
+}
+
 bool anvil_mainframe_regalloc_mir_features(anvil_mir_func_t *mir, anvil_mainframe_variant_t variant, anvil_cpu_features_t features)
 {
     const anvil_mainframe_target_desc_t *desc = anvil_mainframe_get_target_desc(variant);
@@ -305,7 +320,8 @@ bool anvil_mainframe_regalloc_mir_features(anvil_mir_func_t *mir, anvil_mainfram
          .num_aliases = SYSTEMZ_NUM_VECTOR_FPRS}};
     /* hlasm.c's temporaries (R0, R1, R14, R15, F0, V0) are outside the
      * pools: it writes pool registers only as results, across calls or as
-     * an instruction's declared scratch (V29, systemz_declare_vector_scratch). */
+     * an instruction's declared scratch (V29, systemz_declare_vector_scratch;
+     * an atomic field's mask and operands, systemz_declare_atomic_scratch). */
     anvil_regalloc_class_config_t scratch_configs[] = {
         {.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = (int)desc->num_scratch_gpr_regs, .phys_regs = desc->scratch_gpr_regs,
          .printer_declares_writes = true},
@@ -313,7 +329,7 @@ bool anvil_mainframe_regalloc_mir_features(anvil_mir_func_t *mir, anvil_mainfram
         {.reg_class = ANVIL_MIR_REG_VECTOR, .num_phys_regs = SYSTEMZ_NUM_SCRATCH_VECTOR_REGS, .phys_regs = systemz_scratch_vector_regs,
          .printer_declares_writes = true}};
     bool vectors = systemz_has_vectors(mir);
-    if (vectors && !systemz_declare_vector_scratch(mir, features))
+    if ((vectors && !systemz_declare_vector_scratch(mir, features)) || !systemz_declare_atomic_scratch(mir))
         return false;
     size_t num_classes = sizeof(configs) / sizeof(configs[0]) - (vectors ? 0 : 1);
     anvil_mir_allocation_t allocation = {

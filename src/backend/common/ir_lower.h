@@ -179,6 +179,10 @@ anvil_mir_func_t *anvil_ir_lower_function(anvil_ir_lower_t *lower);
  * conversion operations, stack objects, addresses, SELECT, loads, stores,
  * branches, switches), the target_instr hook for the rest. */
 bool anvil_ir_lower_instr(anvil_ir_lower_t *lower, anvil_instr_t *instr);
+/* An atomic operation as one MIR ATOMIC instruction (the last added):
+ * its operands as uses, its result as the definition; refused (an error
+ * on the context) for a value in a register pair (pair_type). */
+bool anvil_ir_lower_atomic(anvil_ir_lower_t *lower, const anvil_instr_t *instr);
 /* An access instruction at `displacement` from its address (the last
  * use). */
 bool anvil_ir_add_access(anvil_ir_lower_t *lower, anvil_mir_opcode_t op, anvil_mir_vreg_t def, anvil_mir_vreg_t *uses, size_t num_uses, int64_t displacement);

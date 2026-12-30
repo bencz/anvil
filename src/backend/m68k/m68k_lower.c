@@ -554,6 +554,9 @@ static bool lower_atomic(m68k_lower_t *lower, anvil_instr_t *instr)
         wide |= m68k_needs_pair(lower, instr->operands[operand]->type);
     if (wide)
         return lower_wide_atomic(lower, instr);
+    bool calls = (instr->op == ANVIL_OP_ATOMIC_RMW || instr->op == ANVIL_OP_ATOMIC_CMPXCHG) && !(lower->features & ANVIL_FEATURE_M68K_CAS);
+    if (!calls)
+        return anvil_ir_lower_atomic(&lower->base, instr);
     for (size_t operand = 0; operand < instr->num_operands; operand++) {
         uses[operand] = anvil_ir_lower_value(&lower->base, instr->operands[operand]);
         if (uses[operand] == ANVIL_MIR_NO_VREG)
@@ -562,33 +565,27 @@ static bool lower_atomic(m68k_lower_t *lower, anvil_instr_t *instr)
     anvil_mir_vreg_t def = instr->result ? m68k_add_vreg_for_type(lower, instr->result->type) : ANVIL_MIR_NO_VREG;
     if (instr->result && def == ANVIL_MIR_NO_VREG)
         return false;
-    bool calls = (instr->op == ANVIL_OP_ATOMIC_RMW || instr->op == ANVIL_OP_ATOMIC_CMPXCHG) && !(lower->features & ANVIL_FEATURE_M68K_CAS);
-    if (!calls) {
-        if (!anvil_mir_add_atomic(lower->base.mir, instr->op, def, uses, instr->num_operands, &instr->atomic))
+    /* The routine takes the pointer and the values extended to words; its width is the value's. */
+    if (instr->num_operands < 2)
+        return false;
+    size_t bytes = anvil_type_size(instr->operands[1]->type);
+    size_t width = bytes <= 1 ? 0 : bytes <= 2 ? 1 : 2;
+    const anvil_runtime_helpers_t *helpers = lower->abi->runtime_helpers;
+    if (instr->op == ANVIL_OP_ATOMIC_RMW && (unsigned)instr->atomic.rmw >= ANVIL_ATOMIC_RMW_COUNT)
+        return false;
+    const char *name = instr->op == ANVIL_OP_ATOMIC_CMPXCHG ? helpers->atomic_cmpxchg[width] : helpers->atomic_rmw[instr->atomic.rmw][width];
+    anvil_wide_pair_t args[3];
+    for (size_t operand = 0; operand < instr->num_operands; operand++) {
+        anvil_mir_vreg_t word = uses[operand];
+        const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(lower->base.mir, word);
+        if (info && info->size_bits < 32)
+            word = anvil_mir_extend_gpr(lower->base.mir, word, 32, info->is_signed);
+        if (word == ANVIL_MIR_NO_VREG)
             return false;
-    } else {
-        /* The routine takes the pointer and the values extended to words; its width is the value's. */
-        if (instr->num_operands < 2)
-            return false;
-        size_t bytes = anvil_type_size(instr->operands[1]->type);
-        size_t width = bytes <= 1 ? 0 : bytes <= 2 ? 1 : 2;
-        const anvil_runtime_helpers_t *helpers = lower->abi->runtime_helpers;
-        if (instr->op == ANVIL_OP_ATOMIC_RMW && (unsigned)instr->atomic.rmw >= ANVIL_ATOMIC_RMW_COUNT)
-            return false;
-        const char *name = instr->op == ANVIL_OP_ATOMIC_CMPXCHG ? helpers->atomic_cmpxchg[width] : helpers->atomic_rmw[instr->atomic.rmw][width];
-        anvil_wide_pair_t args[3];
-        for (size_t operand = 0; operand < instr->num_operands; operand++) {
-            anvil_mir_vreg_t word = uses[operand];
-            const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(lower->base.mir, word);
-            if (info && info->size_bits < 32)
-                word = anvil_mir_extend_gpr(lower->base.mir, word, 32, info->is_signed);
-            if (word == ANVIL_MIR_NO_VREG)
-                return false;
-            args[operand] = (anvil_wide_pair_t){ANVIL_MIR_NO_VREG, word};
-        }
-        if (!m68k_wide_call_helper(lower, name, args, instr->num_operands, (anvil_wide_pair_t){ANVIL_MIR_NO_VREG, def}))
-            return false;
+        args[operand] = (anvil_wide_pair_t){ANVIL_MIR_NO_VREG, word};
     }
+    if (!m68k_wide_call_helper(lower, name, args, instr->num_operands, (anvil_wide_pair_t){ANVIL_MIR_NO_VREG, def}))
+        return false;
     return !instr->result || anvil_lower_vreg_put(&lower->base.values, instr->result, def);
 }
 

@@ -31,6 +31,7 @@ src/backend/systemz/
         hlasm.c             Allocated MIR instructions, the function's printing passes, the HLASM syntax
         statement.c         Statements in a syntax: instructions and their lengths, labels, branches, the literal table
         vector.c            The vector facility's operations (MIR VECTOR instructions)
+        atomic.c            Atomic operations (MIR ATOMIC instructions): CS, CSG, the interlocked-access forms
         hlasm_data.c        Global storage and initializer encoding
         hlasm_names.c       Symbol spelling
         hlasm_dispatch.c    HLASM printer vtable and module terminator
@@ -85,8 +86,8 @@ and the HFP extensions; the z900 z/Architecture's own instructions (ESAME, in z/
 `ANVIL_FEATURE_ZARCH_64BIT`);
 the z990 long displacements and HFP multiply-add; the z9 extended immediates
 and DFP; the z10 the general-instructions extension and `EXRL`; the z196
-distinct operands, high word, interlocked access 1, load/store on condition,
-population count and the floating-point extension; the zEC12 miscellaneous
+distinct operands, high word, interlocked access 1, fast-BCR-serialization,
+load/store on condition, population count and the floating-point extension; the zEC12 miscellaneous
 extensions, interlocked access 2 and DFP zoned conversion; the z13 the vector
 facility, load/store on condition 2, DFP packed conversion and
 load-and-zero-rightmost-byte; the z14 vector enhancements 1, vector packed
@@ -99,9 +100,10 @@ models.
 
 All five have real lowering, legality checking, allocation, spilling and text
 emission. The Linux form runs under qemu-user (see "Validation boundary");
-the HLASM forms are checked by reading their output. Atomics are not
-supplied by this family (R425); variadic functions read their arguments through
-the MVS parameter list or the Linux `va_list`. CPU model/facility gating
+the HLASM forms are checked by reading their output. Atomics are `CS`/`CSG`
+and the interlocked-access forms where the model has them (BACKENDS.md,
+"Atomics"; doublewords on the 31-bit forms are refused); variadic functions
+read their arguments through the MVS parameter list or the Linux `va_list`. CPU model/facility gating
 still needs a systematic audit.
 
 ## Architecture, linkage and assembler are separate contracts

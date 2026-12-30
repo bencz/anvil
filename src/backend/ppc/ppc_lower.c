@@ -728,29 +728,11 @@ static bool target_instr(anvil_ir_lower_t *base, anvil_instr_t *instr)
     case ANVIL_OP_ATOMIC_RMW:
     case ANVIL_OP_ATOMIC_CMPXCHG:
     case ANVIL_OP_ATOMIC_FENCE: {
-        anvil_mir_vreg_t uses[3];
-        for (size_t operand = 0; operand < instr->num_operands && operand < 3; operand++) {
-            if (ppc_needs_i64_pair(lower, instr->operands[operand]->type)) {
-                if (lower->base.func->parent && lower->base.func->parent->ctx)
-                    anvil_set_error(lower->base.func->parent->ctx, ANVIL_ERR_CODEGEN, "32-bit PowerPC atomics on 64-bit values are not supported");
-                return false;
-            }
-            uses[operand] = anvil_ir_lower_value(&lower->base, instr->operands[operand]);
-            if (uses[operand] == ANVIL_MIR_NO_VREG)
-                return false;
-        }
-
-        anvil_mir_vreg_t def = instr->result ? ppc_add_vreg_for_type(lower, instr->result->type) : ANVIL_MIR_NO_VREG;
-        if ((instr->result && def == ANVIL_MIR_NO_VREG) || instr->num_operands > 3 ||
-            !anvil_mir_add_atomic(lower->base.mir, instr->op, def, uses, instr->num_operands, &instr->atomic))
-            return false;
-
         /* r0 and r5-r10 are the reservation loop's temporaries; r3, r4 and
          * r11 stage the operands (one parallel move, reading them first). */
         uint64_t temporaries = UINT64_C(1) | (UINT64_C(0xff) << 3) | (UINT64_C(1) << 11);
-        if (!anvil_mir_set_instr_clobbers(lower->base.mir, anvil_mir_num_instrs(lower->base.mir) - 1, ANVIL_MIR_REG_GPR, temporaries))
-            return false;
-        return !instr->result || anvil_lower_vreg_put(&lower->base.values, instr->result, def);
+        return anvil_ir_lower_atomic(&lower->base, instr) &&
+               anvil_mir_set_instr_clobbers(lower->base.mir, anvil_mir_num_instrs(lower->base.mir) - 1, ANVIL_MIR_REG_GPR, temporaries);
     }
     case ANVIL_OP_VA_START: {
         if (!instr->result || !lower->base.func->type->data.func.variadic || !lower->desc->abi_ops->add_va_start)

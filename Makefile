@@ -102,6 +102,7 @@ BACKEND_SRCS = \
 	$(SRC_DIR)/backend/systemz/abi/mvs_arena_31.c \
 	$(SRC_DIR)/backend/systemz/abi/mvs_arena_64.c \
 	$(SRC_DIR)/backend/systemz/abi/elf64.c \
+	$(SRC_DIR)/backend/systemz/asm/atomic.c \
 	$(SRC_DIR)/backend/systemz/asm/hlasm.c \
 	$(SRC_DIR)/backend/systemz/asm/hlasm_data.c \
 	$(SRC_DIR)/backend/systemz/asm/hlasm_decimal.c \

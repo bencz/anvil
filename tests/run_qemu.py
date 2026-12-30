@@ -29,7 +29,9 @@ ROOT = Path(__file__).resolve().parents[1]
 # (LLD links no PowerPC64 ELFv1; empty: the compiler driver's own), QEMU, the
 # atomics runtime's variants, the CPU of the vector-call test (none: qemu-ppc
 # runs no VSX CPU; m68k has no vector unit) and the assembler of MCC's output
-# (clang, or gnu: <triple>-as through Clang).  `cc` names a GCC cross compiler
+# (clang, or gnu: <triple>-as through Clang).  `atomics_flags`, the compiler
+# flags of an atomics variant: the CPU model it assembles for (Clang's
+# oldest z/Architecture model is the z10, its default).  `cc` names a GCC cross compiler
 # as the reference where Clang lacks the target (it takes no --target);
 # `mcc_flags`, MCC's flags for the CPU the reference compiles for.
 TARGETS = {
@@ -42,7 +44,8 @@ TARGETS = {
     "ppc64le": dict(mcc="ppc64le", target="powerpc64le-linux-gnu", flags=[], loader="/lib64/ld64.so.2", linker="lld",
                     qemu="qemu-ppc64le-static", atomics=(), vector_call_cpu="power8", assembler="clang"),
     "s390x": dict(mcc="s390x", target="s390x-linux-gnu", flags=[], loader="/lib/ld64.so.1", linker="s390x-linux-gnu-ld",
-                  qemu="qemu-s390x-static", atomics=(), vector_call_cpu=None, assembler="gnu"),
+                  qemu="qemu-s390x-static", atomics=("s390x-z900", "s390x-z10", "s390x-z196", "s390x-zec12"), vector_call_cpu=None, assembler="gnu",
+                  atomics_flags={"s390x-z10": ["-march=z10"], "s390x-z196": ["-march=z196"], "s390x-zec12": ["-march=zEC12"]}),
     # GCC's 68881 code (its default, the 68020) evaluates in extended
     # precision (FLT_EVAL_METHOD 2); its 68040 code rounds every operation,
     # as ANVIL's does on every model, and QEMU's default CPU runs both.  The
@@ -217,7 +220,8 @@ def main():
             binary = folder / "runtime"
             if not run(name, "codegen", [generator, assembly, folder / "atomic_cases.h", variant, opt]):
                 continue
-            objects = ["-I" + str(folder), "tests/atomic_runtime_shim.c", "tests/platform/posix/threads.c", assembly]
+            flags = target.get("atomics_flags", {}).get(variant, [])
+            objects = [*generated_as, *flags, "-I" + str(folder), "tests/atomic_runtime_shim.c", "tests/platform/posix/threads.c", assembly]
             if link(name, objects, binary):
                 execute(name, binary)
 

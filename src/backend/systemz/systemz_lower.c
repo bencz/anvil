@@ -349,6 +349,12 @@ static bool systemz_target_instr(anvil_ir_lower_t *base, anvil_instr_t *instr)
 {
     systemz_lower_t *lower = (systemz_lower_t *)base;
     switch (instr->op) {
+    case ANVIL_OP_ATOMIC_LOAD:
+    case ANVIL_OP_ATOMIC_STORE:
+    case ANVIL_OP_ATOMIC_RMW:
+    case ANVIL_OP_ATOMIC_CMPXCHG:
+    case ANVIL_OP_ATOMIC_FENCE:
+        return anvil_ir_lower_atomic(&lower->base, instr);
     case ANVIL_OP_VA_START:
         return lower->desc->abi_ops->lower_va_start(lower, instr);
     case ANVIL_OP_CALL:

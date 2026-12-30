@@ -2,66 +2,6 @@
 #include "../../common/asm_addend.h"
 #include "../../common/ir_lower.h"
 
-/* The general-register forms of one operation on a word and on a
- * doubleword (a storage form also has the word's RXY spelling, for a 20-bit
- * displacement): logical adds and subtracts (never an overflow interrupt),
- * the distinct-operands forms (K; the 64-bit shifts name their source on
- * every z/Architecture model) and the storage-operand forms. */
-typedef enum {
-    SYSTEMZ_COPY,
-    SYSTEMZ_XOR,
-    SYSTEMZ_OR,
-    SYSTEMZ_AND,
-    SYSTEMZ_ADD,
-    SYSTEMZ_SUB,
-    SYSTEMZ_ADD_DISTINCT,
-    SYSTEMZ_SUB_DISTINCT,
-    SYSTEMZ_AND_DISTINCT,
-    SYSTEMZ_OR_DISTINCT,
-    SYSTEMZ_XOR_DISTINCT,
-    SYSTEMZ_AND_COMPLEMENT,
-    SYSTEMZ_OR_COMPLEMENT,
-    SYSTEMZ_NOT_XOR,
-    SYSTEMZ_NOT_AND,
-    SYSTEMZ_NOT_OR,
-    SYSTEMZ_SHL,
-    SYSTEMZ_SHR,
-    SYSTEMZ_SAR,
-    SYSTEMZ_SHL_DISTINCT,
-    SYSTEMZ_SHR_DISTINCT,
-    SYSTEMZ_SAR_DISTINCT,
-    SYSTEMZ_ADD_IMMEDIATE,
-    SYSTEMZ_ADD_IMMEDIATE_DISTINCT,
-    SYSTEMZ_ADD_FULLWORD_IMMEDIATE,
-    SYSTEMZ_ADD_LOGICAL_IMMEDIATE,
-    SYSTEMZ_SUB_LOGICAL_IMMEDIATE,
-    SYSTEMZ_ADD_LOGICAL_IMMEDIATE_DISTINCT,
-    SYSTEMZ_MUL_IMMEDIATE,
-    SYSTEMZ_COMPARE,
-    SYSTEMZ_COMPARE_LOGICAL,
-    SYSTEMZ_COMPARE_IMMEDIATE,
-    SYSTEMZ_COMPARE_FULLWORD_IMMEDIATE,
-    SYSTEMZ_COMPARE_LOGICAL_FULLWORD_IMMEDIATE,
-    SYSTEMZ_LOAD_IMMEDIATE,
-    SYSTEMZ_LOAD_ON_CONDITION,
-    SYSTEMZ_LOAD_IMMEDIATE_ON_CONDITION,
-    SYSTEMZ_NEGATE,
-    SYSTEMZ_TEST,
-    SYSTEMZ_ADD_CARRY,
-    SYSTEMZ_SUB_BORROW,
-    SYSTEMZ_DIVIDE_LOGICAL,
-    SYSTEMZ_BRANCH_COUNT,
-    SYSTEMZ_BRANCH_COUNT_RX,
-    SYSTEMZ_STORE,
-    SYSTEMZ_XOR_STORAGE,
-    SYSTEMZ_OR_STORAGE,
-    SYSTEMZ_ADD_STORAGE,
-    SYSTEMZ_SUB_STORAGE,
-    SYSTEMZ_AND_STORAGE,
-    SYSTEMZ_COMPARE_STORAGE,
-    SYSTEMZ_COMPARE_LOGICAL_STORAGE,
-    SYSTEMZ_FORM_COUNT
-} systemz_form_t;
 
 static const char *const systemz_forms[SYSTEMZ_FORM_COUNT][3] = {
     [SYSTEMZ_COPY] = {"LR", "LGR", NULL},
@@ -109,6 +49,7 @@ static const char *const systemz_forms[SYSTEMZ_FORM_COUNT][3] = {
     [SYSTEMZ_BRANCH_COUNT] = {"BRCT", "BRCTG", NULL},
     [SYSTEMZ_BRANCH_COUNT_RX] = {"BCT", "BCTG", NULL},
     [SYSTEMZ_STORE] = {"ST", "STG", NULL},
+    [SYSTEMZ_LOAD] = {"L", "LG", NULL},
     [SYSTEMZ_XOR_STORAGE] = {"X", "XG", "XY"},
     [SYSTEMZ_OR_STORAGE] = {"O", "OG", "OY"},
     [SYSTEMZ_ADD_STORAGE] = {"AL", "ALG", "ALY"},
@@ -118,13 +59,12 @@ static const char *const systemz_forms[SYSTEMZ_FORM_COUNT][3] = {
     [SYSTEMZ_COMPARE_LOGICAL_STORAGE] = {"CL", "CLG", "CLY"},
 };
 
-static const char *systemz_form(systemz_form_t form, bool wide)
+const char *systemz_form(systemz_form_t form, bool wide)
 {
     return systemz_forms[form][wide];
 }
 
-/* The form for the variant's whole general register. */
-static const char *systemz_register_form(const systemz_emit_t *emit, systemz_form_t form)
+const char *systemz_register_form(const systemz_emit_t *emit, systemz_form_t form)
 {
     return systemz_form(form, emit->desc->has_64bit_gprs);
 }
@@ -477,7 +417,7 @@ static const char *systemz_extend_mnemonic(const systemz_emit_t *emit, uint16_t 
     return forms[is_signed][bits == 8 ? 0 : bits == 16 ? 1 : 2];
 }
 
-static void systemz_emit_integer_normalize(systemz_emit_t *emit, const char *reg, uint16_t bits, bool is_signed)
+void systemz_emit_integer_normalize(systemz_emit_t *emit, const char *reg, uint16_t bits, bool is_signed)
 {
     const char *extend = bits < 32 ? systemz_extend_mnemonic(emit, bits, is_signed) : NULL;
     if (extend) {
@@ -575,6 +515,25 @@ static bool systemz_load_zero_extends(void *ctx, const anvil_mir_instr_info_t *i
     if (def->size_bits > 16 || (info->op == ANVIL_MIR_OP_LOAD && systemz_extending_load(emit, def)))
         return true;
     return systemz_narrow_needs_extension(emit, def, info->def);
+}
+
+bool systemz_emit_narrow_load(systemz_emit_t *emit, const anvil_mir_vreg_info_t *info, anvil_mir_vreg_t def, const char *address, bool overlaps,
+                              bool long_displacement)
+{
+    const char *extending = systemz_extending_load(emit, info);
+    if (extending) {
+        systemz_op(emit, extending, "%s,%s", systemz_vreg_reg_name(emit, def), address);
+        return true;
+    }
+    if (info->reg_class != ANVIL_MIR_REG_GPR || info->size_bits > 8 || !overlaps || !systemz_narrow_needs_extension(emit, info, def))
+        return false;
+    /* IC inserts into a cleared register; when the destination is an
+     * address register, clear R1 instead and move the byte over. */
+    systemz_op(emit, systemz_register_form(emit, SYSTEMZ_XOR), "%s,%s", systemz_temp(emit, 1), systemz_temp(emit, 1));
+    systemz_op(emit, long_displacement ? "ICY" : "IC", "%s,%s", systemz_temp(emit, 1), address);
+    systemz_op(emit, systemz_register_form(emit, SYSTEMZ_COPY), "%s,%s", systemz_vreg_reg_name(emit, def), systemz_temp(emit, 1));
+    systemz_emit_narrow_load_suffix(emit, info, def);
+    return true;
 }
 
 /* A narrow load printed without its extension (IC into an uncleared
@@ -900,6 +859,8 @@ static bool systemz_relative_operand(systemz_emit_t *emit, anvil_mir_instr_info_
 static bool systemz_takes_immediate(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, int64_t value)
 {
     const systemz_emit_t *emit = ctx;
+    if (info->op == ANVIL_MIR_OP_ATOMIC)
+        return systemz_atomic_takes_immediate(emit, index, info, use);
     if (info->op == ANVIL_MIR_OP_VECTOR)
         return systemz_vector_takes_immediate(emit, index, info, use, value);
     if (info->op == ANVIL_MIR_OP_STORE) {
@@ -2768,20 +2729,8 @@ static void systemz_emit_load(systemz_emit_t *emit, anvil_mir_instr_info_t instr
     if (systemz_fold_load(emit, instr, index, info))
         return;
     systemz_memory_operand(emit, instr, index, 0, systemz_phys_reg(emit, instr.def), &overlaps, address, sizeof(address));
-    const char *extending = systemz_extending_load(emit, info);
-    if (extending) {
-        systemz_op(emit, extending, "%s,%s", systemz_vreg_reg_name(emit, instr.def), address);
+    if (systemz_emit_narrow_load(emit, info, instr.def, address, overlaps, systemz_long_disp(instr)))
         return;
-    }
-    if (info->reg_class == ANVIL_MIR_REG_GPR && info->size_bits <= 8 && overlaps && systemz_narrow_needs_extension(emit, info, instr.def)) {
-        /* IC inserts into a cleared register; when the destination is an
-         * address register, clear R1 instead and move the byte over. */
-        systemz_op(emit, systemz_register_form(emit, SYSTEMZ_XOR), "%s,%s", systemz_temp(emit, 1), systemz_temp(emit, 1));
-        systemz_op(emit, systemz_long_disp(instr) ? "ICY" : "IC", "%s,%s", systemz_temp(emit, 1), address);
-        systemz_op(emit, systemz_register_form(emit, SYSTEMZ_COPY), "%s,%s", systemz_vreg_reg_name(emit, instr.def), systemz_temp(emit, 1));
-        systemz_emit_narrow_load_suffix(emit, info, instr.def);
-        return;
-    }
     systemz_emit_narrow_load_prefix(emit, info, instr.def);
     const char *op = systemz_load_and_test(emit, index, &instr, info) ? (info->size_bits == 64 ? "LTG" : "LT")
                                                                       : systemz_load_op(emit, info->size_bits, info->reg_class, systemz_long_disp(instr));
@@ -3595,7 +3544,7 @@ static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t
         systemz_emit_vector(emit, instr, index);
         break;
     case ANVIL_MIR_OP_ATOMIC:
-        emit->code.failed = true;
+        systemz_emit_atomic(emit, instr, index);
         break;
     }
 }

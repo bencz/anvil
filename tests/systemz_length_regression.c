@@ -18,7 +18,7 @@ static const char *const bytes2[] = {
 static const char *const bytes4[] = {
     "A", "AD", "ADBR", "AE", "AEBR", "AGFR", "AGHI", "AGR", "AHI", "AL", "ALCGR", "ALCR", "ALGFR", "ALGR", "ALGRK", "ALRK", "B", "BAL", "BC", "BCT",
     "BCTGR", "BE", "BNE", "BRAS", "BRC", "BRCT", "BRCTG", "C", "CDBR", "CDFBR", "CDFR", "CDGBR", "CDGR", "CE", "CEBR", "CEFBR", "CEFR", "CEGBR",
-    "CEGR", "CFDBR", "CFDR", "CFEBR", "CFER", "CGDBR", "CGDR", "CGEBR", "CGER", "CGHI", "CGR", "CH", "CHI", "CL", "CLGR", "CLI", "CLM", "CVB", "D",
+    "CEGR", "CFDBR", "CFDR", "CFEBR", "CFER", "CGDBR", "CGDR", "CGEBR", "CGER", "CGHI", "CGR", "CH", "CHI", "CL", "CLGR", "CLI", "CLM", "CS", "CVB", "D",
     "DD", "DDBR", "DE", "DEBR", "DLGR", "DLR", "DSGR", "FLOGR", "IC", "J", "JE", "JH", "JL", "JNE", "L", "LA", "LCDBR", "LCEBR", "LCGR", "LD",
     "LDEBR", "LDER", "LDGR", "LE", "LEDBR", "LGBR", "LGDR", "LGFR", "LGHI", "LGHR", "LGR", "LH", "LHI", "LLGCR", "LLGFR", "LLGHR", "LM", "LOCGR",
     "LOCR", "LPDBR", "LPEBR", "LPGR", "LRVGR", "LRVR", "LTGR", "M", "MADBR", "MAEBR", "MD", "MDBR", "ME", "MEEBR", "MGHI", "MGRK", "MHI", "MLGR",
@@ -30,8 +30,9 @@ static const char *const bytes4[] = {
 static const char *const bytes6[] = {
     "ADB", "AEB", "AFI", "AGFI", "AGHIK", "AHIK", "ALFI", "ALG", "ALGFI", "ALGHSIK", "ALGSI", "ALHSIK", "ALSI", "ALY", "AP", "BCTG", "BRASL", "BRCL",
     "CDB", "CEB", "CFI", "CG", "CGFI", "CGHSI", "CGIJ", "CGRJ", "CGRJNH", "CHHSI", "CHSI", "CIJ", "CIJL", "CLC", "CLFHSI", "CLFI", "CLG", "CLGFI",
-    "CLGHSI", "CLGIJ", "CLGIJH", "CLGRJ", "CLHHSI", "CLIJ", "CLIJE", "CLIY", "CLRJ", "CLY", "CP", "CRJ", "CRJE", "CVBG", "CVDG", "CY", "DDB", "DEB",
-    "DP", "ED", "EDMK", "ICY", "IILF", "LARL", "LAY", "LDY", "LEY", "LG", "LGB", "LGF", "LGFI", "LGFRL", "LGH", "LGHRL", "LGRL", "LHRL", "LHY",
+    "CLGHSI", "CLGIJ", "CLGIJH", "CLGRJ", "CLHHSI", "CLIJ", "CLIJE", "CLIY", "CLRJ", "CLY", "CP", "CRJ", "CRJE", "CSG", "CVBG", "CVDG", "CY", "DDB",
+    "DEB", "DP", "ED", "EDMK", "ICY", "IILF", "LAA", "LAAG", "LAAL", "LAALG", "LAN", "LANG", "LAO", "LAOG", "LARL", "LAX", "LAXG", "LAY",
+    "LDY", "LEY", "LG", "LGB", "LGF", "LGFI", "LGFRL", "LGH", "LGHRL", "LGRL", "LHRL", "LHY",
     "LLGC", "LLGF", "LLGFRL", "LLGH", "LLGHRL", "LLH", "LLHRL", "LLILF", "LMG", "LOCGHI", "LOCHI", "LRL", "LRV", "LRVG", "LT", "LTG", "LY", "MDB",
     "MEEB", "MP", "MSFI", "MSG", "MSGFI", "MVC", "MVGHI", "MVHHI", "MVHI", "MVIY", "MVN", "MVO", "MVZ", "NC", "NG", "NILF", "NIY", "NY", "OC", "OG",
     "OILF", "OIY", "OY", "PACK", "RISBG", "RLL", "RLLG", "SDB", "SEB", "SLFI", "SLG", "SLGFI", "SLLG", "SLLK", "SLY", "SP", "SRAG", "SRAK", "SRLG",

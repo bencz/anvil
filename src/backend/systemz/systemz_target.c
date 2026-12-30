@@ -97,6 +97,14 @@ bool anvil_systemz_backend_sibling_calls(anvil_backend_t *be)
     return desc && desc->abi_ops->sibling_calls;
 }
 
+/* CS covers a word and every narrower field of one, CSG a doubleword
+ * where the registers have 64 bits. */
+bool anvil_systemz_backend_atomic_is_lock_free(anvil_backend_t *be, anvil_type_t *type)
+{
+    const anvil_mainframe_target_desc_t *desc = systemz_backend_desc(be);
+    return desc && anvil_atomic_type_valid(type) && type->size <= (desc->has_64bit_gprs ? 8u : 4u);
+}
+
 size_t anvil_systemz_backend_max_stack_alignment(anvil_backend_t *be)
 {
     const anvil_mainframe_target_desc_t *desc = systemz_backend_desc(be);

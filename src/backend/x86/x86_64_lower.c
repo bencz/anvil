@@ -547,22 +547,9 @@ static bool target_instr(anvil_ir_lower_t *base, anvil_instr_t *instr)
     case ANVIL_OP_ATOMIC_RMW:
     case ANVIL_OP_ATOMIC_CMPXCHG:
     case ANVIL_OP_ATOMIC_FENCE: {
-        anvil_mir_vreg_t uses[3];
-        for (size_t operand = 0; operand < instr->num_operands; operand++) {
-            uses[operand] = anvil_ir_lower_value(&lower->base, instr->operands[operand]);
-            if (uses[operand] == ANVIL_MIR_NO_VREG)
-                return false;
-        }
-
-        anvil_mir_vreg_t def = instr->result ? x64_add_vreg_for_type(lower, instr->result->type) : ANVIL_MIR_NO_VREG;
-        if ((instr->result && def == ANVIL_MIR_NO_VREG) || !anvil_mir_add_atomic(lower->base.mir, instr->op, def, uses, instr->num_operands, &instr->atomic))
-            return false;
-
         uint64_t scratch = (UINT64_C(1) << X64_RAX) | (UINT64_C(1) << X64_RCX) | (UINT64_C(1) << X64_RDX) | (UINT64_C(1) << X64_R11);
-        if (!anvil_mir_set_instr_clobbers(lower->base.mir, anvil_mir_num_instrs(lower->base.mir) - 1, ANVIL_MIR_REG_GPR, scratch))
-            return false;
-
-        return !instr->result || anvil_lower_vreg_put(&lower->base.values, instr->result, def);
+        return anvil_ir_lower_atomic(&lower->base, instr) &&
+               anvil_mir_set_instr_clobbers(lower->base.mir, anvil_mir_num_instrs(lower->base.mir) - 1, ANVIL_MIR_REG_GPR, scratch);
     }
 
     case ANVIL_OP_VA_START: {

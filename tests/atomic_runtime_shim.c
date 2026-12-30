@@ -9,14 +9,86 @@ typedef struct {
     unsigned size;
     unsigned operation;
     unsigned order;
+    unsigned sign;      /* the old value sign-extended from its size */
 } atomic_case;
 
 #include "atomic_cases.h"
+
+/* An aligned doubleword seen as its bytes. */
+typedef union {
+    uint64_t word;
+    unsigned char bytes[8];
+} storage_cell;
+
+/* The `size`-byte value at `bytes`, in the target's byte order. */
+static uint64_t field_read(const unsigned char *bytes, unsigned size)
+{
+    uint8_t byte;
+    uint16_t half;
+    uint32_t word;
+    uint64_t doubleword;
+    switch (size)
+    {
+        case 1:
+            memcpy(&byte, bytes, 1);
+            return byte;
+        case 2:
+            memcpy(&half, bytes, 2);
+            return half;
+        case 4:
+            memcpy(&word, bytes, 4);
+            return word;
+        default:
+            memcpy(&doubleword, bytes, 8);
+            return doubleword;
+    }
+}
+
+static void field_write(unsigned char *bytes, unsigned size, uint64_t value)
+{
+    uint8_t byte = (uint8_t)value;
+    uint16_t half = (uint16_t)value;
+    uint32_t word = (uint32_t)value;
+    switch (size)
+    {
+        case 1:
+            memcpy(bytes, &byte, 1);
+            break;
+        case 2:
+            memcpy(bytes, &half, 2);
+            break;
+        case 4:
+            memcpy(bytes, &word, 4);
+            break;
+        default:
+            memcpy(bytes, &value, 8);
+            break;
+    }
+}
 
 typedef struct {
     uint64_t counter;
     uint64_t sums[4];
 } concurrent_case;
+
+enum { FIELD_INCREMENTS = 50000 };
+
+/* Each thread adds to its own byte and its own halfword of shared words:
+ * an update of one field through its word keeps the others. */
+typedef struct {
+    storage_cell bytes;
+    storage_cell halves;
+} field_case;
+
+static void increment_fields(void *opaque, size_t index)
+{
+    field_case *state = opaque;
+    for (unsigned iteration = 0; iteration < FIELD_INCREMENTS; iteration++)
+    {
+        atomic_case_0_3_0(state->bytes.bytes + index, 1, 0);
+        atomic_case_1_3_0(state->halves.bytes + 2 * index, 1, 0);
+    }
+}
 
 static void increment(void *opaque, size_t index)
 {
@@ -105,9 +177,12 @@ int main(void)
         uint64_t mask = test->size == 8 ? UINT64_MAX : (UINT64_C(1) << (test->size * 8)) - 1;
         for (unsigned sample = 0; sample < 32; sample++)
         {
-            uint64_t storage = UINT64_C(0xa7b392cdfe019583) ^ (sample * UINT64_C(0x193387aba2));
-            uint64_t untouched = storage & ~mask;
-            uint64_t original = storage & mask;
+            /* The value at every aligned offset of a doubleword, in the
+             * target's byte order: the bytes around it stay. */
+            unsigned offset = sample % (8 / test->size) * test->size;
+            storage_cell cell = { UINT64_C(0xa7b392cdfe019583) ^ (sample * UINT64_C(0x193387aba2)) };
+            storage_cell wanted_cell = cell;
+            uint64_t original = field_read(cell.bytes + offset, test->size);
             uint64_t operand = (UINT64_C(0xf131def71913) + sample) & mask;
             uint64_t expected = sample & 1 ? original : original ^ 1;
             uint64_t after = original;
@@ -140,13 +215,34 @@ int main(void)
                     break;
             }
 
-            uint64_t old = test->function(&storage, operand, expected);
+            uint64_t old = test->function(cell.bytes + offset, operand, expected);
             uint64_t wanted_old = test->operation == 1 ? 0 : original;
-            uint64_t wanted_storage = untouched | (after & mask);
-            if (old != wanted_old || storage != wanted_storage)
+            uint64_t sign_bit = UINT64_C(1) << (test->size * 8 - 1);
+            if (test->sign && (wanted_old & sign_bit))
+                wanted_old |= ~mask;
+            field_write(wanted_cell.bytes + offset, test->size, after & mask);
+            if (old != wanted_old || memcmp(cell.bytes, wanted_cell.bytes, sizeof(cell.bytes)) != 0)
             {
-                fprintf(stderr, "atomic case failed: size=%u op=%u order=%u sample=%u old=%llu expected=%llu\n",
-                        test->size, test->operation, test->order, sample, (unsigned long long)old, (unsigned long long)wanted_old);
+                fprintf(stderr, "atomic case failed: size=%u op=%u order=%u sample=%u offset=%u old=%llu expected=%llu\n", test->size, test->operation,
+                        test->order, sample, offset, (unsigned long long)old, (unsigned long long)wanted_old);
+                return 1;
+            }
+        }
+    }
+
+    /* AND, OR and XOR of the constant 0x5a into each byte of a doubleword. */
+    void (*const constant_updates[])(void *) = { atomic_constant_0, atomic_constant_1, atomic_constant_2 };
+    for (unsigned operation = 0; operation < 3; operation++)
+    {
+        for (unsigned offset = 0; offset < 8; offset++)
+        {
+            storage_cell cell = { UINT64_C(0xa7b392cdfe019583) }, wanted = cell;
+            unsigned char byte = wanted.bytes[offset];
+            wanted.bytes[offset] = (unsigned char)(operation == 0 ? byte & 0x5a : operation == 1 ? byte | 0x5a : byte ^ 0x5a);
+            constant_updates[operation](cell.bytes + offset);
+            if (memcmp(cell.bytes, wanted.bytes, sizeof(cell.bytes)) != 0)
+            {
+                fprintf(stderr, "atomic constant update failed: op=%u offset=%u\n", operation, offset);
                 return 1;
             }
         }
@@ -165,6 +261,19 @@ int main(void)
         if (concurrent.counter != 200000 || total != UINT64_C(200000) * 199999 / 2)
         {
             fprintf(stderr, "concurrent atomic increments lost updates or returned duplicate old values\n");
+            return 1;
+        }
+    }
+
+    field_case fields = { { 0 }, { 0 } };
+    if (!anvil_test_run_threads(4, increment_fields, &fields))
+        return 1;
+    for (unsigned index = 0; index < 4; index++)
+    {
+        if (field_read(fields.bytes.bytes + index, 1) != (FIELD_INCREMENTS & UINT8_MAX) ||
+            field_read(fields.halves.bytes + 2 * index, 2) != (FIELD_INCREMENTS & UINT16_MAX))
+        {
+            fprintf(stderr, "concurrent byte or halfword updates disturbed their neighbours\n");
             return 1;
         }
     }

@@ -189,6 +189,231 @@ static bool check_operations(anvil_arch_t architecture, anvil_cpu_model_t cpu, u
     return valid;
 }
 
+/* The instructions whose mnemonic is `mnemonic` (any case) and whose
+ * operands begin with `operands` (NULL: any), in either SystemZ syntax: a
+ * line's label (HLASM's name field, a GNU label) is skipped. */
+static size_t count_instructions(const char *assembly, const char *mnemonic, const char *operands)
+{
+    size_t count = 0;
+    for (const char *line = assembly; line && *line;) {
+        const char *end = strchr(line, '\n');
+        size_t length = end ? (size_t)(end - line) : strlen(line);
+        const char *cursor = line;
+        if (*cursor != ' ' && *cursor != '\t')
+            while (cursor < line + length && *cursor != ' ' && *cursor != '\t')
+                cursor++;
+        while (cursor < line + length && (*cursor == ' ' || *cursor == '\t'))
+            cursor++;
+        size_t name = strlen(mnemonic), index = 0;
+        while (index < name && cursor + index < line + length && (cursor[index] | 0x20) == (mnemonic[index] | 0x20))
+            index++;
+        const char *after = cursor + index;
+        if (index == name && after < line + length && (*after == ' ' || *after == '\t')) {
+            while (after < line + length && (*after == ' ' || *after == '\t'))
+                after++;
+            size_t wanted = operands ? strlen(operands) : 0;
+            if (!operands || ((size_t)(line + length - after) >= wanted && strncmp(after, operands, wanted) == 0))
+                count++;
+        }
+        line = end ? end + 1 : NULL;
+    }
+    return count;
+}
+
+typedef struct {
+    const char *mnemonic;
+    const char *operands;
+    size_t count; /* SIZE_MAX: at least one */
+} systemz_expectation_t;
+
+enum { SYSTEMZ_ANY = -1 };
+
+/* On a SystemZ form (`sysv`: the Linux linkage, else the HLASM one) for
+ * `cpu`: a sequentially consistent load, store and fence, every
+ * read-modify-write of `bits` with the parameter or (`constant`) a
+ * constant byte as its operand, its result read (`used`) or not, and a
+ * compare-and-swap; each expectation holds. */
+static bool check_systemz(anvil_arch_t architecture, bool sysv, anvil_cpu_model_t cpu, unsigned bits, bool constant, bool used,
+                          const systemz_expectation_t *expected, size_t count)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(architecture, NULL);
+    bool valid = ctx && (!sysv || anvil_ctx_set_abi(ctx, ANVIL_ABI_SYSV) == ANVIL_OK) && anvil_ctx_set_cpu(ctx, cpu) == ANVIL_OK;
+    anvil_module_t *module = valid ? anvil_module_create(ctx, "systemz_atomics") : NULL;
+    if (!module) {
+        anvil_ctx_destroy(ctx);
+        return false;
+    }
+    anvil_type_t *integer = bits == 8 ? anvil_type_u8(ctx) : bits == 16 ? anvil_type_i16(ctx) : bits == 32 ? anvil_type_u32(ctx) : anvil_type_u64(ctx);
+    anvil_type_t *params[] = {anvil_type_ptr(ctx, integer), integer, integer};
+    anvil_func_t *func = anvil_func_create(module, "operations", anvil_type_func(ctx, integer, params, 3, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+    anvil_value_t *address = anvil_func_get_param(func, 0), *value = anvil_func_get_param(func, 1), *desired = anvil_func_get_param(func, 2);
+    anvil_value_t *operand = constant ? anvil_const_u8(ctx, 0x5a) : value;
+    anvil_value_t *total = anvil_build_atomic_load(ctx, address, ANVIL_ORDER_SEQ_CST, "loaded");
+    valid &= anvil_build_atomic_store(ctx, value, address, ANVIL_ORDER_SEQ_CST) && anvil_build_atomic_fence(ctx, ANVIL_ORDER_SEQ_CST);
+    const anvil_atomic_rmw_t operations[] = {ANVIL_ATOMIC_EXCHANGE, ANVIL_ATOMIC_ADD, ANVIL_ATOMIC_SUB, ANVIL_ATOMIC_AND, ANVIL_ATOMIC_OR, ANVIL_ATOMIC_XOR};
+    for (size_t i = 0; i < sizeof(operations) / sizeof(operations[0]); i++) {
+        anvil_value_t *old = anvil_build_atomic_rmw(ctx, operations[i], address, operand, ANVIL_ORDER_SEQ_CST, "old");
+        valid &= old != NULL;
+        if (used && old)
+            total = anvil_build_xor(ctx, total, old, "total");
+    }
+    total = anvil_build_xor(ctx, total, anvil_build_atomic_cmpxchg(ctx, address, value, desired, ANVIL_ORDER_SEQ_CST, ANVIL_ORDER_SEQ_CST, "swapped"), "total");
+    valid &= anvil_build_ret(ctx, total);
+    char *assembly = NULL;
+    size_t length = 0;
+    valid &= anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+    for (size_t i = 0; valid && i < count; i++) {
+        size_t found = count_instructions(assembly, expected[i].mnemonic, expected[i].operands);
+        valid = expected[i].count == (size_t)SYSTEMZ_ANY ? found > 0 : found == expected[i].count;
+        if (!valid)
+            fprintf(stderr, "%s %s: %zu found\n", expected[i].mnemonic, expected[i].operands ? expected[i].operands : "", found);
+    }
+    if (!valid)
+        fprintf(stderr, "SystemZ atomics (arch %d, cpu %d, %u bits, %s, %s) failed: %s\n%s\n", (int)architecture, (int)cpu, bits,
+                constant ? "constant" : "variable", used ? "used" : "unused", anvil_ctx_get_error(ctx), assembly ? assembly : "");
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
+/* A doubleword on the 31-bit forms would need a register pair (CDS): its
+ * atomics are refused, and reported as not lock-free; a word is. */
+static bool check_systemz_pairs(anvil_arch_t architecture, bool wide_registers)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(architecture, NULL);
+    anvil_module_t *module = ctx ? anvil_module_create(ctx, "systemz_pairs") : NULL;
+    if (!module) {
+        anvil_ctx_destroy(ctx);
+        return false;
+    }
+    anvil_type_t *integer = anvil_type_u64(ctx);
+    anvil_type_t *pointer = anvil_type_ptr(ctx, integer);
+    bool valid = anvil_atomic_is_lock_free(ctx, anvil_type_u32(ctx)) && anvil_atomic_is_lock_free(ctx, anvil_type_u8(ctx)) &&
+                 anvil_atomic_is_lock_free(ctx, integer) == wide_registers;
+    anvil_func_t *func = anvil_func_create(module, "pair", anvil_type_func(ctx, integer, &pointer, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+    valid &= anvil_build_ret(ctx, anvil_build_atomic_load(ctx, anvil_func_get_param(func, 0), ANVIL_ORDER_ACQUIRE, "loaded"));
+    char *assembly = NULL;
+    size_t length = 0;
+    bool generated = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK;
+    const char *error = anvil_ctx_get_error(ctx);
+    valid &= wide_registers ? generated : !generated && error && strstr(error, "wider than a register");
+    if (!valid)
+        fprintf(stderr, "SystemZ doubleword atomics (arch %d) failed: %s\n", (int)architecture, error ? error : "");
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
+/* Orders below sequential consistency print no serialization on SystemZ:
+ * a relaxed and an acquire load, a release store, the acquire, release and
+ * acq_rel fences; a sequentially consistent fence after a call still
+ * serializes. */
+static bool check_systemz_orders(void)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ZARCH, NULL);
+    bool valid = ctx && anvil_ctx_set_abi(ctx, ANVIL_ABI_SYSV) == ANVIL_OK;
+    anvil_module_t *module = valid ? anvil_module_create(ctx, "systemz_orders") : NULL;
+    if (!module) {
+        anvil_ctx_destroy(ctx);
+        return false;
+    }
+    anvil_type_t *integer = anvil_type_u32(ctx);
+    anvil_type_t *pointer = anvil_type_ptr(ctx, integer);
+    anvil_func_t *callee = anvil_func_declare(module, "elsewhere", anvil_type_func(ctx, anvil_type_void(ctx), NULL, 0, false));
+    anvil_func_t *func = anvil_func_create(module, "orders", anvil_type_func(ctx, integer, &pointer, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+    anvil_value_t *address = anvil_func_get_param(func, 0);
+    anvil_value_t *relaxed = anvil_build_atomic_load(ctx, address, ANVIL_ORDER_RELAXED, "relaxed");
+    anvil_value_t *acquired = anvil_build_atomic_load(ctx, address, ANVIL_ORDER_ACQUIRE, "acquired");
+    valid &= anvil_build_atomic_store(ctx, relaxed, address, ANVIL_ORDER_RELEASE) && anvil_build_atomic_fence(ctx, ANVIL_ORDER_ACQUIRE) &&
+             anvil_build_atomic_fence(ctx, ANVIL_ORDER_RELEASE) && anvil_build_atomic_fence(ctx, ANVIL_ORDER_ACQ_REL);
+    char *assembly = NULL;
+    size_t length = 0;
+    valid &= anvil_build_atomic_store(ctx, acquired, address, ANVIL_ORDER_SEQ_CST) &&
+             anvil_build_call_checked(ctx, anvil_func_get_value(callee), NULL, 0, "", NULL) &&
+             anvil_build_atomic_fence(ctx, ANVIL_ORDER_SEQ_CST) && anvil_build_ret(ctx, anvil_build_add(ctx, relaxed, acquired, "sum")) &&
+             anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+    valid = valid && count_instructions(assembly, "bcr", "15,0") == 2 && count_instructions(assembly, "l", NULL) == 2;
+    if (!valid)
+        fprintf(stderr, "SystemZ atomic orders failed: %s\n%s\n", anvil_ctx_get_error(ctx), assembly ? assembly : "");
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
+static bool check_systemz_forms(void)
+{
+    /* z900: CS loops and BCR 15,0, one serialization for the store and the
+     * fence after it; no instruction of a later facility. */
+    static const systemz_expectation_t z900_words[] = {
+        {"cs", NULL, SYSTEMZ_ANY}, {"bcr", "15,0", 1}, {"bcr", "14,0", 0}, {"laa", NULL, 0}, {"laal", NULL, 0}, {"lan", NULL, 0}, {"l", NULL, SYSTEMZ_ANY},
+    };
+    /* z196: the interlocked forms (LAA where the Linux linkage masks the
+     * fixed-point overflow, after LCR for a subtraction) and BCR 14,0; the
+     * exchange and the compare still CS. */
+    static const systemz_expectation_t z196_words[] = {
+        {"laa", NULL, 2}, {"lcr", NULL, 1}, {"lan", NULL, 1}, {"lao", NULL, 1}, {"lax", NULL, 1}, {"cs", NULL, 2}, {"bcr", "14,0", 1}, {"bcr", "15,0", 0},
+    };
+    static const systemz_expectation_t z196_doublewords[] = {
+        {"laag", NULL, 2}, {"lcgr", NULL, 1}, {"lang", NULL, 1}, {"laog", NULL, 1}, {"laxg", NULL, 1}, {"csg", NULL, 2}, {"lg", NULL, SYSTEMZ_ANY},
+        {"stg", NULL, 1},
+    };
+    static const systemz_expectation_t z10_doublewords[] = {
+        {"csg", NULL, 7}, {"laag", NULL, 0}, {"lang", NULL, 0}, {"bcr", "15,0", 1},
+    };
+    /* A field's updates through its word: CS on the word for each, the
+     * shifts placing the operand and taking the old value out. */
+    static const systemz_expectation_t z10_halfwords[] = {
+        {"cs", NULL, 7}, {"lgh", NULL, 1}, {"sth", NULL, 1}, {"sll", NULL, SYSTEMZ_ANY}, {"srl", NULL, SYSTEMZ_ANY}, {"sra", NULL, SYSTEMZ_ANY}, {"lan", NULL, 0},
+    };
+    /* With the interlocked-access facility 1 a byte's AND, OR and XOR are
+     * LAN, LAO and LAX on its word; with facility 2, of a constant nothing
+     * reads the result of, NI, OI and XI on the byte itself. */
+    static const systemz_expectation_t z196_bytes[] = {
+        {"lan", NULL, 1}, {"lao", NULL, 1}, {"lax", NULL, 1}, {"cs", NULL, 4}, {"ni", NULL, 0}, {"oi", NULL, 0}, {"xi", NULL, 0},
+    };
+    static const systemz_expectation_t zec12_bytes[] = {
+        {"ni", "0(%r2),90", 1}, {"oi", "0(%r2),90", 1}, {"xi", "0(%r2),90", 1}, {"lan", NULL, 0}, {"cs", NULL, 4},
+    };
+    /* The HLASM forms: S/370 has CS and BCR 15,0; S/390 relative branches;
+     * z/Architecture under MVS, whose linkage leaves the fixed-point
+     * overflow unmasked, LAAL and its subtraction without LCR. */
+    static const systemz_expectation_t s370_bytes[] = {
+        {"cs", NULL, 7}, {"bcr", "15,0", 1}, {"ic", NULL, SYSTEMZ_ANY}, {"stc", NULL, 1}, {"bl", NULL, SYSTEMZ_ANY}, {"brc", NULL, 0}, {"laa", NULL, 0},
+    };
+    static const systemz_expectation_t s390_halfwords[] = {
+        {"cs", NULL, 7}, {"bcr", "15,0", 1}, {"lh", NULL, SYSTEMZ_ANY}, {"sth", NULL, 1},
+    };
+    static const systemz_expectation_t mvs_z196_words[] = {
+        {"laal", NULL, 2}, {"lcr", NULL, 0}, {"lan", NULL, 1}, {"cs", NULL, 2}, {"bcr", "14,0", 1}, {"laa", NULL, 0},
+    };
+    static const systemz_expectation_t mvs_z900_doublewords[] = {
+        {"csg", NULL, 7}, {"bcr", "15,0", 1}, {"lg", NULL, SYSTEMZ_ANY}, {"stg", NULL, SYSTEMZ_ANY},
+    };
+#define SYSTEMZ_CHECK(arch, sysv, cpu, bits, constant, used, rows) check_systemz(arch, sysv, cpu, bits, constant, used, rows, sizeof(rows) / sizeof(rows[0]))
+    bool valid = SYSTEMZ_CHECK(ANVIL_ARCH_ZARCH, true, ANVIL_CPU_ZARCH_Z900, 32, false, true, z900_words);
+    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_ZARCH, true, ANVIL_CPU_ZARCH_Z196, 32, false, true, z196_words);
+    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_ZARCH, true, ANVIL_CPU_ZARCH_Z196, 64, false, true, z196_doublewords);
+    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_ZARCH, true, ANVIL_CPU_ZARCH_Z10, 64, false, true, z10_doublewords);
+    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_ZARCH, true, ANVIL_CPU_ZARCH_Z10, 16, false, true, z10_halfwords);
+    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_ZARCH, true, ANVIL_CPU_ZARCH_Z196, 8, true, false, z196_bytes);
+    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_ZARCH, true, ANVIL_CPU_ZARCH_ZEC12, 8, true, false, zec12_bytes);
+    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_S370, false, ANVIL_CPU_S370_BASE, 8, false, true, s370_bytes);
+    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_S370_XA, false, ANVIL_CPU_S370_XA, 32, false, true, z900_words);
+    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_S390, false, ANVIL_CPU_S390_G5, 16, false, true, s390_halfwords);
+    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_ZARCH, false, ANVIL_CPU_ZARCH_Z196, 32, false, true, mvs_z196_words);
+    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_ZARCH, false, ANVIL_CPU_ZARCH_Z900, 64, false, true, mvs_z900_doublewords);
+#undef SYSTEMZ_CHECK
+    for (anvil_arch_t architecture = ANVIL_ARCH_S370; architecture <= ANVIL_ARCH_ZARCH; architecture++)
+        valid &= check_systemz_pairs(architecture, architecture == ANVIL_ARCH_ZARCH);
+    return valid;
+}
+
 int main(void)
 {
     bool x64 = check_contracts(ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC);
@@ -213,5 +438,6 @@ int main(void)
         forms &= check_operations(architecture, cpu, 8, false, locked_bytes, sizeof(locked_bytes) / sizeof(locked_bytes[0])) &&
                  check_operations(architecture, cpu, 16, false, locked_words, sizeof(locked_words) / sizeof(locked_words[0]));
     }
-    return x64 && arm64 && lse && i386 && forms ? 0 : 1;
+    bool systemz = check_systemz_forms() && check_systemz_orders();
+    return x64 && arm64 && lse && i386 && forms && systemz ? 0 : 1;
 }

@@ -88,7 +88,8 @@ static const char *const systemz_six_byte[] = {
     "DDB",   "CEB",   "CDB",   "MVC",   "CLC",   "NC",    "OC",    "XC",    "MVZ",   "MVN",   "MVO",   "PACK",  "UNPK",  "ZAP",
     "AP",    "SP",    "MP",    "DP",    "CP",    "ED",    "EDMK",  "TR",    "TRT",   "SRP",   "LRV",   "LRVG",  "STRV",  "STRVG",
     "LRL",   "LGRL",  "LGFRL", "LLGFRL", "LHRL", "LGHRL", "LLHRL", "LLGHRL", "STRL", "STGRL", "STHRL", "LLH",   "LOCHI", "LOCGHI",
-    "CHHSI", "CHSI",  "CGHSI", "CLHHSI", "CLFHSI", "CLGHSI", "CLIY", "NIY",   "OIY",   "XIY",   "ALSI",  "ALGSI",
+    "CHHSI", "CHSI",  "CGHSI", "CLHHSI", "CLFHSI", "CLGHSI", "CLIY", "NIY",   "OIY",   "XIY",   "ALSI",  "ALGSI", "CSG",   "LAA",
+    "LAAG",  "LAAL",  "LAALG", "LAN",   "LANG",  "LAO",   "LAOG",  "LAX",   "LAXG",
 };
 /* Six bytes whatever the suffix: compare and branch (RIE) by its
  * condition, and the vector facility's instructions (VRR, VRX, VRI, VRS

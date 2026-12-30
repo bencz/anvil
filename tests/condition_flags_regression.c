@@ -550,7 +550,9 @@ static int flag_readers_hold(const char *text, const flag_rules_t *rules, const 
             seen++;
             after_reader |= readers > 0;
         }
-        if (mnemonic_in(mnemonic, rules->readers)) {
+        /* A SystemZ atomic loop's own branch reads its CS. */
+        bool loop_branch = strstr(held, "ATOM_") != NULL;
+        if (mnemonic_in(mnemonic, rules->readers) && !loop_branch) {
             if (!valid)
                 return -1;
             inside |= after_reader;
@@ -604,8 +606,9 @@ typedef struct {
  * one tests the condition again; the form is the last instruction of an
  * exclusive or reservation loop, which changes them itself (ARM64 stlxr is
  * taken to), so the compare inside a cmpxchg's loop is not one the readers
- * read.  SystemZ prints no atomics yet, nor i386 64-bit ones: once they
- * are, their cases here check them.  Sibling calls: the readers stay before the jump; the MVS linkage
+ * read; so is SystemZ's CS loop (its CS sets the condition code), and its
+ * interlocked forms set it too.  The 31-bit SystemZ forms and i386 print
+ * no 64-bit atomics.  Sibling calls: the readers stay before the jump; the MVS linkage
  * makes none, its call stays after them. */
 static const form_case_t form_cases[] = {
     {ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, ATOMIC_ADD, "\tlock xadd", true},
@@ -638,7 +641,17 @@ static const form_case_t form_cases[] = {
     {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, ATOMIC_UNUSED, "\tstwcx. ", true},
     {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, ATOMIC_CMPXCHG, "\tstwcx. ", true},
     {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER10, ATOMIC_WIDE, "\tstdcx. ", true},
-    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, ATOMIC_ADD, NULL, false},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, ATOMIC_ADD, " LAAL ", true},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, ATOMIC_UNUSED, " LAAL ", true},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, ATOMIC_OR, " LAO ", true},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, ATOMIC_SWAP, " CS ", true},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, ATOMIC_CMPXCHG, " CS ", true},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z196, ATOMIC_WIDE, " LAALG ", true},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900, ATOMIC_AND, " CS ", true},
+    {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z900, ATOMIC_WIDE, " CSG ", true},
+    {ANVIL_ARCH_S390, ANVIL_CPU_GENERIC, ATOMIC_ADD, " CS ", true},
+    {ANVIL_ARCH_S370, ANVIL_CPU_GENERIC, ATOMIC_CMPXCHG, " CS ", true},
+    {ANVIL_ARCH_S390, ANVIL_CPU_GENERIC, ATOMIC_WIDE, NULL, false},
     {ANVIL_ARCH_X86_64, ANVIL_CPU_GENERIC, SIBLING, "\tjmp g", false},
     {ANVIL_ARCH_X86, ANVIL_CPU_X86_PENTIUM4, SIBLING, "\tjmp g", false},
     {ANVIL_ARCH_ARM64, ANVIL_CPU_GENERIC, SIBLING, "\tb g", false},

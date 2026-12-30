@@ -373,6 +373,73 @@ struct systemz_emit {
     anvil_mir_vreg_t widening_factor, widening_word;
 };
 
+/* The general-register forms of one operation on a word and on a
+ * doubleword (a storage form also has the word's RXY spelling, for a 20-bit
+ * displacement): logical adds and subtracts (never an overflow interrupt),
+ * the distinct-operands forms (K; the 64-bit shifts name their source on
+ * every z/Architecture model) and the storage-operand forms. */
+typedef enum {
+    SYSTEMZ_COPY,
+    SYSTEMZ_XOR,
+    SYSTEMZ_OR,
+    SYSTEMZ_AND,
+    SYSTEMZ_ADD,
+    SYSTEMZ_SUB,
+    SYSTEMZ_ADD_DISTINCT,
+    SYSTEMZ_SUB_DISTINCT,
+    SYSTEMZ_AND_DISTINCT,
+    SYSTEMZ_OR_DISTINCT,
+    SYSTEMZ_XOR_DISTINCT,
+    SYSTEMZ_AND_COMPLEMENT,
+    SYSTEMZ_OR_COMPLEMENT,
+    SYSTEMZ_NOT_XOR,
+    SYSTEMZ_NOT_AND,
+    SYSTEMZ_NOT_OR,
+    SYSTEMZ_SHL,
+    SYSTEMZ_SHR,
+    SYSTEMZ_SAR,
+    SYSTEMZ_SHL_DISTINCT,
+    SYSTEMZ_SHR_DISTINCT,
+    SYSTEMZ_SAR_DISTINCT,
+    SYSTEMZ_ADD_IMMEDIATE,
+    SYSTEMZ_ADD_IMMEDIATE_DISTINCT,
+    SYSTEMZ_ADD_FULLWORD_IMMEDIATE,
+    SYSTEMZ_ADD_LOGICAL_IMMEDIATE,
+    SYSTEMZ_SUB_LOGICAL_IMMEDIATE,
+    SYSTEMZ_ADD_LOGICAL_IMMEDIATE_DISTINCT,
+    SYSTEMZ_MUL_IMMEDIATE,
+    SYSTEMZ_COMPARE,
+    SYSTEMZ_COMPARE_LOGICAL,
+    SYSTEMZ_COMPARE_IMMEDIATE,
+    SYSTEMZ_COMPARE_FULLWORD_IMMEDIATE,
+    SYSTEMZ_COMPARE_LOGICAL_FULLWORD_IMMEDIATE,
+    SYSTEMZ_LOAD_IMMEDIATE,
+    SYSTEMZ_LOAD_ON_CONDITION,
+    SYSTEMZ_LOAD_IMMEDIATE_ON_CONDITION,
+    SYSTEMZ_NEGATE,
+    SYSTEMZ_TEST,
+    SYSTEMZ_ADD_CARRY,
+    SYSTEMZ_SUB_BORROW,
+    SYSTEMZ_DIVIDE_LOGICAL,
+    SYSTEMZ_BRANCH_COUNT,
+    SYSTEMZ_BRANCH_COUNT_RX,
+    SYSTEMZ_STORE,
+    SYSTEMZ_LOAD,
+    SYSTEMZ_XOR_STORAGE,
+    SYSTEMZ_OR_STORAGE,
+    SYSTEMZ_ADD_STORAGE,
+    SYSTEMZ_SUB_STORAGE,
+    SYSTEMZ_AND_STORAGE,
+    SYSTEMZ_COMPARE_STORAGE,
+    SYSTEMZ_COMPARE_LOGICAL_STORAGE,
+    SYSTEMZ_FORM_COUNT
+} systemz_form_t;
+
+/* A form's mnemonic on a word or (`wide`) a doubleword, and on the
+ * variant's whole general register (asm/hlasm.c). */
+const char *systemz_form(systemz_form_t form, bool wide);
+const char *systemz_register_form(const systemz_emit_t *emit, systemz_form_t form);
+
 /* Lowering state: the shared IR-to-MIR state, the target, and what the
  * linkage keeps between a function's parameters and its returns. */
 typedef struct {
@@ -566,6 +633,15 @@ const char *systemz_load_op(systemz_emit_t *emit, uint16_t size_bits, anvil_mir_
 const char *systemz_store_op(systemz_emit_t *emit, uint16_t size_bits, anvil_mir_reg_class_t reg_class, bool long_disp);
 void systemz_emit_narrow_load_prefix(systemz_emit_t *emit, const anvil_mir_vreg_info_t *info, anvil_mir_vreg_t dst);
 void systemz_emit_narrow_load_suffix(systemz_emit_t *emit, const anvil_mir_vreg_info_t *info, anvil_mir_vreg_t dst);
+/* The load of `def` from `address` where it needs no prefix: one load
+ * extending a narrow value (LLGC, LGH...), or a byte inserted through R1
+ * where the destination is the address's register (`overlaps`); false,
+ * nothing printed, otherwise. */
+bool systemz_emit_narrow_load(systemz_emit_t *emit, const anvil_mir_vreg_info_t *info, anvil_mir_vreg_t def, const char *address, bool overlaps,
+                              bool long_displacement);
+/* Register `reg` holding a `bits`-wide integer extended by its signedness
+ * through the whole register. */
+void systemz_emit_integer_normalize(systemz_emit_t *emit, const char *reg, uint16_t bits, bool is_signed);
 const char *systemz_frame_operand(systemz_emit_t *emit, int offset, int temp, char *buf, size_t len);
 bool systemz_emit_symbol_name(const systemz_emit_t *emit, char *dest, size_t max_len, const char *src);
 void systemz_emit_scaled_count(systemz_emit_t *emit, const char *reg, long long elem_size);
@@ -674,6 +750,7 @@ bool systemz_operation_immediate(anvil_op_t op, int64_t value, bool wide, anvil_
 bool anvil_systemz_backend_sibling_calls(anvil_backend_t *be);
 anvil_mem_lowering_t anvil_systemz_backend_mem_lowering(anvil_backend_t *be, const anvil_mem_request_t *request);
 size_t anvil_systemz_backend_max_stack_alignment(anvil_backend_t *be);
+bool anvil_systemz_backend_atomic_is_lock_free(anvil_backend_t *be, anvil_type_t *type);
 size_t anvil_systemz_backend_max_global_alignment(anvil_backend_t *be);
 /* The widest vector the variant's table covers with the context's CPU: 16
  * bytes with the vector facility (z13), else none. */
@@ -707,6 +784,7 @@ anvil_syntax_t anvil_systemz_backend_abi_syntax(anvil_backend_t *be, anvil_abi_t
     .operation_immediate = anvil_systemz_backend_operation_immediate,              \
     .sibling_calls = anvil_systemz_backend_sibling_calls,                          \
     .max_stack_alignment = anvil_systemz_backend_max_stack_alignment,              \
+    .atomic_is_lock_free = anvil_systemz_backend_atomic_is_lock_free,              \
     .preferred_vector_bytes = anvil_systemz_backend_preferred_vector_bytes,        \
     .mem_lowering = anvil_systemz_backend_mem_lowering,                            \
     .max_global_alignment = anvil_systemz_backend_max_global_alignment,            \
@@ -770,6 +848,13 @@ bool systemz_vector_takes_immediate(const systemz_emit_t *emit, size_t index, co
  * into doublewords), which the allocator is told is its scratch
  * (anvil_mir_set_instr_scratch). */
 bool systemz_vector_needs_scratch(const anvil_vector_isa_t *isa, const anvil_mir_instr_info_t *info);
+/* The atomic operations (asm/atomic.c): MIR ATOMIC instruction `index`;
+ * whether its use `use` is a constant the instruction reads in place (NI,
+ * OI or XI); the general registers it works through besides the printer's
+ * temporaries, which the allocator is told are its scratch. */
+void systemz_emit_atomic(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index);
+bool systemz_atomic_takes_immediate(const systemz_emit_t *emit, size_t index, const anvil_mir_instr_info_t *instr, size_t use);
+uint64_t systemz_atomic_scratch(const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info);
 /* A function in its target's syntax; `ctx` (NULL: none) receives the
  * reason it cannot be printed. */
 bool systemz_emit_mir(anvil_ctx_t *ctx, const anvil_mir_func_t *mir, anvil_mainframe_variant_t variant, anvil_fp_format_t fp_format,

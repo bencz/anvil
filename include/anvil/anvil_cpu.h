@@ -289,7 +289,8 @@ typedef uint64_t anvil_cpu_features_t;
  * STRV*; z900). */
 #define ANVIL_FEATURE_ZARCH_64BIT       (1ULL << 35)
 #define ANVIL_FEATURE_ZARCH_FPR_GR      (1ULL << 36)  /* FPR-GR transfer: LDGR, LGDR (z9 EC/BC on; STFLE bit 41) */
-/* Room for 27 more z/Arch features (bits 37 to 63) */
+#define ANVIL_FEATURE_ZARCH_FAST_SERIAL (1ULL << 37)  /* Fast-BCR-serialization: BCR 14,0 (z196; STFLE bit 45) */
+/* Room for 26 more z/Arch features (bits 38 to 63) */
 
 /* ----------------------------------------------------------------------------
  * ARM64 Features (bits 0-63, ARM64 namespace)

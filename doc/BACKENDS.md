@@ -3560,6 +3560,15 @@ call.
 
 ### Atomics
 
+Every backend lowers an atomic operation through `anvil_ir_lower_atomic`
+(`src/backend/common/ir_lower_instr.c`): one MIR ATOMIC instruction with the
+operands as uses and the result as its definition. A value the target keeps in
+a register pair (`pair_type`: a 64-bit value on i386, 32-bit PowerPC and the
+31-bit SystemZ forms) is refused there with one error ("atomics on values wider
+than a register"), and the backend's `atomic_is_lock_free` says no for its size
+(R107). m68k takes its pairs and, without `cas`, its read-modify-writes to the
+run-time library's routines before that point.
+
 - x86-64, i386: `lock xadd`, `xchg`, `lock cmpxchg` (a loop for and/or/xor
   whose old value is read); a read-modify-write whose result nothing reads is
   one `lock add/sub/and/or/xor`. i386 refuses 64-bit atomics (a
@@ -3576,9 +3585,31 @@ call.
   Without LSE, `ldaxr`/`stlxr` loops.
 - PowerPC: `lwarx`/`stwcx.` (`ldarx`/`stdcx.` on 64-bit) loops with
   `sync`/`lwsync`/`isync`.
-- SystemZ: no atomic operation is lowered yet (`systemz_target_instr` takes
-  none, so the function fails to lower); compare-and-swap (`CS`/`CSG`) and the z196 interlocked-access
-  facility (`LAA`, `LAN`, `LAO`, `LAX`) are open (R425).
+- SystemZ (`asm/atomic.c`, one printer for both syntaxes, every form):
+  loads and release stores are the plain aligned access; a sequentially
+  consistent store or fence ends with `BCR 14,0` where the CPU has the
+  fast-BCR-serialization facility (`ANVIL_FEATURE_ZARCH_FAST_SERIAL`, z196),
+  else `BCR 15,0`, and a fence right after such a store or fence in its block
+  adds none. A word or doubleword is `CS`/`CSG` (a loop for a computed new
+  value; the exchange too), or with `ANVIL_FEATURE_ZARCH_INTERLOCKED` (z196)
+  `LAA`/`LAAG` (`LAAL`/`LAALG` where the linkage leaves the fixed-point
+  overflow unmasked, as MVS does), a subtraction adding the negation, and
+  `LAN`, `LAO`, `LAX`. A byte or halfword works on its aligned word: R14 its
+  address, R1 the field's bit offset (big-endian), the operand shifted to the
+  word's top and down by the offset, `CS` replacing the field alone (a mask
+  for an add, subtract or exchange, which may carry into or replace the
+  field's bits), a compare retrying while only the other fields changed;
+  with the interlocked-access facility 1, AND, OR and XOR are `LAN`/`LAO`/`LAX`
+  on the word, and with facility 2 (`ANVIL_FEATURE_ZARCH_INTERLOCKED2`,
+  zEC12) one of a constant whose result nothing reads is `NI`/`OI`/`XI` on the
+  byte (the constant registerless, `systemz_atomic_takes_immediate`). The
+  field's shifted operand, mask and new value live in R5, R4 and R3, the
+  instruction's declared scratch (`systemz_declare_atomic_scratch`,
+  `systemz_atomic_scratch`). The 31-bit forms refuse 64-bit atomics (a `CDS`
+  on an even/odd pair, R107). `atomic_regression` checks the forms per CPU
+  model and syntax, `condition_flags_regression` that a compare's readers
+  after one test again, and `tests/run_qemu.py --arch=s390x` runs the
+  atomic runtime for the z900, z10, z196 and zEC12.
 
 ### Writeback Addressing
 

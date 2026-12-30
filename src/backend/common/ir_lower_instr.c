@@ -229,6 +229,30 @@ static bool lower_masked_access(anvil_ir_lower_t *lower, const anvil_instr_t *in
            (store || anvil_lower_vreg_put(&lower->values, instr->result, def));
 }
 
+bool anvil_ir_lower_atomic(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
+{
+    enum { ATOMIC_MAX_USES = 3 };
+    anvil_mir_vreg_t uses[ATOMIC_MAX_USES];
+    if (!anvil_op_is_atomic(instr->op) || instr->num_operands > ATOMIC_MAX_USES)
+        return false;
+    bool pair = instr->result && anvil_ir_is_pair(lower, instr->result->type);
+    for (size_t operand = 0; operand < instr->num_operands; operand++)
+        pair |= anvil_ir_is_pair(lower, instr->operands[operand]->type);
+    if (pair) {
+        if (lower->func->parent && lower->func->parent->ctx)
+            anvil_set_error(lower->func->parent->ctx, ANVIL_ERR_CODEGEN, "atomics on values wider than a register are not supported on this target");
+        return false;
+    }
+    for (size_t operand = 0; operand < instr->num_operands; operand++) {
+        uses[operand] = anvil_ir_lower_value(lower, instr->operands[operand]);
+        if (uses[operand] == ANVIL_MIR_NO_VREG)
+            return false;
+    }
+    anvil_mir_vreg_t def = instr->result ? lower->vreg_for_type(lower, instr->result->type) : ANVIL_MIR_NO_VREG;
+    return (!instr->result || def != ANVIL_MIR_NO_VREG) && anvil_mir_add_atomic(lower->mir, instr->op, def, uses, instr->num_operands, &instr->atomic) &&
+           (!instr->result || anvil_lower_vreg_put(&lower->values, instr->result, def));
+}
+
 bool anvil_ir_lower_instr(anvil_ir_lower_t *lower, anvil_instr_t *instr)
 {
     if (instr->op == ANVIL_OP_NOP || instr->op == ANVIL_OP_PHI || instr == lower->sibling_exit)
