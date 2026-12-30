@@ -219,7 +219,7 @@ case "$ref_macros" in
     *) REF_PIE=0 ;;
 esac
 if ! KERNEL_MODEL=$("$GEN" "${KERNELS[0]}" /dev/null "${GEN_FLAGS[@]}" --print-reloc-model); then
-    echo "anvil-bench-gen reports no relocation model for --arch=$ARCH" >&2; exit 2
+    echo "anvil-bench-gen failed for kernel ${KERNELS[0]} on --arch=$ARCH" >&2; exit 2
 fi
 if [ "$KERNEL_MODEL" = static ]; then
     if [ "$REF_PIE" = 1 ]; then

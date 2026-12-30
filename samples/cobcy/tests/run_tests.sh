@@ -49,19 +49,7 @@ SAMPLE="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT="$(cd "$SAMPLE/../.." && pwd)"
 COBCY="$SAMPLE/cobcy"
 source "$ROOT/tests/host_arch.sh"
-# cobcy's default target, the host's when cobcy has a form for its programs.
-COBCY_DEFAULT=$("$COBCY" -print-arch 2> /dev/null) || COBCY_DEFAULT=""
-if [ -n "$COBCY_DEFAULT" ] && [ "$COBCY_DEFAULT" != "$host_arch" ]; then
-    echo "cobcy's default target ($COBCY_DEFAULT) is not the host's (${host_arch:-none}, tests/host_arch.sh)" >&2
-    exit 1
-fi
-for name in x86_64 x86_64_windows x86 arm64 ppc32 ppc64 ppc64le m68k s370 s370_xa s390 zarch; do
-    if [ "$("$COBCY" -arch="$name" -print-arch 2> /dev/null)" != "$name" ]; then
-        echo "cobcy -arch=$name -print-arch: not $name" >&2
-        exit 1
-    fi
-done
-ARCH="$COBCY_DEFAULT"
+ARCH=""
 CPU_FLAGS=()
 OPTS=(-O0)
 CC=clang
@@ -81,6 +69,25 @@ for arg in "$@"; do
         *) TESTS+=("$arg") ;;
     esac
 done
+if [ ! -x "$COBCY" ]; then
+    echo "$COBCY is not built (make -C samples/cobcy)" >&2
+    exit 2
+fi
+# cobcy's default target, the host's when cobcy has a form for its programs;
+# --arch chooses another.
+COBCY_DEFAULT=$("$COBCY" -print-arch 2> /dev/null) || COBCY_DEFAULT=""
+if [ -n "$COBCY_DEFAULT" ] && [ "$COBCY_DEFAULT" != "$host_arch" ]; then
+    echo "cobcy's default target ($COBCY_DEFAULT) is not the host's (${host_arch:-none}, tests/host_arch.sh)" >&2
+    exit 1
+fi
+# The names of samples/cobcy/src/main.c's architectures[].
+for name in x86_64 x86_64_windows x86 arm64 ppc32 ppc64 ppc64le m68k s370 s370_xa s390 zarch; do
+    if [ "$("$COBCY" -arch="$name" -print-arch 2> /dev/null)" != "$name" ]; then
+        echo "cobcy -arch=$name -print-arch: not $name" >&2
+        exit 1
+    fi
+done
+ARCH="${ARCH:-$COBCY_DEFAULT}"
 DEBUG_FLAGS=()
 [ "$DEBUG" = 1 ] && DEBUG_FLAGS=(-g)
 COMPILE_TIME_FLAGS=(-compile-time=20261223120000)

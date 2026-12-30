@@ -22,8 +22,9 @@ fi
 host_arch=""
 host_runtime_target=""
 for host_cc in cc gcc clang; do
-    # The directory goes on the command line, where MSYS2 converts a POSIX path for a native compiler.
-    host_names=$(printf '#include "host_target.h"\nANVIL_TEST_HOST_NAME ANVIL_TEST_HOST_RUNTIME\n' |
+    # The directory goes on the command line, where MSYS2 converts a POSIX path for a native compiler;
+    # <> keeps the current directory's files (samples/smalltalk/tests/host_target.h) out of the search.
+    host_names=$(printf '#include <host_target.h>\nANVIL_TEST_HOST_NAME ANVIL_TEST_HOST_RUNTIME\n' |
                  "$host_cc" -I"$host_arch_dir/platform" -E -P -x c - 2>/dev/null) || continue
     read -r host_arch host_runtime_target <<EOF_HOST_NAMES
 $(echo "$host_names" | tr -d '"' | grep -v '^[[:space:]]*$' | tail -n 1)
