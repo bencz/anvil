@@ -1221,8 +1221,11 @@ static bool systemz_emit_distinct(systemz_emit_t *emit, anvil_mir_instr_info_t i
                 return wide && systemz_add_address(emit, index, instr.def, lhs, addend, ANVIL_MIR_NO_VREG);
             if (!systemz_simm16(addend))
                 return false;
-            /* As AHI: a nonzero immediate cannot overflow to zero. */
-            if (addend != 0 && systemz_add_constant(emit, dst, src, addend, wide) == SYSTEMZ_CC_ZERO)
+            /* An add of 0 is the copy; as AHI, a nonzero immediate cannot
+             * overflow to zero. */
+            if (addend == 0)
+                systemz_emit_copy(emit, instr.def, lhs);
+            else if (systemz_add_constant(emit, dst, src, addend, wide) == SYSTEMZ_CC_ZERO)
                 anvil_print_flags_set(&emit->flags, def_reg, wide ? 8 : 4);
             return true;
         }

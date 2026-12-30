@@ -344,6 +344,69 @@ static void test_linux_dynamic_allocation(void)
     anvil_ctx_destroy(ctx);
 }
 
+/* Whether `reg` (such as "%r7") is the first operand, the register an
+ * instruction writes, of a line of `text` before `end`. */
+static bool written_before(const char *text, const char *end, const char *reg)
+{
+    const char *line = text;
+    while (line && line < end) {
+        const char *next = strchr(line, '\n');
+        const char *tab = strchr(line, '\t');
+        const char *operand = tab && (!next || tab < next) && tab[1] != '.' ? strchr(tab + 1, '\t') : NULL;
+        if (operand && (!next || operand < next) && strncmp(operand + 1, reg, strlen(reg)) == 0 && operand[1 + strlen(reg)] == ',')
+            return true;
+        line = next ? next + 1 : NULL;
+    }
+    return false;
+}
+
+/* void probe(long n) { _Alignas(16) char area[n]; char *at = &area[0];
+ * *at = 1; sink(at); sink(area); sink(at); } at the debug level: the
+ * element at index 0 is an add of 0 into another register (both live
+ * across the calls), which with the distinct-operands facility (z196) and
+ * without it copies the base, so the store's base register is one an
+ * instruction before it writes. */
+static void test_linux_add_of_zero_into_another_register(anvil_cpu_model_t cpu)
+{
+    int before = failures;
+    anvil_ctx_t *ctx = zarch_ctx(ANVIL_ABI_SYSV, cpu);
+    if (!ctx)
+        return;
+    anvil_module_t *mod = anvil_module_create(ctx, "zero_add");
+    anvil_type_t *i8 = anvil_type_i8(ctx), *i64 = anvil_type_i64(ctx), *pointer = anvil_type_ptr(ctx, i8);
+    anvil_func_t *sink = anvil_func_declare(mod, "sink", anvil_type_func(ctx, anvil_type_void(ctx), &pointer, 1, false));
+    anvil_func_t *fn = anvil_func_create(mod, "probe", anvil_type_func(ctx, anvil_type_void(ctx), &i64, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(fn));
+    anvil_value_t *area = anvil_build_alloca_dyn_aligned(ctx, i8, anvil_func_get_param(fn, 0), 16, "area");
+    /* A zero the lowering does not fold into the address, as MCC's
+     * unoptimized index (a widened constant). */
+    anvil_value_t *zero = anvil_build_sext(ctx, anvil_const_i32(ctx, 0), i64, "zero");
+    anvil_value_t *at = anvil_build_gep(ctx, i8, area, &zero, 1, "at");
+    anvil_build_store(ctx, anvil_const_i8(ctx, 1), at);
+    anvil_build_call_checked(ctx, anvil_func_get_value(sink), &at, 1, "", NULL);
+    anvil_build_call_checked(ctx, anvil_func_get_value(sink), &area, 1, "", NULL);
+    anvil_build_call_checked(ctx, anvil_func_get_value(sink), &at, 1, "", NULL);
+    anvil_build_ret_void(ctx);
+    anvil_ctx_set_opt_level(ctx, ANVIL_OPT_DEBUG);
+    CHECK(anvil_module_optimize(mod) == ANVIL_OK, "an add of zero should optimize");
+    char *text = codegen(mod, "an add of zero should emit");
+    const char *store = text ? strstr(text, "\tmvi\t0(%r") : NULL;
+    char base[8] = "";
+    if (store) {
+        const char *reg = store + strlen("\tmvi\t0(");
+        size_t length = strcspn(reg, ")");
+        if (length < sizeof(base)) {
+            memcpy(base, reg, length);
+            base[length] = '\0';
+        }
+    }
+    CHECK(store && base[0] && written_before(text, store, base), "the store's base register is written before it");
+    dump_on_failure(before, text);
+    free(text);
+    anvil_module_destroy(mod);
+    anvil_ctx_destroy(ctx);
+}
+
 /* double keep(double x, long (*f)(void)) { return x * (double)f(); }: x
  * lives across the indirect call in a callee-saved FPR (F8-F15), stored in
  * the frame and reloaded; the call is BASR. */
@@ -2309,6 +2372,8 @@ int main(void)
     test_linux_data_is_halfword_aligned();
     test_shared_printer_rules();
     test_linux_dynamic_allocation();
+    test_linux_add_of_zero_into_another_register(ANVIL_CPU_ZARCH_Z10);
+    test_linux_add_of_zero_into_another_register(ANVIL_CPU_ZARCH_Z196);
     test_linux_saved_fprs_and_indirect_calls();
     test_linux_single_float_structs();
     test_linux_odd_addresses_and_long_names();
