@@ -1,5 +1,7 @@
 #include <anvil/anvil.h>
 
+#include "target_name.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,20 +14,17 @@ static int fail(const char *message)
 
 int main(int argc, char **argv)
 {
-    /* The target: x86-64 (SysV, or Win64 given 'win64'), or an m68k CPU
-     * model given 'm68k-<model>'. */
-    bool win64 = argc == 3 && strcmp(argv[2], "win64") == 0;
-    bool m68k = argc == 3 && strncmp(argv[2], "m68k-", 5) == 0;
-    if (argc < 2 || argc > 3 || (argc == 3 && !win64 && !m68k))
-        return fail("expected an output assembly path and optional 'win64' or 'm68k-<model>' target");
-    anvil_ctx_t *ctx = anvil_ctx_create();
-    if (!ctx || anvil_ctx_set_target(ctx, m68k ? ANVIL_ARCH_M68K : ANVIL_ARCH_X86_64) != ANVIL_OK)
-        return fail("could not create the target's context");
-    if (win64 && anvil_ctx_set_abi(ctx, ANVIL_ABI_WIN64) != ANVIL_OK)
-        return fail("could not select Win64 ABI");
-    anvil_cpu_model_t cpu;
-    if (m68k && (!anvil_cpu_model_lookup(ANVIL_ARCH_M68K, argv[2] + 5, &cpu) || anvil_ctx_set_cpu(ctx, cpu) != ANVIL_OK))
-        return fail("could not select the m68k CPU model");
+    /* The target: a runtime target's name (tests/target_name.h), followed by '-' and a CPU model where one is named
+     * (m68k-5206). */
+    if (argc != 3)
+        return fail("usage: fcmp_i1_runtime_codegen <out.s> <target>");
+    const char *cpu_name = NULL;
+    const runtime_target_t *target = runtime_target_find(argv[2], &cpu_name);
+    if (!target)
+        return fail("unknown target");
+    anvil_ctx_t *ctx = runtime_target_context(target, cpu_name);
+    if (!ctx)
+        return fail("could not create a context for the target, its ABI and its CPU model");
 
     anvil_module_t *mod = anvil_module_create(ctx, "fcmp_i1_runtime");
     if (!mod) return fail("could not create module");

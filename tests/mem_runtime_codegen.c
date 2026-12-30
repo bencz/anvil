@@ -18,6 +18,7 @@
 #include <string.h>
 
 #include "mem_runtime_sizes.h"
+#include "target_name.h"
 
 typedef struct {
     anvil_ctx_t *ctx;
@@ -171,40 +172,28 @@ int main(int argc, char **argv)
 {
     if (argc != 6)
         return fail("usage: mem_runtime_codegen <target>[/<bytes>] <cpu or -> <mode> <prefix> <out.s>", NULL);
-    static const struct {
-        const char *name;
-        anvil_arch_t arch;
-        anvil_abi_t abi;
-    } targets[] = {
-        {"x86_64", ANVIL_ARCH_X86_64, ANVIL_ABI_DEFAULT}, {"i386", ANVIL_ARCH_X86, ANVIL_ABI_DEFAULT},   {"aarch64", ANVIL_ARCH_ARM64, ANVIL_ABI_DEFAULT},
-        {"ppc32", ANVIL_ARCH_PPC32, ANVIL_ABI_DEFAULT},   {"ppc64", ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT}, {"ppc64le", ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT},
-        {"s390x", ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV},
-        {"m68k", ANVIL_ARCH_M68K, ANVIL_ABI_DEFAULT},
-    };
-    size_t chosen = sizeof targets / sizeof targets[0];
+    char name[32];
     const char *slash = strchr(argv[1], '/');
     size_t name_length = slash ? (size_t)(slash - argv[1]) : strlen(argv[1]);
     char *end = NULL;
     long aligned_access_bytes = slash ? strtol(slash + 1, &end, 10) : 0;
     bool bad_bytes = slash && (*end != '\0' || aligned_access_bytes < 2 || aligned_access_bytes > UINT8_MAX ||
                                (aligned_access_bytes & (aligned_access_bytes - 1)));
-    for (size_t i = 0; i < sizeof targets / sizeof targets[0]; i++)
-        if (strlen(targets[i].name) == name_length && strncmp(argv[1], targets[i].name, name_length) == 0)
-            chosen = i;
-    if (chosen == sizeof targets / sizeof targets[0] || bad_bytes)
+    const char *named_cpu = NULL;
+    const runtime_target_t *target = NULL;
+    if (name_length < sizeof(name)) {
+        memcpy(name, argv[1], name_length);
+        name[name_length] = '\0';
+        target = runtime_target_find(name, &named_cpu);
+    }
+    if (!target || named_cpu || bad_bytes)
         return fail("unknown target", NULL);
     bool routines = strcmp(argv[3], "routine") == 0, unoptimized = strcmp(argv[3], "o0") == 0;
     if (!routines && !unoptimized && strcmp(argv[3], "inline") != 0)
         return fail("unknown mode", NULL);
-    gen_t g = {.ctx = anvil_ctx_create_for_target(targets[chosen].arch, NULL), .prefix = argv[4]};
+    gen_t g = {.ctx = runtime_target_context(target, strcmp(argv[2], "-") != 0 ? argv[2] : NULL), .prefix = argv[4]};
     if (!g.ctx)
-        return fail("no context", NULL);
-    if (targets[chosen].abi != ANVIL_ABI_DEFAULT && anvil_ctx_set_abi(g.ctx, targets[chosen].abi) != ANVIL_OK)
-        return fail("no such ABI", g.ctx);
-    anvil_cpu_model_t cpu;
-    if (strcmp(argv[2], "-") != 0 &&
-        (!anvil_cpu_model_lookup(targets[chosen].arch, argv[2], &cpu) || anvil_ctx_set_cpu(g.ctx, cpu) != ANVIL_OK))
-        return fail("no such CPU", g.ctx);
+        return fail("no context for the target, its ABI or its CPU", NULL);
     anvil_test_set_aligned_access_bytes(g.ctx, (uint8_t)aligned_access_bytes);
     if (anvil_ctx_set_opt_level(g.ctx, unoptimized ? ANVIL_OPT_NONE : ANVIL_OPT_AGGRESSIVE) != ANVIL_OK)
         return fail("no optimization level", g.ctx);

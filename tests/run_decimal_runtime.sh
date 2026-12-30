@@ -2,8 +2,8 @@
 # Decimal operations on every target that runs here: ANVIL code from
 # tests/decimal_runtime_codegen.c, called by tests/decimal_runtime_shim.c
 # built with the platform compiler and linked with runtime/anvil_decimal.c.
-# x86_64 runs natively, i386 through cc -m32, Win64 through MinGW-w64 and
-# Wine, other targets through clang, ld.lld and qemu-user as freestanding
+# The host's target (tests/host_arch.sh) runs natively; on an x86-64 host
+# i386 also through cc -m32 and Win64 through MinGW-w64 and Wine; other targets through clang, ld.lld and qemu-user as freestanding
 # Linux programs, PowerPC also for POWER8 and POWER9 (their BCD
 # instructions) under qemu's models of them, m68k through GCC and qemu-user
 # on each CPU model.  Each target runs the code generated at -O0 (the
@@ -105,6 +105,7 @@ qemu_cpu=()
 
 # gnu_helpers: the helper objects (into `helpers`) for gnu_emulated.
 source "$(dirname "${BASH_SOURCE[0]}")/gnu_helpers.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/host_arch.sh"
 
 # A target clang has no back end for, through the GNU cross compiler
 # (<triple>-gcc and its linker) and qemu-user emulating `qemu-model`.  The
@@ -155,10 +156,14 @@ windows() {
 }
 
 run_all() {
-    if [ "$(uname -m)" = x86_64 ]; then
+    if [ "$host_arch" = x86_64 ]; then
         native x86_64
         native i386 -m32
         windows
+    elif [ -n "$host_runtime_target" ]; then
+        native "$host_runtime_target"
+    else
+        echo "decimal host ${level:--O0}: skipped (no ANVIL target for this host)"
     fi
     emulated aarch64 aarch64-linux-gnu aarch64 "$lld"
     emulated ppc32 powerpc-linux-gnu ppc "$lld"

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Aggregate ABI execution conformance: ANVIL code from
 # tests/aggregate_abi_codegen.c calls and is called by
-# tests/aggregate_abi_shim.c built with the platform compiler.  x86_64 runs
-# natively, i386 through cc -m32, other targets through clang, ld.lld and
-# qemu-user as freestanding Linux programs, m68k through GCC and qemu-user
-# on each CPU model, each unoptimized and at -O2.  A target is skipped when
+# tests/aggregate_abi_shim.c built with the platform compiler.  The host's
+# target (tests/host_arch.sh) runs natively, i386 also through cc -m32 on an
+# x86-64 host, other targets through clang, ld.lld and qemu-user as
+# freestanding Linux programs, m68k through GCC and qemu-user on each CPU
+# model, each unoptimized and at -O2.  A target is skipped when
 # its toolchain or emulator is missing; any failure fails the run.
 #
 # Usage: run_aggregate_abi.sh <build-dir>
@@ -100,6 +101,7 @@ emulated() {    # target triple qemu-name linker clang-flags...
 
 # gnu_helpers: the helper objects (into `helpers`) for gnu_emulated.
 source "$(dirname "${BASH_SOURCE[0]}")/gnu_helpers.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/host_arch.sh"
 
 # A target clang has no back end for, through the GNU cross compiler
 # (<triple>-gcc and its linker) and qemu-user emulating `qemu-model`.  The
@@ -133,11 +135,15 @@ gnu_emulated() {    # target triple qemu-name qemu-model soft-float gcc-flags...
 }
 
 for opt in "" -O2; do
-    if [ "$(uname -m)" = x86_64 ]; then
+    if [ "$host_arch" = x86_64 ]; then
         native x86_64
         native i386 -m32
         # The x87 unit: the i486's doubles live there.
         native i386-i486 -m32
+    elif [ -n "$host_runtime_target" ]; then
+        native "$host_runtime_target"
+    else
+        echo "aggregate ABI host: skipped (no ANVIL target for this host)"
     fi
     emulated aarch64 aarch64-linux-gnu aarch64 "$lld"
     emulated ppc32 powerpc-linux-gnu ppc "$lld"

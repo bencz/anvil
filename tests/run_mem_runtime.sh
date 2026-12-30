@@ -2,8 +2,9 @@
 # Block memory operations on every target that runs here: ANVIL code from
 # tests/mem_runtime_codegen.c (optimized inline, optimized with routines,
 # unoptimized), called by tests/mem_runtime_shim.c built with the platform
-# compiler.  x86_64 and i386 run natively (cc and cc -m32), the others
-# through clang, the linker and qemu-user as freestanding Linux programs
+# compiler.  The host's target (tests/host_arch.sh) runs natively, on an
+# x86-64 host x86_64 and i386 (cc and cc -m32), the others through clang,
+# the linker and qemu-user as freestanding Linux programs
 # (m68k through GCC, which clang lacks, on every CPU model qemu emulates);
 # each target also for CPU models with other vector units.  A target is
 # skipped when its toolchain or emulator is missing; any failure fails the
@@ -112,6 +113,7 @@ emulated() {    # label target cpu qemu-cpu triple qemu-name linker clang-flags.
 
 # gnu_helpers: the helper objects (into `helpers`) for gnu_emulated.
 source "$(dirname "${BASH_SOURCE[0]}")/gnu_helpers.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/host_arch.sh"
 
 # A target clang has no back end for, through the GNU cross compiler
 # (<triple>-gcc and its linker) and qemu-user emulating `qemu-model`.
@@ -150,7 +152,7 @@ gnu_emulated() {    # label target cpu triple qemu-name qemu-model soft-float gc
     report "$label" $?
 }
 
-if [ "$(uname -m)" = x86_64 ]; then
+if [ "$host_arch" = x86_64 ]; then
     native x86_64 x86_64 -
     native x86_64-haswell x86_64 haswell
     # The i386 target defaults to the Pentium 4: the 386 (no BSWAP) and the 486 are named.
@@ -165,6 +167,10 @@ if [ "$(uname -m)" = x86_64 ]; then
     native i386-aligned4 i386/4 i486 -m32 -DMEM_RUNTIME_ALIGNMENT_CHECK
     native i386-aligned8 i386/8 - -m32
     native i386-386-aligned8 i386/8 i386 -m32 -DMEM_RUNTIME_ALIGNMENT_CHECK
+elif [ -n "$host_runtime_target" ]; then
+    native "$host_runtime_target" "$host_runtime_target" -
+else
+    echo "mem host: skipped (no ANVIL target for this host)"
 fi
 emulated aarch64 aarch64 - - aarch64-linux-gnu aarch64 "$lld"
 emulated ppc32 ppc32 - - powerpc-linux-gnu ppc "$lld"

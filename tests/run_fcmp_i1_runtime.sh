@@ -1,20 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+source "$(dirname "${BASH_SOURCE[0]}")/host_arch.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/gnu_helpers.sh"
+tmpdir="$(mktemp -d /tmp/anvil-fcmp-i1.XXXXXX)"
+trap 'rm -rf "$tmpdir"' EXIT
+
+# The host's target (tests/host_arch.sh), with the host's C compiler.
 cc_bin="${CC:-cc}"
 if ! command -v "$cc_bin" >/dev/null 2>&1; then
     echo "Native FCMP/i1 execution conformance skipped (C compiler unavailable)"
-    exit 0
+elif [ -z "$host_runtime_target" ]; then
+    echo "Native FCMP/i1 execution conformance skipped (no ANVIL target for this host)"
+else
+    "${BUILD_DIR:-build}/tests/fcmp_i1_runtime_codegen" "$tmpdir/anvil_fcmp_i1.s" "$host_runtime_target"
+    CCACHE_DISABLE=1 "$cc_bin" -O2 tests/fcmp_i1_runtime_shim.c \
+        "$tmpdir/anvil_fcmp_i1.s" -lm -o "$tmpdir/fcmp_i1"
+    "$tmpdir/fcmp_i1"
 fi
-tmpdir="$(mktemp -d /tmp/anvil-fcmp-i1.XXXXXX)"
-trap 'rm -rf "$tmpdir"' EXIT
-"${BUILD_DIR:-build}/tests/fcmp_i1_runtime_codegen" "$tmpdir/anvil_fcmp_i1.s"
-CCACHE_DISABLE=1 "$cc_bin" -O2 tests/fcmp_i1_runtime_shim.c \
-    "$tmpdir/anvil_fcmp_i1.s" -lm -o "$tmpdir/fcmp_i1"
 
 # Every m68k CPU model, through GCC and qemu-user on qemu's model of it
 # (gnu_m68k_model), freestanding with gnu_helpers' run-time helpers.
-source "$(dirname "${BASH_SOURCE[0]}")/gnu_helpers.sh"
 gcc=m68k-linux-gnu-gcc
 qemu=qemu-m68k-static
 command -v "$qemu" >/dev/null 2>&1 || qemu=qemu-m68k
@@ -36,4 +42,3 @@ for model in "${gnu_m68k_models[@]}"; do
     fi
     echo "m68k $model FCMP/i1 execution conformance passed"
 done
-"$tmpdir/fcmp_i1"

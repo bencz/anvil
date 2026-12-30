@@ -106,38 +106,14 @@ int main(int argc, char **argv)
 {
     if (argc != 3 && !(argc == 4 && strcmp(argv[3], "-O2") == 0))
         return fail("usage: decimal_runtime_codegen <target> <out.s> [-O2]", NULL);
-    static const struct {
-        const char *name;
-        anvil_arch_t arch;
-        anvil_abi_t abi;
-        const char *cpu;
-    } targets[] = {
-        { "x86_64", ANVIL_ARCH_X86_64, ANVIL_ABI_DEFAULT, NULL },         { "i386", ANVIL_ARCH_X86, ANVIL_ABI_DEFAULT, NULL },
-        { "aarch64", ANVIL_ARCH_ARM64, ANVIL_ABI_DEFAULT, NULL },         { "ppc32", ANVIL_ARCH_PPC32, ANVIL_ABI_DEFAULT, NULL },
-        { "ppc64", ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT, NULL },           { "ppc64le", ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT, NULL },
-        { "win64", ANVIL_ARCH_X86_64, ANVIL_ABI_WIN64, NULL },            { "ppc64-power8", ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT, "power8" },
-        { "ppc64le-power8", ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT, "power8" }, { "ppc64-power9", ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT, "power9" },
-        { "ppc64le-power9", ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT, "power9" },
-        { "m68k", ANVIL_ARCH_M68K, ANVIL_ABI_DEFAULT, NULL },
-    };
-    /* A name, or one followed by '-' and a CPU model (m68k-5206). */
-    size_t chosen = sizeof targets / sizeof targets[0];
+    /* A name, or one followed by '-' and a CPU model (m68k-5206, ppc64le-power9). */
     const char *cpu_name = NULL;
-    for (size_t i = 0; i < sizeof targets / sizeof targets[0]; i++) {
-        const char *named;
-        if (target_name_matches(argv[1], targets[i].name, &named)) {
-            chosen = i;
-            cpu_name = named ? named : targets[i].cpu;
-        }
-    }
-    if (chosen == sizeof targets / sizeof targets[0])
+    const runtime_target_t *target = runtime_target_find(argv[1], &cpu_name);
+    if (!target)
         return fail("unknown target", NULL);
-    gen_t g = { anvil_ctx_create_for_target(targets[chosen].arch, NULL), NULL, NULL, NULL, NULL };
-    if (!g.ctx || (targets[chosen].abi != ANVIL_ABI_DEFAULT && anvil_ctx_set_abi(g.ctx, targets[chosen].abi) != ANVIL_OK))
-        return fail("no context", g.ctx);
-    anvil_cpu_model_t cpu;
-    if (cpu_name && (!anvil_cpu_model_lookup(targets[chosen].arch, cpu_name, &cpu) || anvil_ctx_set_cpu(g.ctx, cpu) != ANVIL_OK))
-        return fail("no such CPU", g.ctx);
+    gen_t g = { runtime_target_context(target, cpu_name), NULL, NULL, NULL, NULL };
+    if (!g.ctx)
+        return fail("no context for the target, its ABI or its CPU", NULL);
     if (argc == 4 && anvil_ctx_set_opt_level(g.ctx, ANVIL_OPT_STANDARD) != ANVIL_OK)
         return fail("no optimization level", g.ctx);
     g.mod = anvil_module_create(g.ctx, "decimal");

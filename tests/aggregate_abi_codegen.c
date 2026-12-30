@@ -99,33 +99,16 @@ int main(int argc, char **argv)
 {
     bool optimize = argc == 4 && strcmp(argv[3], "-O2") == 0;
     if (argc != 3 && !optimize) return fail("usage: aggregate_abi_codegen <target> <out.s> [-O2]", NULL);
-    /* The CPU model each name selects (NULL: the default), or the one named after it and '-' (m68k-5206); i386 tests
-     * the SSE2 unit whatever the default model. */
-    static const struct { const char *name; anvil_arch_t arch; anvil_abi_t abi; const char *cpu; } targets[] = {
-        { "x86_64", ANVIL_ARCH_X86_64, ANVIL_ABI_DEFAULT, NULL }, { "i386", ANVIL_ARCH_X86, ANVIL_ABI_DEFAULT, "pentium4" },
-        { "aarch64", ANVIL_ARCH_ARM64, ANVIL_ABI_DEFAULT, NULL }, { "ppc32", ANVIL_ARCH_PPC32, ANVIL_ABI_DEFAULT, NULL },
-        { "ppc64", ANVIL_ARCH_PPC64, ANVIL_ABI_DEFAULT, NULL }, { "ppc64le", ANVIL_ARCH_PPC64LE, ANVIL_ABI_DEFAULT, NULL },
-        { "s390x", ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, NULL }, { "m68k", ANVIL_ARCH_M68K, ANVIL_ABI_DEFAULT, NULL }
-    };
-    size_t chosen = sizeof(targets) / sizeof(targets[0]);
+    /* A name, or one followed by '-' and a CPU model (m68k-5206); i386 tests the SSE2 unit whatever the default
+     * model. */
     const char *cpu_name = NULL;
-    for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
-        const char *named;
-        if (target_name_matches(argv[1], targets[i].name, &named)) {
-            chosen = i;
-            cpu_name = named ? named : targets[i].cpu;
-        }
-    }
-    if (chosen == sizeof(targets) / sizeof(targets[0])) return fail("unknown target", NULL);
-    anvil_arch_t arch = targets[chosen].arch;
+    const runtime_target_t *target = runtime_target_find(argv[1], &cpu_name);
+    if (!target) return fail("unknown target", NULL);
+    anvil_arch_t arch = target->arch;
+    if (!cpu_name && arch == ANVIL_ARCH_X86) cpu_name = "pentium4";
 
-    gen_t g = { anvil_ctx_create_for_target(arch, NULL), NULL, NULL, NULL, NULL };
-    if (!g.ctx) return fail("cannot create context", NULL);
-    if (targets[chosen].abi != ANVIL_ABI_DEFAULT && anvil_ctx_set_abi(g.ctx, targets[chosen].abi) != ANVIL_OK)
-        return fail("cannot select the ABI", g.ctx);
-    anvil_cpu_model_t cpu;
-    if (cpu_name && (!anvil_cpu_model_lookup(arch, cpu_name, &cpu) || anvil_ctx_set_cpu(g.ctx, cpu) != ANVIL_OK))
-        return fail("cannot select the CPU model", g.ctx);
+    gen_t g = { runtime_target_context(target, cpu_name), NULL, NULL, NULL, NULL };
+    if (!g.ctx) return fail("cannot create a context for the target, its ABI and its CPU model", NULL);
     if (!anvil_ctx_supports_param_attr(g.ctx, ANVIL_PARAM_BYVAL) ||
         !anvil_ctx_supports_param_attr(g.ctx, ANVIL_PARAM_SRET)) {
         printf("aggregate ABI: target %s does not lower BYVAL/SRET yet\n", argv[1]);
