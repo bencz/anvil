@@ -132,7 +132,8 @@ so rebuild it (`make -C samples/mcc`) after a library change, and never rebuild 
   compiled only); `tests/run_tests.sh --arch=... --sysroot=DIR/<arch> --all-opts` for every optimization level.
 - `samples/mcc/tests/exec/run_exec_tests.sh --all-opts`; `-O3 --mcc-flags=-mcpu=haswell` with and without
   `-fno-fp-vectorize`; `--all-opts --arch=x86 --mcc-flags=-mcpu=i486 --target-cflags=-m32` and the same with
-  `-mcpu=pentium4`.
+  `-mcpu=pentium4`. MCC's default relocation model is the host compiler's: where that compiler makes PIE executables,
+  also `--all-opts --mcc-flags=-fno-pie` (the host target's static form); where it does not, `--mcc-flags=-fPIE`.
 - Other targets under qemu-user: `tests/run_qemu.py --corpus --arch=...` for ARM64 (the default), PPC32, PPC64 and
   PPC64LE (`--lib lib/libanvil.a --mcc samples/mcc/mcc`; `--sysroot` is the directory holding the C library's `include/`
   and `lib/`, `usr/<triple>` of extracted Debian cross packages, such as `usr/aarch64-linux-gnu`; `--qemu` when the
