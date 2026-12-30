@@ -67,6 +67,8 @@ static void print_usage(const char *prog)
     printf("  -frounding-math, -ffp-model=strict  Code reads the FP environment (as #pragma STDC FENV_ACCESS ON):\n");
     printf("                      FP operations run only where written; -fno-rounding-math, -ffp-model=precise undo it\n");
     printf("  -fno-builtin, -ffreestanding  Treat standard library names as ordinary functions; keep memory loops as loops\n");
+    printf("  -fexec-charset=<name>  Character set of strings and character constants: %s\n", mcc_charset_names());
+    printf("                      (default: IBM-1047 on the MVS and z/OS targets, UTF-8 elsewhere)\n");
     printf("  -fschedule-insns  Schedule instructions by the CPU model on every model (default: in-order models from -O2)\n");
     printf("  -fno-schedule-insns  Keep the instructions in their generated order\n");
     printf("  -fno-math-errno   Math routines need not set errno (sqrt becomes one instruction)\n");
@@ -739,6 +741,17 @@ int main(int argc, char **argv)
             strcmp(arg, "-fno-pic") == 0 || strcmp(arg, "-fno-pie") == 0)
         {
             opts.reloc_model = strcasecmp(arg, "-fpic") == 0 ? ANVIL_RELOC_PIC : strcasecmp(arg, "-fpie") == 0 ? ANVIL_RELOC_PIE : ANVIL_RELOC_STATIC;
+            continue;
+        }
+
+        if (strncmp(arg, "-fexec-charset=", strlen("-fexec-charset=")) == 0)
+        {
+            mcc_charset_t charset;
+            if (!mcc_charset_parse(arg + strlen("-fexec-charset="), &charset)) {
+                fprintf(stderr, "Error: unknown execution character set '%s' (known: %s)\n", arg + strlen("-fexec-charset="), mcc_charset_names());
+                return 1;
+            }
+            opts.exec_charset = (int)charset;
             continue;
         }
 

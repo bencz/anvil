@@ -85,6 +85,7 @@ struct mcc_options {
     int reloc_model;               /* anvil_reloc_model_t: -fPIC, -fPIE, -fno-pic (0: target default) */
     int host_reloc_model;          /* anvil_reloc_model_t of the host's target without one of those; ignored where the backend refuses it (0: none) */
     int scheduling;                /* anvil_schedule_mode_t: -fschedule-insns, -fno-schedule-insns (0: ANVIL's default) */
+    int exec_charset;              /* mcc_charset_t: -fexec-charset (0: the target's) */
     mcc_c_std_t c_std;              /* C language standard (-std=) */
     
     /* Output control */
@@ -221,6 +222,7 @@ mcc_arch_t mcc_arch_from_name(const char *name);
 anvil_arch_t mcc_arch_to_anvil(mcc_arch_t arch);
 
 /* Include component headers */
+#include "charset.h"
 #include "token.h"
 #include "lexer.h"
 #include "preprocessor.h"

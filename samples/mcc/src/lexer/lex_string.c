@@ -4,11 +4,14 @@
  */
 
 #include "lex_internal.h"
+#include "charset.h"
+#include "target.h"
 
-int lex_escape_char(mcc_lexer_t *lex, bool *code_point)
+int lex_escape_char(mcc_lexer_t *lex, bool *code_point, bool *numeric)
 {
     mcc_location_t at = lex_here(lex);
     *code_point = false;
+    *numeric = false;
     lex_advance(lex); /* Skip backslash */
     int c = lex->current;
     uint32_t point;
@@ -26,6 +29,7 @@ int lex_escape_char(mcc_lexer_t *lex, bool *code_point)
         return (int)point;
     }
     lex_advance(lex);
+    *numeric = (c >= '0' && c <= '7') || c == 'x';
 
     switch (c) {
         case 'a':  return '\a';
@@ -71,11 +75,17 @@ int lex_escape_char(mcc_lexer_t *lex, bool *code_point)
     }
 }
 
-int mcc_char_constant_value(const mcc_token_t *tok, bool char_is_unsigned)
+int mcc_char_constant_value(mcc_context_t *ctx, const mcc_token_t *tok, mcc_charset_t charset, bool char_is_unsigned)
 {
     int code = tok->literal.char_val.value;
     if (tok->literal.char_val.prefixed)
         return code;
+    /* As in a string literal: such a byte stays where the execution set is
+     * the source's UTF-8, and has no character to convert elsewhere. */
+    bool invalid = tok->literal.char_val.invalid;
+    if (invalid && !mcc_charset_is_utf8(charset))
+        mcc_error_at(ctx, tok->location, "a character constant holds bytes that are no UTF-8 character");
+    code = mcc_charset_char(ctx, charset, code, tok->literal.char_val.numeric || invalid, tok->location);
     return char_is_unsigned ? (int)(unsigned char)code : (int)(signed char)code;
 }
 
@@ -98,10 +108,14 @@ static bool lex_literal_extended_char(mcc_lexer_t *lex, uint32_t *point, size_t 
 }
 
 /* The largest code point a character constant with `prefix` holds as one
- * code unit (C23 6.4.4.5): a plain or u8 one one UTF-8 byte below U+0080,
- * a u one a UTF-16 unit. */
-static uint32_t lex_char_constant_limit(int prefix)
+ * code unit (C23 6.4.4.5): a u8 one, and a plain one where the execution
+ * character set is UTF-8, one UTF-8 byte below U+0080, a u one a UTF-16
+ * unit.  A plain one in another set is its character's code there, which
+ * the conversion checks (mcc_charset_char). */
+static uint32_t lex_char_constant_limit(const mcc_lexer_t *lex, int prefix)
 {
+    if (prefix == 0 && !mcc_charset_is_utf8(mcc_exec_charset(lex->ctx)))
+        return LEX_UNICODE_MAX;
     if (prefix == 0 || prefix == '8')
         return 0x7F;
     if (prefix == 'u')
@@ -120,8 +134,10 @@ mcc_token_t *lex_char_literal(mcc_lexer_t *lex, int prefix)
     int value;
     uint32_t point = 0;
     bool code_point = false;
+    bool numeric = false;
+    bool invalid = false;
     if (lex->current == '\\') {
-        value = lex_escape_char(lex, &code_point);
+        value = lex_escape_char(lex, &code_point, &numeric);
         if (value < 0) {
             value = 0;
             code_point = false;
@@ -130,12 +146,13 @@ mcc_token_t *lex_char_literal(mcc_lexer_t *lex, int prefix)
     } else if (lex->current >= 0x80) {
         size_t length;
         code_point = lex_literal_extended_char(lex, &point, &length);
+        invalid = !code_point;
         value = (int)point;
     } else {
         value = lex->current;
         lex_advance(lex);
     }
-    if (code_point && point > lex_char_constant_limit(prefix)) {
+    if (code_point && point > lex_char_constant_limit(lex, prefix)) {
         char what[LEX_DESCRIPTION_MAX];
         lex_describe_char(what, point);
         lex_error_at(lex, at, "%s does not fit in one code unit of a %s character constant", what,
@@ -151,6 +168,8 @@ mcc_token_t *lex_char_literal(mcc_lexer_t *lex, int prefix)
     mcc_token_t *tok = lex_make_token(lex, TOK_CHAR_LIT);
     tok->location.column = start_col;
     tok->literal.char_val.value = value;
+    tok->literal.char_val.numeric = numeric;
+    tok->literal.char_val.invalid = invalid;
 
     /* Store raw text with quotes for preprocessor output */
     size_t raw_len;
@@ -173,13 +192,17 @@ mcc_token_t *lex_string_literal(mcc_lexer_t *lex)
     char *buf = first;
     size_t capacity = sizeof first;
     size_t len = 0;
+    /* One flag per byte of the value, from the first octal or hexadecimal
+     * escape on: its byte stays as written in the execution character set. */
+    unsigned char *numeric = NULL;
 
     while (lex->current && lex->current != '"' && lex->current != '\n') {
         char bytes[LEX_UTF8_MAX];
         size_t count = 1;
+        bool escape_numeric = false;
         if (lex->current == '\\') {
             bool code_point;
-            int c = lex_escape_char(lex, &code_point);
+            int c = lex_escape_char(lex, &code_point, &escape_numeric);
             if (c < 0)
                 count = 0;
             else if (code_point)
@@ -196,14 +219,26 @@ mcc_token_t *lex_string_literal(mcc_lexer_t *lex)
         }
         if (len + count >= capacity) {
             char *larger = mcc_alloc(lex->ctx, capacity * 2);
-            if (larger) {
+            unsigned char *flags = numeric ? mcc_alloc(lex->ctx, capacity * 2) : NULL;
+            if (larger && (!numeric || flags)) {
                 memcpy(larger, buf, len);
                 buf = larger;
+                if (numeric) {
+                    memcpy(flags, numeric, len);
+                    numeric = flags;
+                }
                 capacity *= 2;
             }
         }
+        if (escape_numeric && !numeric) {
+            numeric = mcc_alloc(lex->ctx, capacity);
+            if (numeric)
+                memset(numeric, 0, capacity);
+        }
         if (len + count < capacity) {
             memcpy(buf + len, bytes, count);
+            if (numeric)
+                memset(numeric + len, escape_numeric, count);
             len += count;
         }
     }
@@ -225,6 +260,7 @@ mcc_token_t *lex_string_literal(mcc_lexer_t *lex)
     }
     tok->literal.string_val.value = value;
     tok->literal.string_val.length = len;
+    tok->literal.string_val.numeric = numeric;
     tok->text = tok->literal.string_val.value;
     tok->text_len = len;
 

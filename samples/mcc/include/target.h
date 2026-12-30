@@ -59,10 +59,15 @@ typedef struct
      * movsl` in both directions), so block moves are not sent to it
      * (docs/CODEGEN.md gives the measurements). */
     bool slow_library_move;
+    /* The execution character set (MCC_CHARSET_TARGET: UTF-8). */
+    mcc_charset_t exec_charset;
     const char *size_type;
     const char *ptrdiff_type;
     const char *wchar_type;
     const char *include_subdirectory;
+    /* The linkage of the C library those headers declare: they apply only
+     * under it (ANVIL_ABI_DEFAULT: under every linkage). */
+    anvil_abi_t include_abi;
     const mcc_target_macro_t *macros;
     size_t macro_count;
     const mcc_cpu_macro_t *cpu_macros;
@@ -77,5 +82,9 @@ anvil_ctx_t *mcc_target_context(mcc_context_t *ctx);
 /* The ABI the options select: the target name's linkage, or the
  * architecture's model. */
 anvil_abi_t mcc_target_abi(const mcc_context_t *ctx);
+/* The target's header subdirectory under the selected linkage, or NULL. */
+const char *mcc_target_include_subdirectory(const mcc_context_t *ctx);
+/* The execution character set: -fexec-charset's, or the target's. */
+mcc_charset_t mcc_exec_charset(const mcc_context_t *ctx);
 
 #endif

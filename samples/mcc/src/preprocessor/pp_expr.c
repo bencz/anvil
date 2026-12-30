@@ -70,7 +70,7 @@ static pp_value_t pp_eval_primary(pp_cond_t *c)
         return (pp_value_t){tok->literal.int_val.value, is_unsigned};
     }
     if (tok->type == TOK_CHAR_LIT)
-        return pp_signed(mcc_char_constant_value(tok, mcc_target_model(c->pp->ctx->options.arch)->char_is_unsigned));
+        return pp_signed(mcc_char_constant_value(c->pp->ctx, tok, MCC_CHARSET_UTF8, mcc_target_model(c->pp->ctx->options.arch)->char_is_unsigned));
     /* true in C23; any other identifier (a keyword included) the expansion
      * left is 0 (C11 6.10.1p4). */
     if (tok->type == TOK_TRUE)

@@ -103,9 +103,11 @@ const char *mcc_lexer_without_digit_separators(mcc_context_t *ctx, const char *s
 /* Token allocation */
 mcc_token_t *mcc_token_create(mcc_context_t *ctx);
 /* A character constant's value (C11 6.4.4.4p10): a plain one is the int its
- * byte makes as a char of the target's signedness ('\xff' is -1 where char
- * is signed); a prefixed one (L, u, U, u8) keeps its code. */
-int mcc_char_constant_value(const mcc_token_t *tok, bool char_is_unsigned);
+ * byte in `charset` makes as a char of the target's signedness ('\xff' is
+ * -1 where char is signed); a prefixed one (L, u, U, u8) keeps its code.
+ * #if evaluates them in the source's UTF-8 (6.10.1p4 leaves it to the
+ * implementation). */
+int mcc_char_constant_value(mcc_context_t *ctx, const mcc_token_t *tok, mcc_charset_t charset, bool char_is_unsigned);
 mcc_token_t *mcc_token_copy(mcc_context_t *ctx, mcc_token_t *tok);
 void mcc_token_list_free(mcc_token_t *list);
 

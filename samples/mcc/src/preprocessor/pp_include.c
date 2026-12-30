@@ -273,7 +273,7 @@ void mcc_preprocessor_add_include_path(mcc_preprocessor_t *pp, const char *path)
     if (!pp || !path)
         return;
 
-    const char *subdirectory = mcc_target_model(pp->ctx->options.arch)->include_subdirectory;
+    const char *subdirectory = mcc_target_include_subdirectory(pp->ctx);
     if (subdirectory)
     {
         size_t prefix = strlen(path);

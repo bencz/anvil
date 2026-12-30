@@ -244,14 +244,20 @@ typedef struct mcc_token {
         } float_val;
         
         struct {
-            int value;  /* Character code */
+            int value;  /* Character code (source, UTF-8 or a code point) */
             bool prefixed;  /* L, u, U or u8: not a plain char constant */
+            bool numeric;   /* an octal or hexadecimal escape: the value as written */
+            bool invalid;   /* a source byte that is no UTF-8 character */
         } char_val;
         
         struct {
-            const char *value;
+            const char *value;  /* the source's bytes, UTF-8 */
             size_t length;
             bool wide;  /* L, u or U: wide characters (u8 is narrow) */
+            bool utf8;  /* u8: UTF-8 whatever the execution character set */
+            /* One flag per byte of value: set for an octal or hexadecimal
+             * escape's byte, kept as written (NULL: none). */
+            const unsigned char *numeric;
         } string_val;
 
         struct {

@@ -57,7 +57,7 @@ SANITIZE_CFLAGS = -std=c11 $(WARNINGS) -O1 -g -fno-omit-frame-pointer -fsanitize
 	-D_POSIX_C_SOURCE=200809L
 SANITIZE_TESTS = $(patsubst tests/unit/%.c,$(SANITIZE_DIR)/%,$(wildcard tests/unit/*_test.c))
 
-.PHONY: all test test-unit test-sanitize test-exec test-debug test-cross test-all clean coblib-names FORCE
+.PHONY: all test test-unit test-sanitize test-exec test-targets test-debug test-cross test-all clean coblib-names FORCE
 
 all: $(COMPILER) $(COBLIB)
 
@@ -89,7 +89,7 @@ $(BUILD_DIR)/%_test: tests/unit/%_test.c $(COBLIB)
 $(BUILD_DIR) $(BUILD_DIR)/coblib $(BUILD_DIR)/host:
 	mkdir -p $@
 
-test: test-unit test-exec
+test: test-unit test-exec test-targets
 
 test-unit: $(UNIT_TESTS)
 	cd $(BUILD_DIR) && for unit in $(notdir $(UNIT_TESTS)); do ./$$unit || exit 1; done
@@ -108,6 +108,9 @@ coblib-names:
 
 test-exec: all
 	tests/run_tests.sh
+
+test-targets: all
+	sh tests/target_names.sh ./cobcy $(BUILD_DIR)/target_names
 
 test-debug: all
 	tests/run_tests.sh --debug

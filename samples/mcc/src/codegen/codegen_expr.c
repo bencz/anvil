@@ -7,6 +7,7 @@
 
 #include "codegen_internal.h"
 #include "builtins.h"
+#include "target.h"
 #include <limits.h>
 
 anvil_memory_access_t codegen_memory_access(mcc_type_t *type)
@@ -1035,6 +1036,8 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
             if (expr->data.ident_expr.is_func_name) {
                 /* Get current function name as string literal */
                 const char *func_name = cg->current_func_name ? cg->current_func_name : "";
+                size_t length;
+                func_name = mcc_charset_convert(cg->mcc_ctx, mcc_exec_charset(cg->mcc_ctx), func_name, strlen(func_name), NULL, &length, expr->location);
                 return codegen_get_string_literal(cg, func_name);
             }
             

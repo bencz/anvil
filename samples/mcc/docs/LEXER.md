@@ -160,10 +160,52 @@ constant's code unit cannot hold (an `á` in a plain or `u8` constant, `u'\U0001
 "path\\to\\file"
 ```
 
-Adjacent string literals are concatenated by the preprocessor. A prefixed literal's `raw_text` holds its prefix
+A prefixed literal's `raw_text` holds its prefix
 (`L"x"`, `u8"y"`, `u'c'`), for `-E` and stringizing. A string keeps the UTF-8 bytes of its raw characters
 and gets the UTF-8 encoding of each universal character name; an ill-formed UTF-8 sequence in a literal is copied with a
 warning.
+
+The parser concatenates adjacent string literals (`parse_primary`); one `u8`
+piece makes the whole literal UTF-8 (C11 6.4.5p5).
+
+### Execution Character Set
+
+The lexer keeps a literal's characters as the source has them, UTF-8: a
+token's value is what the preprocessor reads (`#include` names, `#line`,
+the `#` operator, `#if` character constants, which C11 6.10.1p4 leaves to
+the implementation and MCC evaluates in UTF-8). A universal character name
+in a string becomes its UTF-8 bytes, as the source's own characters are;
+an octal or hexadecimal escape is a byte, not a character, and the token
+marks it (`string_val.numeric`, one flag per byte; `char_val.numeric`).
+A plain character constant holds one UTF-8 byte where the execution
+character set is UTF-8 (a character above U+007F is the lexer's error, as
+for a `u8` one), and in another set its character's code, which the
+conversion checks.
+
+The parser converts a plain string literal (`mcc_charset_convert`) and a
+plain character constant (`mcc_char_constant_value`) to the execution
+character set, `src/charset.c`: `-fexec-charset=NAME` (`UTF-8`, `IBM-1047`,
+`IBM-037`; also without the dash, any case) or the target model's
+(`exec_charset`, `src/target.c`): IBM-1047 on the MVS and z/OS targets
+(`s370`, `s370_xa`, `s390`, `zarch` and their `-mvs`, `-zos` and `-arena`
+names), UTF-8 elsewhere, `s390x-linux` included. `__func__`, `__FILE__`
+and the strings the `#` operator makes follow it, as every plain literal
+the parser reads. The marked escape bytes stay as written (a UTF-8
+sequence ends at one), `u8` literals and `u8`, `u`, `U` and `L` character
+constants keep their codes, and wide string literals are refused. A source
+character outside the set (the EBCDIC tables cover the 256 Latin-1 code
+points) is an error. A source byte that is no UTF-8 character (a Latin-1
+source) stays as written where the set is UTF-8, in a string literal and
+a character constant alike (`char_val.invalid`), and is an error where it
+is EBCDIC, which has no character to give it.
+
+The EBCDIC tables are glibc's (`iconv -f ISO-8859-1 -t IBM1047` and
+`IBM037`) with LF and NEL exchanged, so `'\n'` is the NL character 0x15:
+the convention of z/OS XL C (whose default code page, without `LOCALE`, is
+IBM-1047), of z/OS UNIX's conversions and of GCCMVS with PDPCLIB under MVS
+3.8 (`'\n'` 0x15, `'\t'` 0x05, `'\r'` 0x0D, measured on TK5). IBM-037
+differs from IBM-1047 in six codes: `[`, `]`, `^`, the diaeresis, the not
+sign and Y with acute.
 
 ### Operators
 

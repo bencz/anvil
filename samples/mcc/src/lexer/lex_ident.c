@@ -280,6 +280,7 @@ mcc_token_t *lex_identifier(mcc_lexer_t *lex)
             } else {
                 /* u8 strings are C11 */
                 tok = lex_string_literal(lex);
+                tok->literal.string_val.utf8 = true;
             }
         }
         /* u, U, L prefixes (C11 for u/U, C89 for L) */

@@ -159,7 +159,7 @@ test-unit:
 	@$(CC) $(CFLAGS) $(TESTDIR)/unit/context_target.c src/context.c src/c_std.c \
 		-o $(OBJDIR)/context_target_test
 	@$(OBJDIR)/context_target_test
-	@$(CC) $(CFLAGS) $(TESTDIR)/unit/layout.c src/context.c src/c_std.c src/target.c \
+	@$(CC) $(CFLAGS) $(TESTDIR)/unit/layout.c src/context.c src/c_std.c src/target.c src/charset.c \
 		src/types.c src/symtab.c src/builtins.c src/sema/sema_const.c $(CODEGEN_SRCS) $(ANVIL_LIB) \
 		-o $(OBJDIR)/layout_test
 	@$(OBJDIR)/layout_test
@@ -167,7 +167,7 @@ test-unit:
 	@$(OBJDIR)/unicode_test
 	@echo "MCC context/allocator unit tests passed"
 
-# Driver options: -E output spacing and spelling, and -fdisable-pass.
+# Driver options: -E output spacing and spelling, -fdisable-pass and -fexec-charset.
 test-driver: $(TARGET)
 	@echo "=== Driver option tests ==="
 	@mkdir -p $(OBJDIR)
@@ -245,6 +245,8 @@ test-driver: $(TARGET)
 	done; \
 	if pic=$$(./$(TARGET) -fPIC -print-reloc-model 2> /dev/null) && [ "$$pic" != pic ]; then echo "  -fPIC: $$pic"; exit 1; fi; \
 	echo "  host relocation model ($$pie where the building compiler makes PIE, $$own where it does not; checked:$$models): OK"; fi
+	@sh $(TESTDIR)/driver/exec_charset.sh ./$(TARGET) $(OBJDIR)/exec_charset
+	@sh $(TESTDIR)/driver/target_names.sh ./$(TARGET) $(OBJDIR)/target_names
 
 test-branch-hints: $(TARGET)
 	@mkdir -p $(OBJDIR)

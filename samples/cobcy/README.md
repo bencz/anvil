@@ -27,8 +27,8 @@ Requires a C11 compiler. From this directory:
 
 ```sh
 make            # ./cobcy and build/libcob.a (coblib for the host); builds libanvil first
-make test       # coblib unit checks and the execution corpus on the host (skipped, saying so, where cobcy has no
-                # target for the host: macOS, Linux s390x)
+make test       # coblib unit checks, the execution corpus on the host (skipped, saying so, where cobcy has no
+                # target for the host: macOS, Linux s390x) and the linkage of each mainframe target name
 make test-cross SYSROOTS=DIR # the corpus on every target but the host's: i386, Windows x64 (Wine), ARM64, ppc32, ppc64, ppc64le
                 # and m68k (qemu-user, with the C library of DIR/<arch>: RUNTIME.md, "Building"), x86 assembled only on
                 # another host, and the mainframe targets, built with -g (--debug)

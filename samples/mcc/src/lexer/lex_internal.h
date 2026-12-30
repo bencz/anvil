@@ -161,9 +161,11 @@ lex_comment_result_t lex_try_skip_comment(mcc_lexer_t *lex);
 
 /* An escape sequence at the current backslash: its value, with
  * `*code_point` set when the value is a code point (a universal character
- * name, or an extended character after a backslash, which warns); -1
- * after the error of an invalid universal character name. */
-int lex_escape_char(mcc_lexer_t *lex, bool *code_point);
+ * name, or an extended character after a backslash, which warns) and
+ * `*numeric` when it is an octal or hexadecimal escape's (a value, not a
+ * character: the execution character set keeps it); -1 after the error of
+ * an invalid universal character name. */
+int lex_escape_char(mcc_lexer_t *lex, bool *code_point, bool *numeric);
 /* A character constant after its prefix: 0 (none), 'L', 'u', 'U' or '8'
  * (u8). */
 mcc_token_t *lex_char_literal(mcc_lexer_t *lex, int prefix);

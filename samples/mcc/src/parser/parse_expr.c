@@ -13,6 +13,7 @@
  */
 
 #include "parse_internal.h"
+#include "target.h"
 
 /* ============================================================
  * Primary Expression
@@ -42,7 +43,7 @@ mcc_ast_node_t *parse_primary(mcc_parser_t *p)
         case TOK_CHAR_LIT:
             parse_advance(p);
             node = mcc_ast_create(p->ctx, AST_CHAR_LIT, tok->location);
-            node->data.char_lit.value = mcc_char_constant_value(tok, mcc_type_char(p->types)->is_unsigned);
+            node->data.char_lit.value = mcc_char_constant_value(p->ctx, tok, mcc_exec_charset(p->ctx), mcc_type_char(p->types)->is_unsigned);
             return node;
             
         case TOK_STRING_LIT: {
@@ -51,26 +52,42 @@ mcc_ast_node_t *parse_primary(mcc_parser_t *p)
             /* Adjacent string literals are concatenated */
             const char *value = tok->literal.string_val.value;
             size_t length = tok->literal.string_val.length;
+            const unsigned char *numeric = tok->literal.string_val.numeric;
             /* Wide strings would need wchar_t, char16_t and char32_t arrays:
              * refused rather than taken as narrow. */
             bool wide = tok->literal.string_val.wide;
-            
+            /* One u8 piece makes the whole literal UTF-8 (C11 6.4.5p5). */
+            bool utf8 = tok->literal.string_val.utf8;
+
             while (parse_check(p, TOK_STRING_LIT)) {
                 mcc_token_t *next = p->peek;
                 wide |= next->literal.string_val.wide;
+                utf8 |= next->literal.string_val.utf8;
                 parse_advance(p);
                 /* Concatenate strings */
-                size_t new_len = length + next->literal.string_val.length;
+                size_t next_len = next->literal.string_val.length;
+                size_t new_len = length + next_len;
                 char *new_val = mcc_alloc(p->ctx, new_len + 1);
                 memcpy(new_val, value, length);
-                memcpy(new_val + length, next->literal.string_val.value, next->literal.string_val.length);
+                memcpy(new_val + length, next->literal.string_val.value, next_len);
                 new_val[new_len] = '\0';
+                if (numeric || next->literal.string_val.numeric) {
+                    unsigned char *flags = mcc_alloc(p->ctx, new_len + 1);
+                    memset(flags, 0, new_len + 1);
+                    if (numeric)
+                        memcpy(flags, numeric, length);
+                    if (next->literal.string_val.numeric)
+                        memcpy(flags + length, next->literal.string_val.numeric, next_len);
+                    numeric = flags;
+                }
                 value = new_val;
                 length = new_len;
             }
-            
+
             if (wide)
                 mcc_error_at(p->ctx, tok->location, "wide string literals (L, u, U) are not implemented by MCC");
+            if (!utf8)
+                value = mcc_charset_convert(p->ctx, mcc_exec_charset(p->ctx), value, length, numeric, &length, tok->location);
             node = mcc_ast_create(p->ctx, AST_STRING_LIT, tok->location);
             node->data.string_lit.value = value;
             node->data.string_lit.length = length;

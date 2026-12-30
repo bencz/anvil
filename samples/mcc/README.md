@@ -52,8 +52,10 @@ MCC is a small C compiler sample built on ANVIL. Its main purpose in this reposi
     COBOL and assembler programs call through); `s370-arena`, `s370xa-arena`, `s390-arena` and
     `zarch-arena` ANVIL's arena linkage, the one `s370`, `s370_xa`, `s390` and `zarch` keep; `s390x-linux`
     is `s390x`. ANVIL's doc/MAINFRAME.md states the linkages; `tests/run_tk5.py` runs `s370-mvs` code
-    under MVS 3.8. A name of at most 8 characters spells as GCCMVS spells it (uppercase, `_` as `@`);
-    strings are written in ASCII (there is no EBCDIC execution character set yet).
+    under MVS 3.8. On the S/370 targets (Assembler XF) a lowercase name of at most 8 characters spells as GCCMVS
+    spells it (uppercase, `_` as `@`); the HLASM targets keep `_`. Strings and character constants are
+    written in the execution character set: IBM-1047 on the mainframe HLASM targets, UTF-8 elsewhere
+    (`-fexec-charset=` chooses; docs/LEXER.md, "Execution Character Set").
   - The executable stress suite currently validates the most complete runtime path available on the host.
 
 The accepted `-std=` names select implemented subsets, not full ISO/GNU
@@ -159,6 +161,12 @@ cc output.s -o program
 # and those loops as loops.
 ./mcc -O2 -fno-math-errno -o output.s input.c
 
+# Strings and character constants in another execution character set: UTF-8
+# (the default but on the MVS and z/OS targets), IBM-1047 (their default,
+# '\n' as the NL character 0x15) or IBM-037.  The preprocessor works in the
+# source's UTF-8; octal and hexadecimal escapes and u8 literals are kept.
+./mcc --target=s370-mvs -fexec-charset=IBM-037 -o output.asm input.c
+
 # Signed int arithmetic (+, -, * and unary - on int and wider) cannot overflow in ISO C;
 # MCC tells ANVIL so (no-wrap), which lets it widen and reassociate index
 # arithmetic.  -fwrapv makes signed overflow wrap instead.  An overflowing
@@ -227,6 +235,11 @@ MCC includes a minimal set of C89 standard library headers in the `includes/` di
 | `setjmp.h` | Non-local jumps |
 
 **Note:** These headers provide declarations only. The actual implementations must be provided by a runtime library.
+What differs between targets and their C libraries lives in `includes/targets/<name>/`, searched before each `-I`
+directory for the target model that names it (`include_subdirectory`, `src/target.c`): the psABIs' `va_list`, the
+Windows CRT's and Darwin's `assert`, the Windows CRT's standard streams and, on `s370`, `s370_xa` and `s390` under
+the OS linkage (`s370-mvs`, `s370xa-mvs`, `s390-mvs`; `include_abi`), those of PDPCLIB, GCCMVS's C library, which
+reaches them through functions (`__gtin`, `__gtout`, `__gterr`).
 
 ## Architecture
 

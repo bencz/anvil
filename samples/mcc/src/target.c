@@ -262,10 +262,17 @@ static const mcc_target_model_t m68k_model = {
     CPU_MACROS(m68k_cpu_macros),
 };
 
+/* The MVS and z/OS targets run in EBCDIC: IBM-1047, z/OS XL C's default
+ * code page, which GCCMVS and PDPCLIB agree with under MVS 3.8.  Under the
+ * OS linkage the 31-bit ones declare the standard streams as PDPCLIB,
+ * GCCMVS's C library, does. */
 static const mcc_target_model_t mainframe31_model = {
     .abi = ANVIL_ABI_DEFAULT,
     .long_matches_pointer = true,
     .char_is_unsigned = true,
+    .exec_charset = MCC_CHARSET_IBM1047,
+    .include_subdirectory = "targets/pdpclib",
+    .include_abi = ANVIL_ABI_MVS_OS,
     .size_type = "unsigned long",
     .ptrdiff_type = "long",
     .wchar_type = "int",
@@ -276,6 +283,7 @@ static const mcc_target_model_t zarch_model = {
     .abi = ANVIL_ABI_DEFAULT,
     .long_matches_pointer = true,
     .char_is_unsigned = true,
+    .exec_charset = MCC_CHARSET_IBM1047,
     .size_type = "unsigned long",
     .ptrdiff_type = "long",
     .wchar_type = "int",
@@ -330,6 +338,21 @@ const mcc_target_model_t *mcc_target_model(mcc_arch_t arch)
 anvil_abi_t mcc_target_abi(const mcc_context_t *ctx)
 {
     return ctx->options.abi != ANVIL_ABI_DEFAULT ? ctx->options.abi : mcc_target_model(ctx->options.arch)->abi;
+}
+
+const char *mcc_target_include_subdirectory(const mcc_context_t *ctx)
+{
+    const mcc_target_model_t *model = mcc_target_model(ctx->options.arch);
+    if (model->include_abi != ANVIL_ABI_DEFAULT && mcc_target_abi(ctx) != model->include_abi)
+        return NULL;
+    return model->include_subdirectory;
+}
+
+mcc_charset_t mcc_exec_charset(const mcc_context_t *ctx)
+{
+    mcc_charset_t charset = ctx->options.exec_charset != MCC_CHARSET_TARGET ? (mcc_charset_t)ctx->options.exec_charset
+                                                                             : mcc_target_model(ctx->options.arch)->exec_charset;
+    return charset != MCC_CHARSET_TARGET ? charset : MCC_CHARSET_UTF8;
 }
 
 anvil_ctx_t *mcc_target_context(mcc_context_t *ctx)
