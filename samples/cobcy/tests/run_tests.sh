@@ -12,10 +12,12 @@
 # linked into every program of the test (CALL targets), and so is every
 # program of modules/*.cob, compiled separately with -no-main.
 #
-# x86_64 and x86 (-m32) run on the host with the C library; x86_64_windows
+# The host's target (tests/host_arch.sh, the default --arch) runs on the host
+# with the C library, and so does x86 (-m32) on an x86-64 host; on another
+# host x86_64 and x86 are compiled and assembled only.  x86_64_windows
 # is built with MinGW-w64 (coblib with coblib/os_windows.c) and runs under
-# Wine (skipped where either is missing).  arm64, ppc32, ppc64, ppc64le and
-# m68k are linked statically with the target's C library from --sysroot=DIR
+# Wine (skipped where either is missing).  The others of arm64, ppc32, ppc64,
+# ppc64le and m68k are linked statically with the target's C library from --sysroot=DIR
 # (the root of a Linux system for that architecture: DIR/usr/<triple>/lib
 # or DIR/usr/lib) and run under qemu-user; without --sysroot their
 # programs are compiled and assembled only.  m68k builds with GCC
@@ -46,7 +48,8 @@ set -u
 SAMPLE="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT="$(cd "$SAMPLE/../.." && pwd)"
 COBCY="$SAMPLE/cobcy"
-ARCH=x86_64
+source "$ROOT/tests/host_arch.sh"
+ARCH="$host_arch"
 CPU_FLAGS=()
 OPTS=(-O0)
 CC=clang
@@ -98,10 +101,22 @@ case "$ARCH" in
     m68k) MODE=qemu; TARGET_CC=m68k-linux-gnu-gcc; QEMU=qemu-m68k-static ;;
     zarch) MODE=compile; TARGET_CFLAGS=(--target=s390x-linux-gnu); QEMU=qemu-s390x-static; LINK_FLAGS=(-fuse-ld=lld) ;;
     s390|s370|s370_xa) MODE=compile; HEX_FLOAT=1 ;;
+    "") echo "no cobcy target for this host: name one with --arch" >&2; exit 2 ;;
     *) echo "unknown --arch=$ARCH" >&2; exit 2 ;;
 esac
+# The host's architecture runs on the host with the native compiler's
+# defaults; x86 and x86-64 have no emulated form here.
+if [ "$MODE" = qemu ] && [ "$ARCH" = "$host_arch" ]; then
+    MODE=host; TARGET_CFLAGS=(); QEMU=""; LINK_FLAGS=(); TARGET_CC=""
+elif [ "$MODE" = host ] && [ "$ARCH" != "$host_arch" ] && ! { [ "$ARCH" = x86 ] && [ "$host_arch" = x86_64 ]; }; then
+    MODE=assemble
+    case "$ARCH" in
+        x86_64) TARGET_CFLAGS=(--target=x86_64-linux-gnu) ;;
+        x86) TARGET_CFLAGS=(--target=i386-linux-gnu) ;;
+    esac
+fi
 RUNTIME=$MODE
-[ "$MODE" = compile ] && RUNTIME=none
+[ "$MODE" = compile ] || [ "$MODE" = assemble ] && RUNTIME=none
 if [ -n "$QEMU" ]; then
     if [ -n "$SYSROOT" ] && [ "$ARCH" = ppc64 ] && ! command -v powerpc64-linux-gnu-ld > /dev/null 2>&1; then
         echo "ppc64: powerpc64-linux-gnu-ld (GNU binutils) is needed to link ELFv1 programs" >&2
@@ -478,6 +493,6 @@ if [ "$ARCH" = x86_64 ]; then
     done
 fi
 
-[ "$MODE" = assemble ] && echo "$ARCH: compiled and assembled only (no --sysroot)"
+[ "$MODE" = assemble ] && echo "$ARCH: compiled and assembled only (no --sysroot, or no host that runs it)"
 echo "$ARCH: $passes passed, $failures failed"
 [ $failures -eq 0 ]

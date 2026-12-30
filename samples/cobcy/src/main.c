@@ -38,9 +38,14 @@ static anvil_abi_t host_abi(void)
 #endif
 }
 
+/* The host's target, as its compiler predefines it; none on macOS and on
+ * Linux s390x, whose programs cobcy has no form for (its zarch is the
+ * HLASM form for MVS). */
 static anvil_arch_t host_architecture(void)
 {
-#if defined(__aarch64__)
+#if defined(__APPLE__) || defined(__s390x__)
+    return ANVIL_ARCH_NONE;
+#elif defined(__aarch64__)
     return ANVIL_ARCH_ARM64;
 #elif defined(__powerpc64__) && defined(__LITTLE_ENDIAN__)
     return ANVIL_ARCH_PPC64LE;
@@ -52,8 +57,6 @@ static anvil_arch_t host_architecture(void)
     return ANVIL_ARCH_X86;
 #elif defined(__x86_64__)
     return ANVIL_ARCH_X86_64;
-#elif defined(__s390x__)
-    return ANVIL_ARCH_ZARCH;
 #elif defined(__m68k__)
     return ANVIL_ARCH_M68K;
 #else

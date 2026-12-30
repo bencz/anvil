@@ -3,9 +3,10 @@
 # Targets:
 #   all         the compiler (./cobcy) and the host run-time library
 #   test        coblib unit checks and the execution corpus on the host
-#   test-cross  the corpus on every other target (i386 on the host,
+#   test-cross  the corpus on every other target (i386 on an x86-64 host,
 #               Windows x64 under Wine, ARM64, PowerPC and m68k under qemu-user,
-#               code generation only for the IBM mainframe targets), built
+#               x86 assembled only on another host, code generation only for
+#               the IBM mainframe targets), built
 #               with -g (--debug), and the coblib checks under qemu and Wine
 #   test-sanitize  coblib unit checks built with clang's AddressSanitizer
 #               (leaks included) and UndefinedBehaviorSanitizer
@@ -113,19 +114,19 @@ test-debug: all
 
 sysroot = $(if $(SYSROOTS),--sysroot=$(abspath $(SYSROOTS))/$(1))
 
-test-cross: all
-	tests/run_tests.sh --debug --arch=x86
-	tests/run_tests.sh --debug --arch=x86_64_windows
-	tests/run_tests.sh --debug --arch=arm64 $(call sysroot,arm64)
-	tests/run_tests.sh --debug --arch=ppc32 $(call sysroot,ppc32)
-	tests/run_tests.sh --debug --arch=ppc64 $(call sysroot,ppc64)
-	tests/run_tests.sh --debug --arch=ppc64le $(call sysroot,ppc64le)
-	tests/run_tests.sh --debug --arch=m68k $(call sysroot,m68k)
-	tests/run_tests.sh --debug --arch=zarch $(call sysroot,zarch)
-	tests/run_tests.sh --debug --arch=s390
-	tests/run_tests.sh --debug --arch=s370
-	tests/run_tests.sh --debug --arch=s370_xa
+# test runs the corpus on the host's target (tests/host_arch.sh), test-cross
+# on every other one; the targets that run under qemu-user take SYSROOTS.
+HOST_ARCH := $(shell bash -c 'source $(ANVIL_ROOT)/tests/host_arch.sh && echo "$$host_arch"')
+CROSS_ARCHS = $(filter-out $(HOST_ARCH),x86_64 x86 x86_64_windows arm64 ppc32 ppc64 ppc64le m68k zarch s390 s370 s370_xa)
+SYSROOT_ARCHS = arm64 ppc32 ppc64 ppc64le m68k zarch
 
+define cross_run
+	tests/run_tests.sh --debug --arch=$(1) $(if $(filter $(1),$(SYSROOT_ARCHS)),$(call sysroot,$(1)))
+
+endef
+
+test-cross: all
+	$(foreach arch,$(CROSS_ARCHS),$(call cross_run,$(arch)))
 test-all: test test-sanitize test-debug test-cross
 
 clean:

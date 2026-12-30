@@ -63,3 +63,6 @@ examples/base64_lib/base64_lib.s
 examples/base64_lib/base64_lib.o
 examples/base64_lib/test_base64.o
 examples/base64_lib/test_base64
+
+examples/basic_runtime/generate_basic_runtime
+examples/basic_runtime/test_basic_runtime

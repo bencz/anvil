@@ -90,11 +90,15 @@ make -C samples/mcc test-exec
 make -C samples/smalltalk test
 make -C samples/cobcy          # the cobcy COBOL compiler sample and its run-time library
 make -C samples/cobcy test     # coblib unit checks and the COBOL execution corpus on the host
-make -C samples/cobcy test-cross SYSROOTS=DIR # the corpus on i386, Windows x64 (Wine), ARM64 and PowerPC (qemu, C libraries in DIR/<arch>) and the mainframe targets
+make -C samples/cobcy test-cross SYSROOTS=DIR # the corpus on the other targets: i386, Windows x64 (Wine), ARM64, PowerPC (qemu, DIR/<arch>), mainframes
 
 make clean
 sudo make install
 ```
+
+The suites assume no particular host (they run natively on x86-64, ARM64 and ppc64le Linux): what runs generated code on
+the machine builds it for the host's target (MCC's default `-arch` is the host's), and the checks of another target's
+text assemble it with that target's assembler or skip with a message (doc/HACKING.md, Testing).
 
 ### Native Windows validation
 
@@ -530,6 +534,7 @@ How to reproduce:
 
 ```bash
 bench/ir/run.sh --arch=x86_64 --runs=10   # also x86 (i386, --cpu=pentium4 by default), arm64, ppc64, ppc64le, ppc32, s390x (--cpu=z10), m68k (against GCC, --cpu=68020)
+                                          # without --arch the host's; the host's own architecture runs natively (milliseconds), the others under qemu
 bench/ir/run.sh --arch=arm64 --asm=/tmp/asm   # keep both compilers' assembly side by side
 bench/ir/run.sh --arch=x86 --insns   # x86-64/i386: instructions executed (perf), unaffected by machine load
 bench/ir/run.sh --arch=ppc64le --cpu=power9 --intrinsics decimal   # the reference written with the target's intrinsics (ref/intrinsics/)

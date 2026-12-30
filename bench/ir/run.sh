@@ -6,10 +6,11 @@
 # -fno-builtin: a loop the compiler would replace by a C library call
 # (strlen, memset) measures that library, not code generation.
 #
-# x86_64 and x86 run on the host and report milliseconds.  arm64, ppc64,
-# ppc64le, ppc32, s390x (z/Architecture under the Linux ELF ABI) and m68k
-# run under qemu-user (freestanding, qemu/) on reduced workloads
-# (BENCH_SMALL) and report dynamic instruction counts.  m68k compares with
+# The host's architecture (tests/host_arch.sh, the default --arch) runs on
+# the host and reports milliseconds, and so does x86 on an x86-64 host.
+# The others of arm64, ppc64, ppc64le, ppc32, s390x (z/Architecture under
+# the Linux ELF ABI) and m68k run under qemu-user (freestanding, qemu/) on
+# reduced workloads (BENCH_SMALL) and report dynamic instruction counts.  m68k compares with
 # GCC (m68k-linux-gnu-gcc; clang has no m68k target) for the --cpu model
 # (68020 by default), which also builds the driver and the run-time
 # objects; a model without an FPU links the soft-float routines
@@ -25,7 +26,7 @@
 # compilation, and --runner=CMD runs each program through CMD (on x86 for
 # instance an emulator for a CPU the host lacks; under qemu, in place of
 # the qemu-user command, so it must take qemu's tracing options for the
-# counts).  --insns makes x86_64 and x86 report the
+# counts).  --insns makes the programs that run on the host report the
 # user-mode instructions they execute (perf stat), which a busy machine
 # does not disturb.
 #
@@ -37,15 +38,16 @@
 # --asm=DIR keeps both compilers' assembly of each kernel, side by side
 # (DIR/<arch>/<kernel>.clang.s and .anvil.s), for reading the differences.
 #
-# Usage: bench/ir/run.sh [--arch=x86_64|x86|arm64|ppc64|ppc64le|ppc32|s390x|m68k] [--cpu=NAME] [--qemu-cpu=NAME] [--ref-cflags=FLAGS] [--runner=CMD]
-#                        [--opt=-O2] [--runs=3] [--cc=clang] [--asm=DIR] [--insns] [--intrinsics] [kernel ...]
+# Usage: bench/ir/run.sh [--arch=x86_64|x86|arm64|ppc64|ppc64le|ppc32|s390x|m68k (default: the host's)] [--cpu=NAME] [--qemu-cpu=NAME]
+#                        [--ref-cflags=FLAGS] [--runner=CMD] [--opt=-O2] [--runs=3] [--cc=clang] [--asm=DIR] [--insns] [--intrinsics] [kernel ...]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 DIR="$ROOT/bench/ir"
 # reference_cpu: the reference compiler's and qemu's names of ANVIL's model.
 source "$ROOT/tests/reference_cpu.sh"
-ARCH=x86_64; CPU=""; QEMU_CPU=""; REF_CFLAGS=""; RUNNER=""; OPT=-O2; RUNS=3; CC=""; ASM_DIR=""; HOST_INSNS=0; INTRINSICS=0; KERNELS=()
+source "$ROOT/tests/host_arch.sh"
+ARCH="$host_arch"; CPU=""; QEMU_CPU=""; REF_CFLAGS=""; RUNNER=""; OPT=-O2; RUNS=3; CC=""; ASM_DIR=""; HOST_INSNS=0; INTRINSICS=0; KERNELS=()
 for arg in "$@"; do
     case "$arg" in
         --arch=*) ARCH="${arg#--arch=}" ;;
@@ -74,8 +76,16 @@ case "$ARCH" in
     s390x) MODE=count; TARGET_CFLAGS="--target=s390x-linux-gnu"; QEMU=qemu-s390x-static; LD=ld.lld; DEFAULT_CPU=z10  # clang's s390x default CPU
         UNRUNNABLE=decimal ;;  # qemu-user executes no packed-decimal arithmetic (AP, ZAP, CP)
     m68k) MODE=count; CC="${CC:-m68k-linux-gnu-gcc}"; TARGET_CFLAGS=""; DEFAULT_CPU=68020; QEMU=qemu-m68k-static; LD=m68k-linux-gnu-ld ;;
+    "") echo "no ANVIL target for this host: name one with --arch" >&2; exit 2 ;;
     *) echo "unknown --arch=$ARCH" >&2; exit 2 ;;
 esac
+# The host's own architecture runs on the host, hosted, with the native
+# compiler's defaults; x86 and x86-64 have no emulated form here.
+if [ "$MODE" = count ] && [ "$ARCH" = "$host_arch" ]; then
+    MODE=time; TARGET_CFLAGS=""; QEMU=""; LD=""; UNRUNNABLE=""
+elif [ "$MODE" = time ] && [ "$ARCH" != "$host_arch" ] && ! { [ "$ARCH" = x86 ] && [ "$host_arch" = x86_64 ]; }; then
+    echo "--arch=$ARCH runs on an x86 host only (this host: ${host_arch:-none})" >&2; exit 2
+fi
 CC="${CC:-clang}"
 if [ ${#KERNELS[@]} -eq 0 ]; then
     for k in fib crc32 sieve matmul strings qsort lexer hex bigprime cells rare decimal clamp saxpy dot8 dot16 tails fpmix fpconst bits edges \

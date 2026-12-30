@@ -10,40 +10,7 @@
 #   make clean        - Clean all generated files
 #   make show-asm     - Show the generated assembly code
 
-# Detect OS and architecture
-UNAME_S := $(shell uname -s)
-UNAME_M := $(shell uname -m)
-
-# Set architecture based on platform
-ifeq ($(UNAME_S),Darwin)
-    ifeq ($(UNAME_M),arm64)
-        ARCH = arm64_macos
-        AS_FLAGS = -arch arm64
-    else
-        ARCH = x86_64
-        AS_FLAGS =
-    endif
-else
-    ifeq ($(UNAME_M),x86_64)
-        ARCH = x86_64
-        AS_FLAGS =
-    else ifeq ($(UNAME_M),aarch64)
-        ARCH = arm64
-        AS_FLAGS =
-    else ifeq ($(UNAME_M),ppc64le)
-        ARCH = ppc64le
-        AS_FLAGS =
-    else ifeq ($(UNAME_M),ppc64)
-        ARCH = ppc64
-        AS_FLAGS =
-    else ifeq ($(UNAME_M),ppc)
-        ARCH = ppc32
-        AS_FLAGS =
-    else
-        ARCH = x86_64
-        AS_FLAGS =
-    endif
-endif
+include ../host.mk
 
 # Compiler settings
 CC = gcc
@@ -72,7 +39,6 @@ help:
 	@echo "  show-asm  - Show the generated assembly"
 	@echo "  clean     - Remove generated files"
 	@echo ""
-	@echo "Detected platform: $(UNAME_S) $(UNAME_M)"
 	@echo "Using architecture: $(ARCH)"
 
 # Build the generator
@@ -89,7 +55,7 @@ $(MATH_LIB_ASM): $(GENERATOR)
 # Assemble the generated code
 $(MATH_LIB_OBJ): $(MATH_LIB_ASM)
 	@echo "Assembling $(MATH_LIB_ASM)..."
-	as $(AS_FLAGS) $(MATH_LIB_ASM) -o $(MATH_LIB_OBJ)
+	$(CC) -c $(MATH_LIB_ASM) -o $(MATH_LIB_OBJ)
 
 # Compile the test program
 $(TEST_OBJ): test_math.c

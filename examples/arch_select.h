@@ -61,6 +61,7 @@ static const arch_entry_t arch_table[] = {{"x86", ANVIL_ARCH_X86, "x86 (32-bit)"
                                           {"s370_xa", ANVIL_ARCH_S370_XA, "IBM S/370-XA (31-bit)", ANVIL_FP_HFP},
                                           {"s390", ANVIL_ARCH_S390, "IBM S/390 (31-bit)", ANVIL_FP_HFP},
                                           {"zarch", ANVIL_ARCH_ZARCH, "IBM z/Architecture", ANVIL_FP_HFP_IEEE},
+                                          {"s390x", ANVIL_ARCH_ZARCH, "z/Architecture (Linux s390x)", ANVIL_FP_IEEE754},
                                           {"ppc32", ANVIL_ARCH_PPC32, "PowerPC 32-bit", ANVIL_FP_IEEE754},
                                           {"ppc64", ANVIL_ARCH_PPC64, "PowerPC 64-bit BE", ANVIL_FP_IEEE754},
                                           {"ppc64le", ANVIL_ARCH_PPC64LE, "PowerPC 64-bit LE", ANVIL_FP_IEEE754},
@@ -120,6 +121,12 @@ static inline bool parse_arch_args(int argc, char **argv, arch_config_t *config)
         /* Check for macOS ARM64 variant */
         if (strcmp(argv[1], "arm64_macos") == 0) {
             config->abi = ANVIL_ABI_DARWIN;
+            config->abi_specified = true;
+        }
+
+        if (strcmp(argv[1], "s390x") == 0)
+        {
+            config->abi = ANVIL_ABI_SYSV;
             config->abi_specified = true;
         }
 

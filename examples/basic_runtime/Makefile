@@ -1,34 +1,6 @@
 # ANVIL Basic Runtime Example
 
-UNAME_S := $(shell uname -s)
-UNAME_M := $(shell uname -m)
-
-ifeq ($(UNAME_S),Darwin)
-    ifeq ($(UNAME_M),arm64)
-        ARCH = arm64_macos
-        AS_FLAGS = -arch arm64
-    else
-        ARCH = x86_64
-        AS_FLAGS =
-    endif
-else
-    ifeq ($(UNAME_M),x86_64)
-        ARCH = x86_64
-        AS_FLAGS =
-    else ifeq ($(UNAME_M),aarch64)
-        ARCH = arm64
-        AS_FLAGS =
-    else ifeq ($(UNAME_M),ppc64le)
-        ARCH = ppc64le
-        AS_FLAGS =
-    else ifeq ($(UNAME_M),ppc64)
-        ARCH = ppc64
-        AS_FLAGS =
-    else
-        ARCH = x86_64
-        AS_FLAGS =
-    endif
-endif
+include ../host.mk
 
 CC = gcc
 CFLAGS = -Wall -Wextra -std=c11 -g -O2
@@ -56,7 +28,7 @@ $(RUNTIME_ASM): $(GENERATOR)
 
 $(RUNTIME_OBJ): $(RUNTIME_ASM)
 	@echo "Assembling $(RUNTIME_ASM)..."
-	as $(AS_FLAGS) $(RUNTIME_ASM) -o $(RUNTIME_OBJ)
+	$(CC) -c $(RUNTIME_ASM) -o $(RUNTIME_OBJ)
 
 $(TEST_OBJ): test_basic_runtime.c
 	$(CC) $(CFLAGS) -c test_basic_runtime.c -o $(TEST_OBJ)

@@ -4,41 +4,11 @@
 # assembles it, and links with a C test program.
 
 CC = gcc
-AS = as
 CFLAGS = -Wall -Wextra -std=c11 -g -O2
 ANVIL_INCLUDE = -I../../include
 ANVIL_LIB = -L../../lib -lanvil
 
-# Detect architecture
-UNAME_M := $(shell uname -m)
-UNAME_S := $(shell uname -s)
-
-ifeq ($(UNAME_S),Darwin)
-    ifeq ($(UNAME_M),arm64)
-        ARCH = arm64_macos
-        ASFLAGS = -arch arm64
-    else
-        ARCH = x86_64
-        ASFLAGS = 
-    endif
-else
-    ifeq ($(UNAME_M),x86_64)
-        ARCH = x86_64
-        ASFLAGS = 
-    else ifeq ($(UNAME_M),aarch64)
-        ARCH = arm64_linux
-        ASFLAGS = 
-    else ifeq ($(UNAME_M),ppc64le)
-        ARCH = ppc64le
-        ASFLAGS = 
-    else ifeq ($(UNAME_M),ppc64)
-        ARCH = ppc64
-        ASFLAGS = 
-    else
-        ARCH = x86
-        ASFLAGS = --32
-    endif
-endif
+include ../host.mk
 
 .PHONY: all clean test
 
@@ -56,7 +26,7 @@ base64_lib.s: generate_base64
 # Assemble
 base64_lib.o: base64_lib.s
 	@echo "Assembling base64_lib.s..."
-	$(AS) $(ASFLAGS) $< -o $@
+	$(CC) -c $< -o $@
 
 # Compile test program
 test_base64.o: test_base64.c
