@@ -29,9 +29,9 @@ PROGRAM = ROOT / "tests/debug/gdb_program.c"
 OPTIMIZED = ROOT / "tests/debug/gdb_optimized.c"
 
 
-def host_flags(mcc, arch):
-    """The host C compiler's flags that build `arch` for the host, or None when the host does not run it."""
-    native = subprocess.run([str(mcc), "-dumpmachine"], capture_output=True, text=True).stdout.strip()
+def host_flags(native, arch):
+    """The host C compiler's flags that build `arch` for the host (whose target is `native`), or None when the host
+    does not run it."""
     if arch == native:
         return []
     if arch == "x86" and native == "x86_64":
@@ -108,9 +108,9 @@ def main():
     args = parser.parse_args()
     # The build runs in the output directory.
     args.mcc = args.mcc.resolve()
-    if args.arch is None:
-        args.arch = subprocess.run([str(args.mcc), "-dumpmachine"], capture_output=True, text=True, check=True).stdout.strip()
-    args.host_flags = host_flags(args.mcc, args.arch)
+    native = subprocess.run([str(args.mcc), "-dumpmachine"], capture_output=True, text=True, check=True).stdout.strip()
+    args.arch = args.arch or native
+    args.host_flags = host_flags(native, args.arch)
     args.sysroot = args.sysroot.resolve() if args.sysroot else None
     args.out = (args.out or ROOT / "build/gdb" / args.arch).resolve()
     args.out.mkdir(parents=True, exist_ok=True)

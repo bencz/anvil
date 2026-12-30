@@ -51,7 +51,7 @@ for target in $TARGETS; do
             continue
         fi
         [ "$run" = - ] && continue
-        if ! clang $run -o "$out" "$out.s" 2>> "$out.log" || ! clang $run -std=c99 -w -o "$out.ref" $SOURCES 2>> "$out.log" ||
+        if ! clang $run $(mcc_link_flags "$arch" "") -o "$out" "$out.s" 2>> "$out.log" || ! clang $run -std=c99 -w -o "$out.ref" $SOURCES 2>> "$out.log" ||
            [ "$("$out")" != "$("$out.ref")" ]; then
             echo "  FAIL multi_file_linkage $arch $level: output differs from clang's"
             failures=$((failures + 1))

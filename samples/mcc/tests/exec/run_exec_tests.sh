@@ -171,20 +171,8 @@ if [ -z "$MCC_ARCH" ] && ! MCC_ARCH=$("$MCC" -dumpmachine); then
     exit 1
 fi
 
-# MCC's code is static unless -fPIC or -fPIE is given, and a linker that
-# makes a position-independent executable by default refuses some of its
-# references (ARM64's page-relative address of a shared library's data):
-# an ELF program links as a position-dependent executable.  Mach-O and
-# Windows programs are position independent whatever the code.
-MCC_LINK_FLAGS=()
-case "$MCC_ARCH" in
-    arm64_macos|x86_64_windows) ;;
-    *)
-        case " $MCC_FLAGS " in
-            *" -fPIC "*|*" -fpic "*|*" -fPIE "*|*" -fpie "*) ;;
-            *) MCC_LINK_FLAGS=(-no-pie) ;;
-        esac ;;
-esac
+. "$MCC_DIR/../../tests/host_arch.sh"
+read -r -a MCC_LINK_FLAGS <<< "$(mcc_link_flags "$MCC_ARCH" "$MCC_FLAGS")"
 
 # Create output directory
 mkdir -p "$OUTPUT_DIR"

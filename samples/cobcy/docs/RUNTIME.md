@@ -234,7 +234,8 @@ FILES.md) and handle files past 2 GiB.
 * `os_posix.c` uses POSIX (`open`, `fstat`, `stat`, `read`, `write`, `lseek` with a 64-bit `off_t`,
   `unlink`, `access`, `system`, `calloc`, `clock_gettime`, `localtime_r`, `exit`; `isatty`,
   `tcgetattr`, `tcsetattr`, `poll`, `ioctl(TIOCGWINSZ)` and `sigaction` for the screen). It serves
-  x86-64 and i386 on the host, and ARM64, PowerPC and s390x linked statically with their C library.
+  the host's target on the host (and i386 on an x86-64 host), and the others of x86-64, ARM64,
+  PowerPC and s390x linked statically with their C library.
 * `os_windows.c` uses the Win32 API: `CreateFileW` (shared for reading, writing and deletion, as a
   POSIX file is, so a file can be removed while it is open; a directory does not open without
   `FILE_FLAG_BACKUP_SEMANTICS`), `ReadFile`, `WriteFile` (`ERROR_DISK_FULL`,
@@ -252,7 +253,9 @@ FILES.md) and handle files past 2 GiB.
 
 The sample's Makefile builds `build/libcob.a` for the host with `os_posix.c` and ANVIL's decimal
 routines (`runtime/anvil_decimal.c`, which the compiler's decimal operations call).
-`tests/run_tests.sh` builds coblib, those routines included, for each target it runs:
+`tests/run_tests.sh` builds coblib, those routines included, for each target it runs. The table
+gives the run on an x86-64 host; on another host its own target runs on the host with the C
+compiler's defaults, and x86-64 and i386 are compiled and assembled only:
 
 | Target | Compiler flags | os layer | Run |
 |--------|----------------|----------|-----|

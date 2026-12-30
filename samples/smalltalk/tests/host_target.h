@@ -12,22 +12,11 @@
 #include <stdbool.h>
 #include <stdio.h>
 
-#if defined(__linux__) && defined(__x86_64__)
-#define ST_TEST_HOST_ARCH ANVIL_ARCH_X86_64
-#define ST_TEST_HOST_NAME "x86_64"
-#elif defined(__linux__) && defined(__aarch64__)
-#define ST_TEST_HOST_ARCH ANVIL_ARCH_ARM64
-#define ST_TEST_HOST_NAME "aarch64"
-#elif defined(__linux__) && defined(__powerpc64__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-#define ST_TEST_HOST_ARCH ANVIL_ARCH_PPC64LE
-#define ST_TEST_HOST_NAME "ppc64le"
-#elif defined(__linux__) && defined(__powerpc64__)
-#define ST_TEST_HOST_ARCH ANVIL_ARCH_PPC64
-#define ST_TEST_HOST_NAME "ppc64"
-#endif
-
-#ifdef ST_TEST_HOST_ARCH
+/* The hosts whose target Smalltalk compiles for (tests/platform/host.h). */
+#if defined(ANVIL_TEST_HOST_X86_64) || defined(ANVIL_TEST_HOST_ARM64) || defined(ANVIL_TEST_HOST_PPC64LE) || defined(ANVIL_TEST_HOST_PPC64)
 #define ST_TEST_HOST_RUNS 1
+#define ST_TEST_HOST_ARCH ANVIL_TEST_HOST_ARCH
+#define ST_TEST_HOST_NAME ANVIL_TEST_HOST_NAME
 #else
 #define ST_TEST_HOST_RUNS 0
 #define ST_TEST_HOST_ARCH ANVIL_ARCH_NONE

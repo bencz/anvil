@@ -83,8 +83,8 @@ esac
 # compiler's defaults; x86 and x86-64 have no emulated form here.
 if [ "$MODE" = count ] && [ "$ARCH" = "$host_arch" ]; then
     MODE=time; TARGET_CFLAGS=""; QEMU=""; LD=""; UNRUNNABLE=""
-elif [ "$MODE" = time ] && [ "$ARCH" != "$host_arch" ] && ! { [ "$ARCH" = x86 ] && [ "$host_arch" = x86_64 ]; }; then
-    echo "--arch=$ARCH runs on an x86 host only (this host: ${host_arch:-none})" >&2; exit 2
+elif [ "$MODE" = time ] && [ -z "$RUNNER" ] && [ "$ARCH" != "$host_arch" ] && ! { [ "$ARCH" = x86 ] && [ "$host_arch" = x86_64 ]; }; then
+    echo "--arch=$ARCH does not run on this host (${host_arch:-no ANVIL target}): give --runner=" >&2; exit 2
 fi
 CC="${CC:-clang}"
 if [ ${#KERNELS[@]} -eq 0 ]; then

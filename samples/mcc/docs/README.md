@@ -204,7 +204,7 @@ library's data, `stdout`).
 | `bitwise.c` | Bitwise operations (`&`, `|`, `^`, `~`, `<<`, `>>`) |
 | `simple_struct.c` | Basic struct with member access |
 | `multi_file/` | Multi-file compilation tests |
-| `multi_file_linkage/` | Static and external names across units, run against clang by `run_multi_file_linkage.sh` (x86-64, i386) and `tests/run_qemu.py` (ARM64, PowerPC) |
+| `multi_file_linkage/` | Static and external names across units, run against clang by `run_multi_file_linkage.sh` (the host's target, and i386 on x86-64; the other targets assembled) and `tests/run_qemu.py` (ARM64, PowerPC) |
 
 ### C Language Standards
 

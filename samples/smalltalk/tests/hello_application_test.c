@@ -100,62 +100,6 @@ static bool has_suffix(const char *text, const char *suffix)
             suffix, suffix_length) == 0;
 }
 
-static bool cross_assemble_arm64_profile(
-    const char *profile_directory, const char *object_directory)
-{
-    DIR *directory;
-    struct dirent *entry;
-    size_t assembled = 0u;
-    bool succeeded = true;
-
-    if (profile_directory == NULL || object_directory == NULL
-            || mkdir(object_directory, 0700) != 0) {
-        return false;
-    }
-    directory = opendir(profile_directory);
-    if (directory == NULL) {
-        return false;
-    }
-    while (succeeded && (entry = readdir(directory)) != NULL) {
-        char source_path[1536];
-        char object_path[1536];
-        char *arguments[7];
-        int exit_code = -1;
-        int source_length;
-        int object_length;
-
-        if (!has_suffix(entry->d_name, ".s")) {
-            continue;
-        }
-        source_length = snprintf(
-            source_path, sizeof(source_path), "%s/%s",
-            profile_directory, entry->d_name);
-        object_length = snprintf(
-            object_path, sizeof(object_path), "%s/%08zu.o",
-            object_directory, assembled);
-        if (source_length <= 0
-                || (size_t)source_length >= sizeof(source_path)
-                || object_length <= 0
-                || (size_t)object_length >= sizeof(object_path)) {
-            succeeded = false;
-            break;
-        }
-        arguments[0] = "clang";
-        arguments[1] = "--target=aarch64-linux-gnu";
-        arguments[2] = "-c";
-        arguments[3] = source_path;
-        arguments[4] = "-o";
-        arguments[5] = object_path;
-        arguments[6] = NULL;
-        succeeded = run_process(arguments, &exit_code) && exit_code == 0;
-        assembled++;
-    }
-    if (closedir(directory) != 0) {
-        succeeded = false;
-    }
-    return succeeded && assembled != 0u;
-}
-
 static bool run_process_captured(
     const char *executable,
     const char *stdout_path,
@@ -266,6 +210,62 @@ static bool read_file(
     return true;
 }
 
+/* Assembles every text of the published ARM64 profile through the tests'
+ * shared assembler (it prints the skip when there is none). */
+static bool cross_assemble_arm64_profile(const char *profile_directory)
+{
+    DIR *directory;
+    struct dirent *entry;
+    size_t assembled = 0u;
+    bool succeeded = true;
+
+    if (profile_directory == NULL) {
+        return false;
+    }
+    directory = opendir(profile_directory);
+    if (directory == NULL) {
+        return false;
+    }
+    while (succeeded && (entry = readdir(directory)) != NULL) {
+        char source_path[1536];
+        uint8_t *bytes = NULL;
+        size_t length = 0u;
+        char *text;
+        int source_length;
+
+        if (!has_suffix(entry->d_name, ".s")) {
+            continue;
+        }
+        source_length = snprintf(
+            source_path, sizeof(source_path), "%s/%s",
+            profile_directory, entry->d_name);
+        if (source_length <= 0
+                || (size_t)source_length >= sizeof(source_path)
+                || !read_file(source_path, &bytes, &length)) {
+            succeeded = false;
+            break;
+        }
+        text = malloc(length + 1u);
+        if (text == NULL) {
+            free(bytes);
+            succeeded = false;
+            break;
+        }
+        if (length != 0u) {
+            memcpy(text, bytes, length);
+        }
+        text[length] = '\0';
+        free(bytes);
+        succeeded = st_test_cross_assemble(text, "aarch64-linux-gnu");
+        free(text);
+        assembled++;
+    }
+    if (closedir(directory) != 0) {
+        succeeded = false;
+    }
+    return succeeded && assembled != 0u;
+}
+
 static int remove_entry(
     const char *path, const struct stat *information,
     int type, struct FTW *walk)
@@ -370,7 +370,6 @@ int main(void)
     char temporary_root[] = "/tmp/anvil-st-hello-e2e-XXXXXX";
     char profile_directory[1024];
     char arm64_profile_directory[1024];
-    char arm64_object_directory[1024];
     char link_output_directory[1024];
     char runtime_object[1024];
     char stdout_path[1024];
@@ -406,9 +405,6 @@ int main(void)
     paths_ready = paths_ready && format_path(
         arm64_profile_directory, sizeof(arm64_profile_directory),
         temporary_root, "hello/arm64-sysv-gas-O2");
-    paths_ready = paths_ready && format_path(
-        arm64_object_directory, sizeof(arm64_object_directory),
-        temporary_root, "hello-arm64-objects");
     paths_ready = paths_ready && format_path(
         link_output_directory, sizeof(link_output_directory),
         temporary_root, "linked");
@@ -469,8 +465,7 @@ int main(void)
     compiler_arguments[7] = NULL;
     CHECK(run_process(compiler_arguments, &exit_code));
     CHECK(exit_code == 0);
-    CHECK(cross_assemble_arm64_profile(
-        arm64_profile_directory, arm64_object_directory));
+    CHECK(cross_assemble_arm64_profile(arm64_profile_directory));
     if (native) {
         CHECK(build_runtime_object(
             runtime_object, "st_app_hello_launch_descriptor"));

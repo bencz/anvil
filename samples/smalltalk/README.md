@@ -231,8 +231,9 @@ selector IDs, one data-only PIC per AOT call site, an authenticated receiver
 class, exported precise root metadata and a typed indirect call after lookup.
 The caller's temporary receiver/argument roots are cleared after the merge so
 later collections cannot retain dead objects.  Real image/application methods
-and `true & false` are emitted as assembly, linked and executed on x86-64;
-AArch64 output is cross-assembled. Escaping blocks support arities zero through
+and `true & false` are emitted as assembly, linked and executed on the host's
+target (x86-64, ARM64, PowerPC 64 or 64 LE Linux); AArch64 output is
+cross-assembled. Escaping blocks support arities zero through
 three, multiple and nested block artifacts, VALUE/SELF captures and shared CELL
 captures for mutable lexical bindings. Cascades preserve and root their original
 receiver; external globals and immutable String literals load through

@@ -9,16 +9,16 @@
 
 /* The target triples whose GNU assembler the host's own `as` is (it takes
  * the family's widths and byte orders through flags such as --32, -a32 and
- * -mbig): the host as the test binary's compiler predefines it. */
-#if defined(__linux__) && (defined(__x86_64__) || defined(__i386__))
+ * -mbig). */
+#if defined(ANVIL_TEST_HOST_X86_64) || defined(ANVIL_TEST_HOST_X86)
 static const char *const host_as_triples[] = {"x86_64-", "i386-", "i486-", "i586-", "i686-"};
-#elif defined(__linux__) && defined(__aarch64__)
+#elif defined(ANVIL_TEST_HOST_ARM64)
 static const char *const host_as_triples[] = {"aarch64-"};
-#elif defined(__linux__) && defined(__powerpc__)
+#elif defined(ANVIL_TEST_HOST_PPC64LE) || defined(ANVIL_TEST_HOST_PPC64) || defined(ANVIL_TEST_HOST_PPC32)
 static const char *const host_as_triples[] = {"powerpc-", "powerpc64-", "powerpc64le-"};
-#elif defined(__linux__) && defined(__s390x__)
+#elif defined(ANVIL_TEST_HOST_S390X)
 static const char *const host_as_triples[] = {"s390x-"};
-#elif defined(__linux__) && defined(__m68k__)
+#elif defined(ANVIL_TEST_HOST_M68K)
 static const char *const host_as_triples[] = {"m68k-"};
 #else
 static const char *const host_as_triples[] = {NULL};

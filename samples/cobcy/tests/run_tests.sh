@@ -49,7 +49,11 @@ SAMPLE="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT="$(cd "$SAMPLE/../.." && pwd)"
 COBCY="$SAMPLE/cobcy"
 source "$ROOT/tests/host_arch.sh"
-ARCH="$host_arch"
+# cobcy has no form for macOS and Linux s390x programs (its zarch is HLASM).
+case "$host_arch" in
+    arm64_macos|s390x) ARCH="" ;;
+    *) ARCH="$host_arch" ;;
+esac
 CPU_FLAGS=()
 OPTS=(-O0)
 CC=clang
@@ -477,7 +481,7 @@ else
     fail "compile-time: $compile_time_failure"
 fi
 
-if [ "$ARCH" = x86_64 ]; then
+if [ "$ARCH" = "$host_arch" ]; then
     for cob in "$SAMPLE"/tests/unsupported/*.cob; do
         name=$(basename "$cob" .cob)
         "$COBCY" -o "$OUT/$name.s" "$cob" > "$OUT/$name.log" 2>&1
