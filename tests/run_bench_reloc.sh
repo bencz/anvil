@@ -8,12 +8,16 @@
 # function of its driver, a call whose form follows the model on x86-64.
 # That kernel runs once beside each reference on the host (tests/host_arch.sh),
 # measuring nothing (run.sh --check), with clang as the reference compiler.
-# BUILD_DIR: the build directory, as the Makefile names it (default build).
+# Usage: tests/run_bench_reloc.sh [GENERATOR] (anvil-bench-gen; default: the
+# one make bench-ir builds).
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/tests/host_arch.sh"
-GEN="$ROOT/${BUILD_DIR:-build}/bench_ir/anvil-bench-gen"
-make -s -C "$ROOT" bench-ir > /dev/null || exit 1
+GEN="${1:-}"
+if [ -z "$GEN" ]; then
+    make -s -C "$ROOT" bench-ir > /dev/null || exit 1
+    GEN="$ROOT/build/bench_ir/anvil-bench-gen"
+fi
 tmpdir="$(mktemp -d /tmp/anvil-bench-reloc.XXXXXX)"
 trap 'rm -rf "$tmpdir"' EXIT
 status=0
@@ -41,18 +45,25 @@ else
     # them): --pie exactly beside the position-independent reference, and the
     # kernel's code is the code of those flags.
     for ref in -fPIE -fno-pie; do
-        if ! bash "$ROOT/bench/ir/run.sh" --check --cc=clang --ref-cflags="$ref" --asm="$tmpdir/asm" rare > "$tmpdir/run.log" 2>&1; then
+        if ! bash "$ROOT/bench/ir/run.sh" --check --cc=clang --gen="$GEN" --ref-cflags="$ref" --asm="$tmpdir/asm" rare > "$tmpdir/run.log" 2>&1; then
             cat "$tmpdir/run.log"
             check "run.sh --ref-cflags=$ref" failed passed
             continue
         fi
         read -r -a flags <<< "$(sed -n 's/^kernels: anvil-bench-gen KERNEL OUT.s //p' "$tmpdir/run.log")"
+        if [ ${#flags[@]} -eq 0 ]; then
+            check "run.sh --ref-cflags=$ref, the generator's flags" none printed
+            continue
+        fi
         pie=no
         [[ " ${flags[*]} " == *" --pie "* ]] && pie=yes
         expected=no
         [ "$ref" = -fPIE ] && expected=yes
         check "run.sh --ref-cflags=$ref, --pie" "$pie" "$expected"
-        "$GEN" rare "$tmpdir/expected.s" ${flags[@]+"${flags[@]}"} || exit 1
+        if ! "$GEN" rare "$tmpdir/expected.s" "${flags[@]}"; then
+            check "anvil-bench-gen rare ${flags[*]}" failed passed
+            continue
+        fi
         cmp -s "$tmpdir/expected.s" "$tmpdir/asm/$host_arch/rare.anvil.s" ||
             check "run.sh --ref-cflags=$ref" "other code" "anvil-bench-gen ${flags[*]}'s"
     done

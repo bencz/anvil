@@ -41,11 +41,12 @@
 #
 # --check builds and runs each program once and compares their outputs,
 # measuring nothing (a functional check, for a machine that must not be
-# timed); it prints the generator's flags first.
+# timed); it prints the generator's flags first.  --gen=PATH takes the
+# kernels' generator built elsewhere (make bench-ir builds it in build/).
 #
 # Usage: bench/ir/run.sh [--arch=x86_64|x86|arm64|ppc64|ppc64le|ppc32|s390x|m68k (default: the host's)] [--cpu=NAME] [--qemu-cpu=NAME]
 #                        [--ref-cflags=FLAGS] [--runner=CMD] [--opt=-O2] [--runs=3] [--cc=clang] [--asm=DIR] [--insns] [--intrinsics] [--check]
-#                        [kernel ...]
+#                        [--gen=PATH] [kernel ...]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -53,7 +54,7 @@ DIR="$ROOT/bench/ir"
 # reference_cpu: the reference compiler's and qemu's names of ANVIL's model.
 source "$ROOT/tests/reference_cpu.sh"
 source "$ROOT/tests/host_arch.sh"
-ARCH="$host_arch"; CPU=""; QEMU_CPU=""; REF_CFLAGS=""; RUNNER=""; OPT=-O2; RUNS=3; CC=""; ASM_DIR=""; HOST_INSNS=0; INTRINSICS=0; CHECK=0; KERNELS=()
+ARCH="$host_arch"; CPU=""; QEMU_CPU=""; REF_CFLAGS=""; RUNNER=""; OPT=-O2; RUNS=3; CC=""; ASM_DIR=""; HOST_INSNS=0; INTRINSICS=0; CHECK=0; GEN=""; KERNELS=()
 for arg in "$@"; do
     case "$arg" in
         --arch=*) ARCH="${arg#--arch=}" ;;
@@ -68,6 +69,7 @@ for arg in "$@"; do
         --insns) HOST_INSNS=1 ;;
         --intrinsics) INTRINSICS=1 ;;
         --check) CHECK=1 ;;
+        --gen=*) GEN="${arg#--gen=}" ;;
         -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0"; exit 0 ;;
         *) KERNELS+=("$arg") ;;
     esac
@@ -155,8 +157,10 @@ elif [ -n "$QEMU" ]; then
     [ -n "$QEMU_CPU" ] && RUN+=(-cpu "$QEMU_CPU")
 fi
 
-make -s -C "$ROOT" bench-ir >/dev/null
-GEN="$ROOT/${BUILD_DIR:-build}/bench_ir/anvil-bench-gen"
+if [ -z "$GEN" ]; then
+    make -s -C "$ROOT" bench-ir >/dev/null
+    GEN="$ROOT/build/bench_ir/anvil-bench-gen"
+fi
 WORK="$(mktemp -d /tmp/anvil-bench-ir.XXXXXX)"
 trap 'rm -rf "$WORK"' EXIT
 

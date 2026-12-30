@@ -420,7 +420,7 @@ conditions, and `mcc -print-arch` and `cobcy -print-arch` print it (the MCC
 driver test and cobcy's corpus compare them on the current host;
 `tests/check_host_conditions.py`, run by `make tests`, preprocesses the three
 copies with `clang --target=TRIPLE` for every listed host, skipping a triple
-clang lacks). `host_native_runtimes` lists the runtime generators' targets
+clang lacks and failing when it checks none). `host_native_runtimes` lists the runtime generators' targets
 the host runs natively, the host's own and i386 on an x86-64 host, for the
 runtime scripts. `host_runs ARCH` succeeds when the host runs ARCH's
 programs natively and prints the C compiler's flags for them (the host's target,

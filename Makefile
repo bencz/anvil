@@ -425,7 +425,8 @@ $(BUILD_DIR)/examples/%: $(EXAMPLES_DIR)/%.c $(LIB_PATH)
 	@echo "Built $@"
 
 tests: lib $(TESTS) $(BUILD_DIR)/tests/win64_abi_codegen $(BUILD_DIR)/tests/fcmp_i1_runtime_codegen \
-		$(BUILD_DIR)/tests/aggregate_abi_codegen $(BUILD_DIR)/tests/decimal_runtime_codegen $(BUILD_DIR)/tests/mem_runtime_codegen
+		$(BUILD_DIR)/tests/aggregate_abi_codegen $(BUILD_DIR)/tests/decimal_runtime_codegen $(BUILD_DIR)/tests/mem_runtime_codegen \
+		$(BENCH_IR_GEN)
 	@for test in $(TESTS); do \
 		echo "Running $$test"; \
 		$$test || exit 1; \
@@ -436,7 +437,7 @@ tests: lib $(TESTS) $(BUILD_DIR)/tests/win64_abi_codegen $(BUILD_DIR)/tests/fcmp
 	@bash tests/run_decimal_runtime.sh $(BUILD_DIR)
 	@bash tests/run_mem_runtime.sh $(BUILD_DIR)
 	@python3 tests/check_host_conditions.py
-	@BUILD_DIR=$(BUILD_DIR) bash tests/run_bench_reloc.sh
+	@bash tests/run_bench_reloc.sh $(BENCH_IR_GEN)
 	@rm -rf $(BUILD_DIR)/tests/dwarf && mkdir -p $(BUILD_DIR)/tests/dwarf && \
 		$(BUILD_DIR)/tests/debug_info_regression --emit $(BUILD_DIR)/tests/dwarf && \
 		sh tests/run_dwarf_verify.sh $(BUILD_DIR)/tests/dwarf debug_info_regression && rm -rf $(BUILD_DIR)/tests/dwarf

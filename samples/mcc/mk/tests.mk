@@ -203,8 +203,9 @@ test-driver: $(TARGET)
 		if [ $$model = pie ]; then compile=-fPIE; link=; else compile=-fno-pie; link=$$static_link; fi; \
 		$(CC) $(CFLAGS) $$compile -c $(SRCDIR)/platform/posix/host.c -o $(OBJDIR)/host_$$model.o || exit 1; \
 		if ! $(CC) $$link $(OBJDIR)/host_$$model.o $(filter-out $(HOST_OBJECT),$(ALL_OBJS)) -o $(OBJDIR)/mcc-$$model \
-		     $(LDFLAGS) $(LDLIBS) 2> /dev/null; then \
-			echo "  host relocation model: skipped (MCC does not link with its host layer built $$compile)"; exit 0; fi; \
+		     $(LDFLAGS) $(LDLIBS) 2> $(OBJDIR)/reloc_link.err; then \
+			cat $(OBJDIR)/reloc_link.err; [ $$model = static ] || exit 1; \
+			echo "  host relocation model: skipped (MCC does not link with its host layer built -fno-pie)"; exit 0; fi; \
 	done; \
 	report() { $(OBJDIR)/$$1 $$2 -print-reloc-model 2>&1; echo "status $$?"; }; \
 	host=$$(./$(TARGET) -print-arch); other=x86; [ "$$host" = x86 ] && other=x86_64; \
