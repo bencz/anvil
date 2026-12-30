@@ -172,7 +172,7 @@ if [ -z "$MCC_ARCH" ] && ! MCC_ARCH=$("$MCC" -print-arch); then
 fi
 
 . "$MCC_DIR/../../tests/host_arch.sh"
-read -r -a MCC_LINK_FLAGS <<< "$(mcc_link_flags "$MCC_ARCH" "$MCC_FLAGS")"
+read -r -a MCC_LINK_FLAGS <<< "$(mcc_link_flags "$MCC" "-arch=$MCC_ARCH $MCC_FLAGS")"
 
 # Create output directory
 mkdir -p "$OUTPUT_DIR"

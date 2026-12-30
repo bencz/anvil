@@ -87,7 +87,8 @@ sh "$ROOT/tests/run_dwarf_verify.sh" "$VERIFY_DIR" "MCC debug information" || fa
 rm -rf "$VERIFY_DIR"
 
 # "name:prototyped " of each function the object $1 describes, sorted.
-. "$ROOT/tests/host_arch.sh"
+host_arch_dir="$ROOT/tests"
+. "$host_arch_dir/host_arch.sh"
 dwarfdump=$(llvm_tool llvm-dwarfdump)
 prototypes() {
     "$dwarfdump" --debug-info "$1" | awk '/DW_TAG_subprogram/ {inside = 1; next}

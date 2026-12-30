@@ -6,6 +6,7 @@
 #include "mcc.h"
 #include <anvil/anvil_opt.h>
 #include "platform/host.h"
+#include "target.h"
 
 /* mcc_options_t.disabled_passes keeps one bit per built-in pass (a negative array size fails the C99 build otherwise). */
 typedef char mcc_disabled_passes_fit[ANVIL_PASS_COUNT <= 64 ? 1 : -1];
@@ -14,6 +15,28 @@ static void print_version(void)
 {
     printf("MCC - Micro C Compiler version %s\n", MCC_VERSION_STRING);
     printf("Using ANVIL for code generation\n");
+}
+
+/* Prints the relocation model MCC's code for the options' target has, as
+ * code generation sets it: 0, or 1 when the target refuses the model. */
+static int print_target_reloc_model(const mcc_options_t *opts)
+{
+    static const char *const names[] = {
+        [ANVIL_RELOC_STATIC] = "static",
+        [ANVIL_RELOC_PIE] = "pie",
+        [ANVIL_RELOC_PIC] = "pic",
+    };
+    anvil_ctx_t *anvil = anvil_ctx_create_for_target(mcc_arch_to_anvil(opts->arch), NULL);
+    bool ready = anvil && anvil_ctx_set_abi(anvil, mcc_target_model(opts->arch)->abi) == ANVIL_OK;
+    if (!ready || !mcc_codegen_apply_reloc_model(anvil, opts)) {
+        fprintf(stderr, "Error: %s: %s\n", mcc_arch_name(opts->arch), anvil ? anvil_ctx_get_error(anvil) : "no ANVIL context");
+        anvil_ctx_destroy(anvil);
+        return 1;
+    }
+    anvil_reloc_model_t model = anvil_ctx_get_reloc_model(anvil);
+    printf("%s\n", model < sizeof names / sizeof names[0] && names[model] ? names[model] : "static");
+    anvil_ctx_destroy(anvil);
+    return 0;
 }
 
 static void print_usage(const char *prog)
@@ -63,6 +86,7 @@ static void print_usage(const char *prog)
     printf("  -Werror           Treat warnings as errors\n");
     printf("  -v                Verbose output\n");
     printf("  -print-arch       Print the target's -arch name (without -arch: the host's) and exit\n");
+    printf("  -print-reloc-model Print the relocation model of the code (static, pie or pic) and exit\n");
     printf("  --version         Print version\n");
     printf("  --help            Print this help\n");
     printf("\nMultiple input files are compiled into a single output.\n");
@@ -654,6 +678,7 @@ int main(int argc, char **argv)
     size_t cap_input_files = 0;
 
     bool print_arch = false;
+    bool print_reloc_model = false;
 
     /* Parse arguments */
     for (int i = 1; i < argc; i++) {
@@ -913,6 +938,11 @@ int main(int argc, char **argv)
             print_arch = true;
             continue;
         }
+
+        if (strcmp(arg, "-print-reloc-model") == 0) {
+            print_reloc_model = true;
+            continue;
+        }
         
         if (arg[0] == '-') {
             fprintf(stderr, "Error: Unknown option: %s\n", arg);
@@ -941,6 +971,11 @@ int main(int argc, char **argv)
         printf("%s\n", mcc_arch_name(opts.arch));
         free(include_paths); free(defines); free(input_files);
         return 0;
+    }
+
+    if (print_reloc_model) {
+        free(include_paths); free(defines); free(input_files);
+        return print_target_reloc_model(&opts);
     }
 
     if (num_input_files == 0) {

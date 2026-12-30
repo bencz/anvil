@@ -3,9 +3,10 @@
 #include <direct.h>
 #include <limits.h>
 
-/* The target without -arch: Windows x64 on an x86-64 host; none
+/* The target without -arch (the conditions of tests/platform/host_target.h):
+ * Windows x64 on an x86-64 Windows host; none
  * (MCC_ARCH_COUNT: -arch is needed) on another Windows host. */
-#if defined(_M_X64) || defined(__x86_64__)
+#if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
 #define HOST_TARGET MCC_ARCH_X86_64_WINDOWS
 #else
 #define HOST_TARGET MCC_ARCH_COUNT

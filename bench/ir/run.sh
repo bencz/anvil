@@ -8,8 +8,7 @@
 #
 # The host's architecture (tests/host_arch.sh, the default --arch) runs on
 # the host and reports milliseconds, and so does x86 on an x86-64 host
-# (host_runs).  The kernels take the reference compiler's relocation model
-# (position-independent when it predefines __PIE__).
+# (host_runs).
 # The others of arm64, ppc64, ppc64le, ppc32, s390x (z/Architecture under
 # the Linux ELF ABI) and m68k run under qemu-user (freestanding, qemu/) on
 # reduced workloads (BENCH_SMALL) and report dynamic instruction counts.  m68k compares with
@@ -181,7 +180,7 @@ insns() {
 link() {
     local out=$1; shift
     if [ "$MODE" = time ]; then
-        "$CC" $TARGET_CFLAGS "$@" "$WORK/decimal_runtime.o" -lm -o "$out"
+        "$CC" $TARGET_CFLAGS ${LINK_FLAGS[@]+"${LINK_FLAGS[@]}"} "$@" "$WORK/decimal_runtime.o" -lm -o "$out"
     else
         "$LD" -static -e _start -o "$out" "$WORK/start.o" "$@" "$WORK/printf.o" "$WORK/rt.o" "$WORK/mem.o" "$WORK/decimal_runtime.o" $SOFT_FLOAT_OBJ
     fi
@@ -209,11 +208,20 @@ fi
 
 GEN_FLAGS=(--arch="$ARCH" "$OPT")
 [ -n "$MODEL" ] && GEN_FLAGS+=(--cpu="$MODEL")
-# The kernels take the reference's relocation model: position-independent
-# code when the reference compiler makes it by default.
-if "$CC" $TARGET_CFLAGS "${REF_FLAGS[@]}" -dM -E -x c /dev/null 2>/dev/null | grep -q '^#define __PIE__ '; then
-    GEN_FLAGS+=(--pie)
-fi
+# The kernels take the reference's relocation model, position-independent
+# when the reference compiler predefines __PIE__, where ANVIL has that form
+# for the target; a position-dependent kernel links, with its reference, as
+# a position-dependent program.
+LINK_FLAGS=()
+ref_macros=$("$CC" $TARGET_CFLAGS "${REF_FLAGS[@]}" -dM -E -x c /dev/null 2> /dev/null || true)
+case "$ref_macros" in
+    *"#define __PIE__ "*|*"#define __pie__ "*)
+        GEN_FLAGS+=(--pie)
+        if [ "$MODE" = time ] && [ "$("$GEN" fib /dev/null "${GEN_FLAGS[@]}" --print-reloc-model)" = static ]; then
+            echo "note: ANVIL has no position-independent code for $ARCH: both programs link with -no-pie" >&2
+            LINK_FLAGS=(-no-pie)
+        fi ;;
+esac
 REPORT=$MODE
 [ "$HOST_INSNS" = 1 ] && REPORT=count
 if [ "$REPORT" = time ]; then

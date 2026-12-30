@@ -59,7 +59,7 @@ for src in "${KERNELS[@]}"; do
         echo "$name: $CC failed"; status=1; continue
     fi
     if ! "$MCC" $OPT -I"$MCC_DIR/includes" $MCC_FLAGS -o "$WORK/$name.s" "$src" > "$WORK/$name.log" 2>&1 \
-        || ! "$CC" $(mcc_link_flags "$("$MCC" $MCC_FLAGS -print-arch)" "$MCC_FLAGS") -o "$out" "$WORK/$name.s" -lm; then
+        || ! "$CC" $(mcc_link_flags "$MCC" "$MCC_FLAGS") -o "$out" "$WORK/$name.s" -lm; then
         echo "$name: mcc failed"; sed -n '1,5p' "$WORK/$name.log"; status=1; continue
     fi
     if [ "$("$ref")" != "$("$out")" ]; then

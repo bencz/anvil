@@ -16,6 +16,9 @@
 # ppc64, ppc32, s390x or m68k.  Each is empty on a host ANVIL has no such
 # target for.
 host_arch_dir=${host_arch_dir:-$(dirname "${BASH_SOURCE:-$0}")}
+if [ ! -f "$host_arch_dir/platform/host_target.h" ]; then
+    echo "tests/host_arch.sh: no platform/host_target.h under '$host_arch_dir' (sh callers set host_arch_dir)" >&2
+fi
 host_arch=""
 host_runtime_target=""
 for host_cc in cc gcc clang; do
@@ -56,27 +59,22 @@ llvm_tool() {
     esac
 }
 
-# mcc_link_flags ARCH MCC_FLAGS: the host C compiler's flags that link
-# MCC's code for ARCH compiled with MCC_FLAGS.  Without a relocation flag
-# MCC's code for the host's target follows the host compiler's relocation
-# model, and links with its defaults; static code (-fno-pic or -fno-pie
-# last, or another target, as x86 on an x86-64 host) links as a
-# position-dependent ELF executable, since a linker that makes
-# position-independent executables refuses some of its references (ARM64's
-# page-relative address of a shared library's data, i386's text
-# relocations).  Mach-O and Windows programs need no flag.
+# mcc_link_flags MCC MCC_FLAGS: the host C compiler's flags that link the
+# code MCC compiles with MCC_FLAGS (-arch= included).  MCC reports its
+# relocation model (-print-reloc-model): the host's target takes the one of
+# the compiler MCC was built with where the backend has it, so it links with
+# that compiler's defaults (the harnesses link with the host's compiler,
+# which makes the same kind of executable on the systems they run on).
+# Static ELF code links as a position-dependent executable, since a linker
+# that makes position-independent ones refuses some of its references
+# (ARM64's page-relative address of a shared library's data, i386's text
+# relocations); Mach-O and Windows programs need no flag.
 mcc_link_flags() {
-    case "$1" in
-        arm64_macos|x86_64_windows) return ;;
+    mcc_link_model=$("$1" $2 -print-reloc-model 2> /dev/null) || return 0
+    case $("$1" $2 -print-arch 2> /dev/null) in
+        arm64_macos|x86_64_windows) return 0 ;;
     esac
-    mcc_link_model=default
-    for mcc_link_flag in $2; do
-        case "$mcc_link_flag" in
-            -fPIC|-fpic|-fPIE|-fpie) mcc_link_model=pic ;;
-            -fno-pic|-fno-pie) mcc_link_model=static ;;
-        esac
-    done
-    if [ "$mcc_link_model" = static ] || { [ "$mcc_link_model" = default ] && [ "$1" != "$host_arch" ]; }; then
+    if [ "$mcc_link_model" = static ]; then
         echo -no-pie
     fi
 }

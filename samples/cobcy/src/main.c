@@ -30,8 +30,8 @@ static const struct {
 };
 
 /* The -arch name of the host's target, as its compiler predefines it (the
- * conditions of MCC's default target), or NULL: cobcy has no form for macOS
- * and Linux s390x programs (its zarch is the HLASM form for MVS). */
+ * conditions of tests/platform/host_target.h), or NULL: cobcy has no form
+ * for macOS and Linux s390x programs (its zarch is the HLASM form for MVS). */
 static const char *host_target(void)
 {
 #if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
@@ -40,9 +40,9 @@ static const char *host_target(void)
     return "x86_64";
 #elif defined(__linux__) && defined(__i386__)
     return "x86";
-#elif defined(__linux__) && defined(__aarch64__)
+#elif defined(__linux__) && defined(__aarch64__) && !defined(__ILP32__)
     return "arm64";
-#elif defined(__linux__) && defined(__powerpc64__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#elif defined(__linux__) && defined(__powerpc64__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
     return "ppc64le";
 #elif defined(__linux__) && defined(__powerpc64__) && (!defined(_CALL_ELF) || _CALL_ELF == 1)
     return "ppc64";

@@ -131,7 +131,7 @@ def debug_session(args, target, program, level, session_commands, session_expect
     if target:
         build.append(run_qemu.link_command(args.cc, args.arch, args.sysroot, [assembly], binary, args.target, args.linker))
     else:
-        build.append([args.host_cc, *args.host_flags, *host_arch.mcc_link_flags(mcc_arch), assembly, "-o", binary])
+        build.append([args.host_cc, *args.host_flags, *host_arch.mcc_link_flags(args.mcc, "-arch=" + mcc_arch), assembly, "-o", binary])
     for command in build:
         result = subprocess.run([str(part) for part in command], cwd=args.out, capture_output=True, text=True)
         if result.returncode:

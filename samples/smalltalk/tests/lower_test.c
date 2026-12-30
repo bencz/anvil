@@ -3106,7 +3106,11 @@ int main(void)
                                  NULL, &nested_send));
             if (nested_send.result.module != NULL) {
                 CHECK(nested_send.result.send_site_count == 3u);
-                CHECK(native_assemble(nested_send.assembly));
+                /* The pass that does not execute lowers x86-64. */
+                if (execute)
+                    CHECK(native_assemble(nested_send.assembly));
+                else
+                    CHECK(st_test_cross_assemble(nested_send.assembly, "x86_64-linux-gnu"));
             }
             compiled_destroy(&nested_send);
 

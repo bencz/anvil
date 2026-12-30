@@ -192,6 +192,12 @@ void mcc_codegen_destroy(mcc_codegen_t *cg);
 
 /* Configuration */
 bool mcc_codegen_set_target(mcc_codegen_t *cg, mcc_arch_t arch);
+/* How code reaches symbols (shared object, PIE or static), on `anvil` set
+ * for the options' target and ABI: -fPIC, -fPIE, -fno-pic or -fno-pie,
+ * else the host toolchain's model where the backend has it, else the
+ * target's default.  False (ANVIL's error set) when the backend refuses an
+ * explicit model. */
+bool mcc_codegen_apply_reloc_model(anvil_ctx_t *anvil, const mcc_options_t *options);
 void mcc_codegen_set_opt_level(mcc_codegen_t *cg, mcc_opt_level_t level);
 
 /* Main code generation entry point */

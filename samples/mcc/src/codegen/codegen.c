@@ -82,6 +82,15 @@ void mcc_codegen_destroy(mcc_codegen_t *cg)
  * Public API - Configuration
  * ============================================================ */
 
+bool mcc_codegen_apply_reloc_model(anvil_ctx_t *anvil, const mcc_options_t *options)
+{
+    if (options->reloc_model)
+        return anvil_ctx_set_reloc_model(anvil, (anvil_reloc_model_t)options->reloc_model) == ANVIL_OK;
+    if (options->host_reloc_model && anvil_ctx_set_reloc_model(anvil, (anvil_reloc_model_t)options->host_reloc_model) != ANVIL_OK)
+        anvil_ctx_clear_error(anvil);
+    return true;
+}
+
 bool mcc_codegen_set_target(mcc_codegen_t *cg, mcc_arch_t arch)
 {
     if (!cg || !cg->anvil_ctx) return false;
@@ -109,17 +118,10 @@ bool mcc_codegen_set_target(mcc_codegen_t *cg, mcc_arch_t arch)
         return false;
     }
 
-    /* How code reaches symbols (shared object, PIE or static).  The host
-     * toolchain's model applies where the target has it; elsewhere the
-     * target's default stays. */
-    if (cg->mcc_ctx->options.reloc_model &&
-        anvil_ctx_set_reloc_model(cg->anvil_ctx, (anvil_reloc_model_t)cg->mcc_ctx->options.reloc_model) != ANVIL_OK) {
+    if (!mcc_codegen_apply_reloc_model(cg->anvil_ctx, &cg->mcc_ctx->options)) {
         mcc_error(cg->mcc_ctx, "cannot produce the requested position-independence: %s", anvil_ctx_get_error(cg->anvil_ctx));
         return false;
     }
-    if (!cg->mcc_ctx->options.reloc_model && cg->mcc_ctx->options.host_reloc_model &&
-        anvil_ctx_set_reloc_model(cg->anvil_ctx, (anvil_reloc_model_t)cg->mcc_ctx->options.host_reloc_model) != ANVIL_OK)
-        anvil_ctx_clear_error(cg->anvil_ctx);
 
     /* The CPU model decides which instructions the backend may use. */
     const char *cpu_name = cg->mcc_ctx->options.cpu;

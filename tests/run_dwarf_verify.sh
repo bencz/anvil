@@ -14,7 +14,8 @@
 # Usage: run_dwarf_verify.sh DIR [LABEL]
 dir=$1
 label=${2:-DWARF}
-. "$(dirname "$0")/host_arch.sh"
+host_arch_dir=$(dirname "$0")
+. "$host_arch_dir/host_arch.sh"
 clang=clang
 dwarfdump=$(llvm_tool llvm-dwarfdump)
 objcopy=$(llvm_tool llvm-objcopy)

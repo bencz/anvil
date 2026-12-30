@@ -47,7 +47,7 @@ def main():
     if os.name == "nt":
         link_flags = ["-Xlinker", "legacy_stdio_definitions.lib"]
     else:
-        link_flags = host_arch.mcc_link_flags(target)
+        link_flags = host_arch.mcc_link_flags(args.mcc.resolve(), "-arch=" + target)
     sources = ROOT / "tests/abi"
     native = {}
     results = []

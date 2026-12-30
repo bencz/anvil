@@ -13,18 +13,12 @@ def _shell(command, *arguments):
     return result.returncode, result.stdout.split()
 
 
-def host_arch():
-    """The host's -arch name, or "" when ANVIL has no target for it."""
-    words = _shell('echo "$host_arch"')[1]
-    return words[0] if words else ""
-
-
 def host_runs(arch):
     """The host C compiler's flags that build `arch` programs the host runs, or None when it does not run them."""
     status, words = _shell('host_runs "$1"', arch)
     return words if status == 0 else None
 
 
-def mcc_link_flags(arch, mcc_flags=""):
-    """The host C compiler's flags that link MCC's code for `arch` compiled with `mcc_flags`."""
-    return _shell('mcc_link_flags "$1" "$2"', arch, mcc_flags)[1]
+def mcc_link_flags(mcc, mcc_flags):
+    """The host C compiler's flags that link the code `mcc` compiles with `mcc_flags` (a string, -arch= included)."""
+    return _shell('mcc_link_flags "$1" "$2"', str(mcc), mcc_flags)[1]

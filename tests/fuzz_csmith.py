@@ -132,9 +132,9 @@ class Tools:
         """The C compiler's flags that link the configuration's MCC code on the host (tests/host_arch.sh)."""
         if config["runner"] != "host":
             return []
-        key = (config["arch"], " ".join(config["mcc_flags"]))
+        key = " ".join(["-arch=" + config["arch"], *config["mcc_flags"]])
         if key not in self.links:
-            self.links[key] = host_arch.mcc_link_flags(*key)
+            self.links[key] = host_arch.mcc_link_flags(self.mcc, key)
         return self.links[key]
 
     def missing(self):
