@@ -61,15 +61,17 @@ make clean && make
 
 ```bash
 # Compile C source to assembly for the host MCC was built for (x86-64, i386,
-# ARM64 Linux or macOS, PowerPC, s390x or m68k; without one, -arch is needed)
+# ARM64 Linux or macOS, PowerPC, s390x or m68k Linux, Windows x64; without
+# one, -arch is needed)
 ./mcc -o output.s input.c
 
 # The default target's -arch name (with -arch=..., that target's)
-./mcc -dumpmachine
+./mcc -print-arch
 
-# MCC's code is static unless -fPIC or -fPIE is given: on ELF systems whose C
-# compiler makes position-independent executables, link it with -no-pie
-cc -no-pie output.s -o program
+# Without -fPIC, -fPIE, -fno-pic or -fno-pie, the host's code has the
+# relocation model of the compiler MCC was built with: it links with cc's
+# defaults (-fno-pie code links as an ELF program with cc -no-pie)
+cc output.s -o program
 
 # Compile multiple files into a single output
 ./mcc -o output.s main.c utils.c math.c

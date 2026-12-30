@@ -151,10 +151,11 @@ make help              # Show all available targets
 ```
 
 `make test-exec` is the runtime stress suite. It compiles MCC output, assembles/links it with the native toolchain, executes the generated binary, and compares output/exit status with the native compiler.
-Without `--arch` it tests MCC's default target, the host's (`mcc -dumpmachine`). MCC's code is static unless
-`--mcc-flags` gives `-fPIC` or `-fPIE`, so an ELF program links with `-no-pie`: a linker that makes
-position-independent executables by default refuses some static references (ARM64's page-relative address of a shared
-library's data, `stdout`).
+Without `--arch` it tests MCC's default target, the host's (`mcc -print-arch`). Its code has the relocation model of
+the compiler MCC was built with, so it links with the reference compiler's defaults; static code (`--mcc-flags` with
+`-fno-pie` or `-fno-pic`, or another target, as `--arch=x86` on an x86-64 host) links as an ELF program with `-no-pie`
+(`mcc_link_flags` in `tests/host_arch.sh`): a linker that makes position-independent executables refuses some static
+references (ARM64's page-relative address of a shared library's data, `stdout`; i386's text relocations).
 
 **Execution Tests (`tests/exec/run_exec_tests.sh`):**
 
@@ -305,9 +306,19 @@ The target is selected with `-arch=<name>`. The driver (`parse_arch()` in
 built for, from its compiler's predefined macros (`src/platform/posix/host.c`:
 the processor's ELF target, x86-64, i386, ARM64, PowerPC 64 LE, 64 BE and
 32, s390x or m68k, and on macOS ARM64 `arm64_macos`;
-`src/platform/windows/host.c`: Windows x64); on another host (macOS on x86-64,
-another processor) MCC has no default and asks for `-arch=`. `-dumpmachine` prints the `-arch=` name
-of the target (the default, or the one given).
+`src/platform/windows/host.c`: Windows x64). The ELF targets are Linux's: on
+another system (FreeBSD, AIX), with x32 or big-endian ELFv2 PowerPC 64, on macOS
+on x86-64 or another processor, MCC has no default and asks for `-arch=`;
+`tests/platform/host_target.h` holds the same conditions for the tests, and the
+driver test checks that the two agree. Without a relocation flag, the host's
+code has the relocation model of the compiler MCC was built with
+(position-independent for an executable when it predefines `__PIE__`), so it
+links with the host's `cc` defaults; `-fPIC`, `-fPIE`, `-fno-pic` and
+`-fno-pie` choose one, and another target's code has ANVIL's default for it (static on the ELF targets). `-print-arch`
+prints the `-arch=` name of the target (the default, or the one given); MCC
+names targets that way everywhere (`-print-arch`, `-v`'s `Target:` line, the
+diagnostics), `arm64_macos` included, which it printed as `arm64-macos` until
+2026-12-30.
 
 ## For Assistants
 

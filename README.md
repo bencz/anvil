@@ -90,7 +90,7 @@ make -C samples/mcc test-exec
 make -C samples/smalltalk test
 make -C samples/cobcy          # the cobcy COBOL compiler sample and its run-time library
 make -C samples/cobcy test     # coblib unit checks and the COBOL execution corpus on the host
-make -C samples/cobcy test-cross SYSROOTS=DIR # the corpus on the other targets: i386, Windows x64 (Wine), ARM64, PowerPC (qemu, DIR/<arch>), mainframes
+make -C samples/cobcy test-cross SYSROOTS=DIR # the corpus on the other targets: i386, Windows x64 (Wine), ARM64, PowerPC, m68k (qemu, DIR/<arch>), mainframes
 
 make clean
 sudo make install
