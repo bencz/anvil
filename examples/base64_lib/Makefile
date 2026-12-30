@@ -35,7 +35,7 @@ test_base64.o: test_base64.c
 # Link
 test_base64: test_base64.o base64_lib.o
 	@echo "Linking test_base64..."
-	$(CC) $^ -o $@
+	$(CC) $(STATIC_LINK_FLAGS) $^ -o $@
 
 # Run test
 test: test_base64

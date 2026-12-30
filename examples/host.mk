@@ -12,6 +12,9 @@ ifneq ($(filter-out clean,$(or $(MAKECMDGOALS),all)),)
 $(error no ANVIL target for this host: name one with make ARCH=<target>)
 endif
 endif
+# The flags that link the generators' code, which has ANVIL's default
+# relocation model (static_link_flags in tests/host_arch.sh).
+STATIC_LINK_FLAGS := $(shell bash -c 'source $(EXAMPLES_ROOT)../tests/host_arch.sh && static_link_flags "$(ARCH)"')
 
 # A failed generator leaves no partial assembly behind.
 .DELETE_ON_ERROR:

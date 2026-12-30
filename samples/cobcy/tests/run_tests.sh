@@ -120,7 +120,7 @@ case "$ARCH" in
     m68k) MODE=qemu; TARGET_CC=m68k-linux-gnu-gcc; QEMU=qemu-m68k-static ;;
     zarch) MODE=compile; TARGET_CFLAGS=(--target=s390x-linux-gnu); QEMU=qemu-s390x-static; LINK_FLAGS=(-fuse-ld=lld) ;;
     s390|s370|s370_xa) MODE=compile; HEX_FLOAT=1 ;;
-    "") echo "no cobcy target for this host: name one with --arch" >&2; exit 2 ;;
+    "") echo "cobcy has no target for this host (${host_arch:-none}): the host corpus is skipped; --arch names another target"; exit 0 ;;
     *) echo "unknown --arch=$ARCH" >&2; exit 2 ;;
 esac
 # What the host runs (tests/host_arch.sh, host_runs) runs on the host with

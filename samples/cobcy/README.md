@@ -27,7 +27,8 @@ Requires a C11 compiler. From this directory:
 
 ```sh
 make            # ./cobcy and build/libcob.a (coblib for the host); builds libanvil first
-make test       # coblib unit checks and the execution corpus on the host
+make test       # coblib unit checks and the execution corpus on the host (skipped, saying so, where cobcy has no
+                # target for the host: macOS, Linux s390x)
 make test-cross SYSROOTS=DIR # the corpus on every target but the host's: i386, Windows x64 (Wine), ARM64, ppc32, ppc64, ppc64le
                 # and m68k (qemu-user, with the C library of DIR/<arch>: RUNTIME.md, "Building"), x86 assembled only on
                 # another host, and the mainframe targets, built with -g (--debug)
@@ -117,7 +118,7 @@ must be rejected, each with the diagnostic its `* expect:` line names.
 
 `tests/run_tests.sh [--arch=ARCH] [--opt=-O2 | --all-opts] [--sysroot=DIR] [--debug] [test ...]` compiles
 each program for the target (by default cobcy's, `cobcy -print-arch`, which must be the host's of
-`tests/host_arch.sh`), links it with coblib built
+`tests/host_arch.sh`; without one it prints that the host corpus is skipped), links it with coblib built
 for the target and runs it: on the host for the host's target, and for i386 on an x86-64 host (on another
 host x86-64 and i386 are compiled and assembled only), under Wine for Windows x64 (built with MinGW-w64),
 under qemu-user for the others of ARM64, PowerPC and m68k (static programs with the C library of `--sysroot`,

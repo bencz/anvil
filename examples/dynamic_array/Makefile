@@ -60,7 +60,7 @@ $(TEST_OBJ): test_dynarray.c
 # Link everything together
 $(TEST_PROG): $(LIB_OBJ) $(TEST_OBJ)
 	@echo "Linking $(TEST_PROG)..."
-	$(CC) $(TEST_OBJ) $(LIB_OBJ) -o $(TEST_PROG)
+	$(CC) $(STATIC_LINK_FLAGS) $(TEST_OBJ) $(LIB_OBJ) -o $(TEST_PROG)
 
 # Run the test
 test: $(TEST_PROG)

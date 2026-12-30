@@ -64,7 +64,7 @@ $(TEST_OBJ): test_math.c
 # Link everything together
 $(TEST_PROG): $(MATH_LIB_OBJ) $(TEST_OBJ)
 	@echo "Linking $(TEST_PROG)..."
-	$(CC) $(TEST_OBJ) $(MATH_LIB_OBJ) -o $(TEST_PROG) -lm
+	$(CC) $(STATIC_LINK_FLAGS) $(TEST_OBJ) $(MATH_LIB_OBJ) -o $(TEST_PROG) -lm
 
 # Run the test
 test: $(TEST_PROG)

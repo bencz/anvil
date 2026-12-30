@@ -35,7 +35,7 @@ $(TEST_OBJ): test_basic_runtime.c
 
 $(TEST_PROG): $(RUNTIME_OBJ) $(TEST_OBJ)
 	@echo "Linking $(TEST_PROG)..."
-	$(CC) $(TEST_OBJ) $(RUNTIME_OBJ) -o $(TEST_PROG) -lm
+	$(CC) $(STATIC_LINK_FLAGS) $(TEST_OBJ) $(RUNTIME_OBJ) -o $(TEST_PROG) -lm
 
 test: $(TEST_PROG)
 	@echo ""
