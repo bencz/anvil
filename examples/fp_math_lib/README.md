@@ -61,8 +61,9 @@ as math_lib.s -o math_lib.o
 # 4. Compile the test program
 gcc -c test_math.c -o test_math.o
 
-# 5. Link everything together
-gcc test_math.o math_lib.o -o test_math -lm
+# 5. Link everything together (-no-pie on the ELF targets: ANVIL's code is
+#    position dependent by default, which a PIE link refuses)
+gcc -no-pie test_math.o math_lib.o -o test_math -lm
 
 # 6. Run the test
 ./test_math

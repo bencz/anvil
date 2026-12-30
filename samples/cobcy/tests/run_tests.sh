@@ -13,7 +13,8 @@
 # program of modules/*.cob, compiled separately with -no-main.
 #
 # The host's target (tests/host_arch.sh, the default --arch) runs on the host
-# with the C library, and so does x86 (-m32) on an x86-64 host; on another
+# with the C library (a host cobcy has no target for, macOS or Linux s390x,
+# skips the corpus, saying so), and so does x86 (-m32) on an x86-64 host; on another
 # host x86_64 and x86 are compiled and assembled only.  x86_64_windows
 # is built with MinGW-w64 (coblib with coblib/os_windows.c) and runs under
 # Wine (skipped where either is missing).  The others of arm64, ppc32, ppc64,
@@ -50,6 +51,7 @@ ROOT="$(cd "$SAMPLE/../.." && pwd)"
 COBCY="$SAMPLE/cobcy"
 source "$ROOT/tests/host_arch.sh"
 ARCH=""
+ARCH_GIVEN=0
 CPU_FLAGS=()
 OPTS=(-O0)
 CC=clang
@@ -58,7 +60,7 @@ DEBUG=0
 TESTS=()
 for arg in "$@"; do
     case "$arg" in
-        --arch=*) ARCH="${arg#--arch=}" ;;
+        --arch=*) ARCH="${arg#--arch=}"; ARCH_GIVEN=1 ;;
         --cpu=*) CPU_FLAGS=(-mcpu="${arg#--cpu=}") ;;
         --opt=*) OPTS=("${arg#--opt=}") ;;
         --all-opts) OPTS=(-O0 -O1 -O2 -O3) ;;
@@ -81,13 +83,24 @@ if [ -n "$COBCY_DEFAULT" ] && [ "$COBCY_DEFAULT" != "$host_arch" ]; then
     exit 1
 fi
 # The names of samples/cobcy/src/main.c's architectures[].
-for name in x86_64 x86_64_windows x86 arm64 ppc32 ppc64 ppc64le m68k s370 s370_xa s390 zarch; do
+COBCY_NAMES=" x86_64 x86_64_windows x86 arm64 ppc32 ppc64 ppc64le m68k s370 s370_xa s390 zarch "
+for name in $COBCY_NAMES; do
     if [ "$("$COBCY" -arch="$name" -print-arch 2> /dev/null)" != "$name" ]; then
         echo "cobcy -arch=$name -print-arch: not $name" >&2
         exit 1
     fi
 done
-ARCH="${ARCH:-$COBCY_DEFAULT}"
+if [ "$ARCH_GIVEN" = 0 ]; then
+    if [ -n "$COBCY_DEFAULT" ]; then
+        ARCH="$COBCY_DEFAULT"
+    elif [ -n "$host_arch" ] && [[ "$COBCY_NAMES" == *" $host_arch "* ]]; then
+        echo "cobcy has no default target, but the host's is $host_arch (tests/host_arch.sh)" >&2
+        exit 1
+    else
+        echo "cobcy has no target for this host (${host_arch:-none}): the host corpus is skipped; --arch names another target"
+        exit 0
+    fi
+fi
 DEBUG_FLAGS=()
 [ "$DEBUG" = 1 ] && DEBUG_FLAGS=(-g)
 COMPILE_TIME_FLAGS=(-compile-time=20261223120000)
@@ -120,7 +133,7 @@ case "$ARCH" in
     m68k) MODE=qemu; TARGET_CC=m68k-linux-gnu-gcc; QEMU=qemu-m68k-static ;;
     zarch) MODE=compile; TARGET_CFLAGS=(--target=s390x-linux-gnu); QEMU=qemu-s390x-static; LINK_FLAGS=(-fuse-ld=lld) ;;
     s390|s370|s370_xa) MODE=compile; HEX_FLOAT=1 ;;
-    "") echo "cobcy has no target for this host (${host_arch:-none}): the host corpus is skipped; --arch names another target"; exit 0 ;;
+    "") echo "--arch names no target" >&2; exit 2 ;;
     *) echo "unknown --arch=$ARCH" >&2; exit 2 ;;
 esac
 # What the host runs (tests/host_arch.sh, host_runs) runs on the host with

@@ -66,7 +66,8 @@ llvm_tool() {
 # generates on the ELF targets: a position-dependent executable, since a
 # linker that makes position-independent ones refuses some of its references
 # (ARM64's page-relative address of a shared library's data, i386's text
-# relocations); Mach-O and Windows programs need no flag.
+# relocations, s390x's calls to and addresses of a shared library's
+# symbols); Mach-O and Windows programs need no flag.
 # tests/platform/posix/host.c's run_x86 links with the same rule.
 static_link_flags() {
     case "$1" in
