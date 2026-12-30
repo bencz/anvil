@@ -732,7 +732,7 @@ static anvil_cpu_model_t ctx_default_cpu(anvil_ctx_t *ctx)
 anvil_error_t anvil_ctx_set_abi(anvil_ctx_t *ctx, anvil_abi_t abi)
 {
     if (!ctx) return ANVIL_ERR_INVALID_ARG;
-    if ((unsigned)abi > (unsigned)ANVIL_ABI_MVS_OS) {
+    if ((unsigned)abi >= (unsigned)ANVIL_ABI_COUNT) {
         return ANVIL_ERR_INVALID_ARG;
     }
     if (!ctx->target_configured) {

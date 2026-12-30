@@ -114,7 +114,8 @@ typedef enum {
     ANVIL_ABI_DARWIN,        /* Darwin/macOS (Mach-O, underscore prefix) */
     ANVIL_ABI_WIN64,         /* Windows x64 ABI */
     ANVIL_ABI_MVS,           /* IBM MVS and z/OS: ANVIL's arena linkage (calls among ANVIL code alone) */
-    ANVIL_ABI_MVS_OS         /* IBM MVS and z/OS: the standard OS linkage (save areas through R13, R1's parameter list) */
+    ANVIL_ABI_MVS_OS,        /* IBM MVS and z/OS: the standard OS linkage of chained save areas and parameter lists (doc/MAINFRAME.md) */
+    ANVIL_ABI_COUNT
 } anvil_abi_t;
 
 /* How generated code reaches symbols.  STATIC: absolute or PC-relative
@@ -374,9 +375,10 @@ typedef enum {
     ANVIL_CC_FASTCALL,       /* Fastcall */
     ANVIL_CC_SYSV,           /* System V AMD64 ABI */
     ANVIL_CC_WIN64,          /* Windows x64 */
-    ANVIL_CC_MVS,            /* MVS linkage (mainframe) */
-    ANVIL_CC_MVS_OS,         /* OS linkage, R1 addressing the arguments' values (GCCMVS, PDPCLIB, JCC, Metal C) */
-    ANVIL_CC_MVS_OS_REF      /* OS linkage, R1 addressing the arguments' addresses, the last flagged (CALL ...,VL; COBOL; PL/I) */
+    ANVIL_CC_MVS,            /* MVS linkage (mainframe): the arena's; under ANVIL_ABI_MVS_OS the same as ANVIL_CC_MVS_OS */
+    ANVIL_CC_MVS_OS,         /* OS linkage, a list of the arguments' values (GCCMVS, PDPCLIB, JCC, Metal C) */
+    ANVIL_CC_MVS_OS_REF,     /* OS linkage, a list of addresses, the last flagged: a pointer argument by reference, another by content (COBOL, PL/I) */
+    ANVIL_CC_COUNT
 } anvil_cc_t;
 
 /* Linkage types */

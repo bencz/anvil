@@ -230,7 +230,7 @@ static bool elf_lower_call(systemz_lower_t *lower, anvil_instr_t *instr)
             ok = copy != ANVIL_MIR_NO_VREG && anvil_agg_copy(lower->base.mir, src, copy, object->size, elf_target);
             src = copy;
         } else if (!systemz_type_is_fp(arg->type)) {
-            src = anvil_ir_pointer_width(&lower->base, src, systemz_type_is_signed(arg->type) && arg->type->kind != ANVIL_TYPE_I1);
+            src = systemz_widen_to_register(lower, src, arg->type);
             ok = src != ANVIL_MIR_NO_VREG;
         }
         const anvil_mir_vreg_info_t *info = ok ? anvil_mir_get_vreg_info(lower->base.mir, src) : NULL;
@@ -294,7 +294,7 @@ static bool elf_lower_return(systemz_lower_t *lower, anvil_value_t *value)
     bool fp = systemz_type_is_fp(value->type);
     if (!fp) {
         /* The callee extends an integer result to 64 bits. */
-        src = anvil_ir_pointer_width(&lower->base, src, systemz_type_is_signed(value->type) && value->type->kind != ANVIL_TYPE_I1);
+        src = systemz_widen_to_register(lower, src, value->type);
         if (src == ANVIL_MIR_NO_VREG)
             return false;
     }
@@ -346,17 +346,7 @@ static bool elf_prepare_frame(systemz_emit_t *emit)
         !anvil_mir_layout_slots(mir, start, &rules, &emit->frame_offsets, &num_frame, &emit->spill_offsets, &num_spills, &end))
         return false;
     emit->num_frame_offsets = num_frame;
-    int saved[SYSTEMZ_LAST_REG + 1];
-    size_t count = anvil_mir_isel_saved_registers(mir, &emit->isel, ANVIL_MIR_REG_FPR, emit->desc->alloc_fpr_regs, emit->desc->num_alloc_fpr_regs,
-                                                  emit->desc->abi_ops->call_fpr_clobbers, saved);
-    emit->saved_fprs = 0;
-    for (size_t i = 0; i < count; i++)
-        emit->saved_fprs |= (uint16_t)(1u << saved[i]);
-    emit->fpr_save_offset = -1;
-    if (count && emit->realign)
-        emit->fpr_save_offset = -(int)count * ELF_SLOT;
-    else if (count && (!anvil_add_align_int(end, 0, ELF_SLOT, &emit->fpr_save_offset) ||
-                       !anvil_add_align_int(emit->fpr_save_offset, (int)count * ELF_SLOT, 1, &end)))
+    if (!systemz_layout_saved_fprs(emit, &end))
         return false;
     /* An image between the register files without LDGR/LGDR: a doubleword
      * of the frame's own, which no other slot, save area or allocation
@@ -377,8 +367,9 @@ static bool elf_prepare_frame(systemz_emit_t *emit)
         return false;
     emit->frame_reg = dynamic ? abi->dynamic_frame_reg : SYSTEMZ_ELF_STACK_POINTER;
 
-    count = anvil_mir_isel_saved_registers(mir, &emit->isel, ANVIL_MIR_REG_GPR, emit->desc->alloc_gpr_regs, emit->desc->num_alloc_gpr_regs,
-                                           abi->call_gpr_clobbers, saved);
+    int saved[SYSTEMZ_LAST_REG + 1];
+    size_t count = anvil_mir_isel_saved_registers(mir, &emit->isel, ANVIL_MIR_REG_GPR, emit->desc->alloc_gpr_regs, emit->desc->num_alloc_gpr_regs,
+                                                  abi->call_gpr_clobbers, saved);
     if (emit->realign && !anvil_mir_isel_save_frame_base(mir, &emit->isel, ANVIL_MIR_REG_GPR, emit->entry_reg, saved, &count, sizeof(saved) / sizeof(saved[0])))
         return false;
     emit->saved_gprs = 0;
@@ -433,28 +424,6 @@ static int elf_entry_base(const systemz_emit_t *emit, int offset, int *displacem
     return emit->entry_reg >= 0 ? emit->entry_reg : emit->frame_reg;
 }
 
-/* The saved FPRs, stored (or loaded) at their frame slots (below the
- * entry's stack pointer in a realigned frame); `temp` bases an offset
- * beyond a displacement.  `records` asks for the stores' call-frame
- * records. */
-static void elf_save_fprs(systemz_emit_t *emit, const char *op, int temp, bool records)
-{
-    int offset = emit->fpr_save_offset, base = emit->frame_reg, save_area = (int)emit->desc->save_area_size;
-    /* The canonical frame address's offset from the base. */
-    int cfa = emit->entry_reg >= 0 ? save_area : save_area + emit->frame_size;
-    if (emit->entry_reg >= 0)
-        base = emit->entry_reg;
-    for (int reg = SYSTEMZ_FIRST_KEPT_FPR; reg <= SYSTEMZ_LAST_REG; reg++) {
-        if (!(emit->saved_fprs & (1u << reg)))
-            continue;
-        char operand[SYSTEMZ_OPERAND_CAP];
-        const char *mem = systemz_base_operand(emit, base, offset, temp, operand, sizeof(operand));
-        systemz_op(emit, op, "%s,%s", systemz_fpr(emit, reg), mem);
-        if (records)
-            systemz_cfi(emit, "offset %s, %d", systemz_fpr(emit, reg), offset - cfa);
-        offset += ELF_SLOT;
-    }
-}
 
 /* Saves the registers in the caller's register save area (R<n> at 8 * n
  * from the entry's stack pointer, the canonical frame address less the
@@ -499,7 +468,7 @@ static void elf_emit_prologue(systemz_emit_t *emit)
         if (emit->entry_reg < 0)
             systemz_cfi(emit, "def_cfa_register %s", systemz_gpr(emit, emit->frame_reg));
     }
-    elf_save_fprs(emit, "STD", 1, true);
+    systemz_emit_saved_fprs(emit, "STD", 1, emit->entry_reg >= 0 ? save_area : save_area + emit->frame_size);
 }
 
 /* The FPRs, then the callee's registers (not R2-R5) and the stack pointer
@@ -510,7 +479,7 @@ static void elf_restore_frame(systemz_emit_t *emit)
 {
     int low, high;
     elf_saved_range(emit, &low, &high);
-    elf_save_fprs(emit, "LD", SYSTEMZ_ELF_RETURN_ADDRESS, false);
+    systemz_emit_saved_fprs(emit, "LD", SYSTEMZ_ELF_RETURN_ADDRESS, 0);
     int first = low > ELF_FIRST_SAVED_GPR ? low : ELF_FIRST_SAVED_GPR;
     if (high >= first) {
         int offset, entry = elf_entry_base(emit, 0, &offset);
@@ -617,7 +586,7 @@ static void elf_emit_dynamic_alloca(systemz_emit_t *emit, anvil_mir_instr_info_t
     const char *dst = systemz_vreg_reg_name(emit, instr.def), *sp = systemz_gpr(emit, SYSTEMZ_ELF_STACK_POINTER);
     int align = (int)emit->desc->stack_alignment;
     systemz_op(emit, "LGR", "%s,%s", systemz_temp(emit, 0), systemz_vreg_reg_name(emit, count));
-    systemz_emit_scaled_count(emit, systemz_temp(emit, 0), (long long)instr.imm);
+    systemz_emit_scaled_count(emit, 0, (long long)instr.imm);
     systemz_op(emit, "AGHI", "%s,%d", systemz_temp(emit, 0), align - 1);
     systemz_op(emit, "NILL", "%s,%u", systemz_temp(emit, 0), (unsigned)(UINT16_MAX & ~(align - 1)));
     systemz_op(emit, "SGR", "%s,%s", sp, systemz_temp(emit, 0));

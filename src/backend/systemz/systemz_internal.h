@@ -176,11 +176,12 @@ enum {
 /* The vector facility's (z13) 32 registers of 16 bytes: V0-V15 hold F0-F15
  * in their leftmost doublewords.  V0, which is F0, is the printer's vector
  * temporary as F0 is its FP one. */
-enum { SYSTEMZ_VECTOR_REGS = 32, SYSTEMZ_VECTOR_BYTES = 16, SYSTEMZ_VECTOR_TEMP = 0, SYSTEMZ_FPR_BITS = 64, SYSTEMZ_FPR_BYTES = 8 };
+enum { SYSTEMZ_VECTOR_REGS = 32, SYSTEMZ_VECTOR_BYTES = 16, SYSTEMZ_VECTOR_TEMP = 0, SYSTEMZ_FPR_BITS = 64 };
 
-/* Under the Linux ELF ABI and the OS linkage of S/390 and z/Architecture a
- * call clobbers F0-F7, and of the vector registers V0-V7 and V16-V31;
- * V8-V15 keep only their leftmost doublewords, which are F8-F15. */
+/* Under the Linux ELF ABI and the OS linkage a call clobbers F0-F7 (every
+ * FPR of S/370 and S/370-XA, which have F0-F6 alone), and of the vector
+ * registers V0-V7 and V16-V31; V8-V15 keep only their leftmost
+ * doublewords, which are F8-F15. */
 enum { SYSTEMZ_FIRST_KEPT_FPR = 8 };
 #define SYSTEMZ_CALL_FPR_CLOBBERS ((UINT64_C(1) << SYSTEMZ_FIRST_KEPT_FPR) - 1)
 #define SYSTEMZ_CALL_VECTOR_PARTIAL (((UINT64_C(1) << (SYSTEMZ_LAST_REG + 1)) - 1) & ~SYSTEMZ_CALL_FPR_CLOBBERS)
@@ -235,9 +236,9 @@ typedef struct systemz_syntax {
      * own, the pool), from its label as printed and its source name. */
     bool (*local_prefix)(char *dest, size_t len, const char *function_label, const char *source_name);
     /* Symbols of at most SYSTEMZ_SHORT_SYMBOL characters (Assembler XF):
-     * a local label is then a name of the module's own, '#', the
-     * function's ordinal and the label's in the function
-     * (systemz_local_label), not the prefix and the label's text. */
+     * a local label is then '#', the function's ordinal in its module and
+     * the label's number in the function (systemz_local_label), not the
+     * prefix and the label's text. */
     bool short_local_labels;
     void (*instruction)(anvil_strbuf_t *out, const char *mnemonic, const char *operands);
     /* A label at the next halfword; `remark` (or NULL) the text a short
@@ -276,6 +277,10 @@ struct systemz_emit {
     const anvil_module_t *module;
     char **local_labels;
     size_t num_local_labels, local_label_capacity;
+    /* An open-addressing index of local_labels by text: each slot one plus
+     * a label's index, or 0 (a power of two of slots, at most half used). */
+    size_t *local_label_slots;
+    size_t local_label_slot_count;
     /* The literal pool as the function reads it, and the last operand
      * systemz_literal spelled. */
     systemz_literal_t *literals;
@@ -493,6 +498,14 @@ typedef struct {
     int64_t named_stack;
 } systemz_lower_t;
 
+/* A save area's words: the back and forward chains, R14's and R0's slots,
+ * the frame word that holds the next available byte (NAB, -1: none) and
+ * whether it is the 64-bit F4SA (C'F4SA' at byte 4). */
+typedef struct {
+    int back, forward, r14, r0, nab;
+    bool format_4;
+} systemz_save_area_t;
+
 /* A linkage convention: how arguments, results and frames travel, in the
  * lowering (IR to MIR) and in the printer.  MVS passes an address list in
  * R1 (parameter_list) through ANVIL's caller-owned arena; the Linux s390x
@@ -502,8 +515,7 @@ typedef struct anvil_systemz_abi_ops {
     anvil_abi_t abi;
     anvil_cc_t cc;
     /* A second convention the linkage's functions and calls may take (DEFAULT:
-     * none): the OS linkage's list of argument addresses, which the
-     * lowering builds as a value list of those addresses. */
+     * none): the OS linkage's list of argument addresses (abi/mvs_os.c). */
     anvil_cc_t reference_cc;
     /* The alignment of an outgoing argument's offset (mir_legal's
      * stack_arg_align: 0 the value's size, 1 any). */
@@ -548,6 +560,12 @@ typedef struct anvil_systemz_abi_ops {
      * an SRET result is written through the hidden first argument, which
      * the callee also returns in the result GPR when sret_returns_address. */
     bool sret_returns_address;
+    /* R15 holds a return code its caller may test: an integer result
+     * extended to a register, zero from a function with no result. */
+    bool defined_return_code;
+    /* The save area the MVS linkages' prologues fill and their returns
+     * read (NULL: none, the Linux form). */
+    const systemz_save_area_t *save_area;
     /* 64-bit integers where GPRs hold 32 bits: an argument takes two
      * consecutive parameter-list entries (high word first, the words
      * contiguous in the value area); a result returns its high word in the
@@ -688,11 +706,17 @@ bool systemz_abi_takes_cc(const struct anvil_systemz_abi_ops *abi, anvil_cc_t cc
 /* 64-bit integers where GPRs hold 32 bits: word pairs (common/wide_mir). */
 bool systemz_needs_pair(const systemz_lower_t *lower, anvil_type_t *type);
 bool systemz_type_is_u64(anvil_type_t *type);
-bool systemz_add_call_args(systemz_lower_t *lower, const anvil_mir_vreg_t *entries, size_t num_entries);
-bool systemz_add_call(systemz_lower_t *lower, const char *symbol, anvil_mir_vreg_t callee, anvil_mir_vreg_t hidden, anvil_mir_reg_class_t result_class,
-                      uint16_t result_bits, bool result_signed, anvil_wide_pair_t result);
+/* General register `reg` as it is on entry (R1's list, R0's result
+ * storage), copied to an ordinary register. */
+anvil_mir_vreg_t systemz_entry_register(systemz_lower_t *lower, int reg);
+/* base + offset, an address, in a new register. */
+anvil_mir_vreg_t systemz_offset_address(systemz_lower_t *lower, anvil_mir_vreg_t base, int64_t offset);
+/* An integer value of `type` extended to a general register's width,
+ * signed as its type (an i1 zero-extended). */
+anvil_mir_vreg_t systemz_widen_to_register(systemz_lower_t *lower, anvil_mir_vreg_t value, anvil_type_t *type);
 /* The CALL of `instr` (its arguments placed), `callee` its target register
- * or ANVIL_MIR_NO_VREG for a direct call, and its result. */
+ * or ANVIL_MIR_NO_VREG for a direct call, `hidden` a register argument
+ * besides the list (or ANVIL_MIR_NO_VREG), and its result. */
 bool systemz_lower_call_result(systemz_lower_t *lower, anvil_instr_t *instr, anvil_mir_vreg_t callee, anvil_mir_vreg_t hidden);
 bool systemz_mvs_lower_params(systemz_lower_t *lower);
 bool systemz_mvs_lower_call(systemz_lower_t *lower, anvil_instr_t *instr);
@@ -726,7 +750,7 @@ void systemz_emit_integer_normalize(systemz_emit_t *emit, const char *reg, uint1
 const char *systemz_frame_operand(systemz_emit_t *emit, int offset, int temp, char *buf, size_t len);
 const char *systemz_base_operand(systemz_emit_t *emit, int base, int offset, int temp, char *buf, size_t len);
 bool systemz_emit_symbol_name(const systemz_emit_t *emit, char *dest, size_t max_len, const char *src);
-void systemz_emit_scaled_count(systemz_emit_t *emit, const char *reg, long long elem_size);
+void systemz_emit_scaled_count(systemz_emit_t *emit, int reg, long long elem_size);
 bool systemz_mvs_prepare_frame(systemz_emit_t *emit);
 void systemz_mvs_emit_incoming_arg(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index);
 void systemz_mvs_emit_call_stack_arg(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index);
@@ -739,13 +763,27 @@ void systemz_mvs_emit_frame_base(systemz_emit_t *emit);
 /* The register that holds the frame's save area: R11, or in a realigned
  * frame R14, loaded from the back chain of the next save area R13. */
 int systemz_mvs_save_area(systemz_emit_t *emit);
-/* The return through a save area of the MVS linkages: R13 from the frame's
- * back chain at byte `back`, then from the caller's save area R14 at `r14`
- * and R0 (R1 past a pair result's low word) to R12 from `r0`; BR R14. */
-void systemz_mvs_emit_return(systemz_emit_t *emit, int back, int r14, int r0);
-/* Links save area `area` after `frame`'s (register numbers): `frame`'s
- * forward chain, a pointer wide at two pointers in, names `area`, and with
- * `back`, `area`'s back chain at one pointer in names `frame`. */
+/* The end-of-list bit of a 24- and 31-bit parameter list's last entry;
+ * shifted right by 16, the high-order bit of a high halfword (NIHH, OIHH
+ * on a doubleword entry). */
+#define SYSTEMZ_LIST_END UINT32_C(0x80000000)
+/* The return of the MVS linkages through the linkage's save area: R13
+ * from the frame's back chain, then from the caller's save area R14 and R0
+ * (R1 past a pair result's low word) to R12; BR R14. */
+void systemz_mvs_emit_return(systemz_emit_t *emit);
+/* The FPRs of emit->saved_fprs stored (`op` STD) or reloaded (LD) at
+ * emit->fpr_save_offset from the frame's base, or in a realigned frame
+ * from the entry register (entry_reg), general register `temp` basing an
+ * offset beyond a displacement; with `cfa` (non-zero, the canonical frame
+ * address's offset from that register), the stores' call-frame records. */
+void systemz_emit_saved_fprs(systemz_emit_t *emit, const char *op, int temp, int cfa);
+/* The FPRs the function writes that survive calls (emit->saved_fprs), laid
+ * out from frame byte *end, aligned to their size, *end moved past them;
+ * in a realigned frame below the entry register instead. */
+bool systemz_layout_saved_fprs(systemz_emit_t *emit, int *end);
+/* Links save area `area` after `frame`'s (register numbers) in the
+ * linkage's save-area layout: `frame`'s forward chain names `area`, and
+ * with `back`, `area`'s back chain names `frame`. */
 void systemz_mvs_emit_chain(systemz_emit_t *emit, int frame, int area, bool back);
 
 /* Statements in the function's syntax (asm/statement.c).  systemz_op prints
@@ -776,14 +814,15 @@ void systemz_site_end(systemz_emit_t *emit, systemz_site_t *site, anvil_mir_bloc
 /* An instruction whose last operand is a label (compare and branch, branch
  * on count), `format` spelling the operands before it. */
 void systemz_op_to_label(systemz_emit_t *emit, const char *mnemonic, const char *label, const char *format, ...) ANVIL_PRINTF_LIKE(4, 5);
-/* A label of the function's own: its local prefix, then `format` (under
- * short_local_labels, the short name standing for that text). */
+/* Forgets the function's short local labels. */
 void systemz_local_labels_clear(systemz_emit_t *emit);
 /* Ends the HLASM statement begun at `start` of `out` with `remark` (or
  * NULL) in the remarks field. */
 void systemz_hlasm_remark(anvil_strbuf_t *out, size_t start, const char *remark);
 /* The text short local label `label` stands for (NULL: none). */
 const char *systemz_local_label_text(const systemz_emit_t *emit, const char *label);
+/* A label of the function's own: its local prefix, then `format` (under
+ * short_local_labels, the short name standing for that text). */
 void systemz_local_label(systemz_emit_t *emit, char *dest, size_t len, const char *format, ...) ANVIL_PRINTF_LIKE(4, 5);
 /* The extended mnemonics' condition (E, NE, L...) of a condition-code
  * mask, or NULL. */
@@ -939,6 +978,11 @@ void systemz_emit_external(anvil_strbuf_t *out, const char *directive, const cha
 bool systemz_xf_symbol_name(char *dest, size_t max_len, const char *src);
 void systemz_xf_emit_external(anvil_strbuf_t *out, const char *directive, const char *src);
 bool systemz_xf_names_distinct(anvil_module_t *mod);
+/* The source name the module's control section spells from: the module's
+ * name, or with a symbol of the module named so too (a section and a label
+ * cannot share a name) that name and ".section", which spells as a renamed
+ * name.  `buf` holds the derived name. */
+const char *systemz_section_source(const anvil_module_t *mod, char *buf, size_t len);
 /* Reloads and recomputed values that spill materialization may place among
  * a call's stack arguments. */
 bool systemz_is_call_preparation(const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *instr);
@@ -987,6 +1031,9 @@ uint64_t systemz_atomic_scratch(const anvil_mir_func_t *mir, size_t index, const
  * printed. */
 bool systemz_emit_mir(anvil_ctx_t *ctx, const anvil_mir_func_t *mir, anvil_mainframe_variant_t variant, anvil_fp_format_t fp_format,
                       anvil_cpu_features_t features, const anvil_module_t *module, unsigned ordinal, char **output, size_t *len);
+/* The HFP image of `value` in `size` bytes, for a constant of code or
+ * data: a value HFP cannot hold is the largest magnitude of its sign. */
+uint64_t systemz_hfp_constant_bits(double value, size_t size);
 /* The module's data, its symbols spelled and bound as `ops` spell them. */
 bool systemz_emit_globals(const systemz_asm_ops_t *ops, anvil_strbuf_t *out, anvil_module_t *mod, anvil_fp_format_t fp_format, size_t pointer_size);
 

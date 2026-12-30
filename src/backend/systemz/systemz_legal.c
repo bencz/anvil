@@ -56,7 +56,7 @@ static bool systemz_legal_hook(const anvil_mir_legal_target_t *target, const anv
         return anvil_format_failure(error, error_len, "%s MIR instruction %zu has no legal vector form", desc->name, index);
     switch (instr->op) {
     case ANVIL_MIR_OP_CALL:
-        return instr->call_cc == desc->abi_ops->cc || anvil_format_failure(error, error_len, "%s call uses an unsupported calling convention", desc->name);
+        return systemz_abi_takes_cc(desc->abi_ops, instr->call_cc) || anvil_format_failure(error, error_len, "%s call uses an unsupported calling convention", desc->name);
     case ANVIL_MIR_OP_VA_START:
         /* An MVS variadic function reads its parameter list instead. */
         return desc->abi_ops->emit_va_start || anvil_format_failure(error, error_len, "%s MIR instruction %zu uses unsupported opcode", desc->name, index);
@@ -117,7 +117,7 @@ bool anvil_mainframe_verify_mir_legal(const anvil_mir_func_t *mir, anvil_mainfra
         .num_regs = {[ANVIL_MIR_REG_GPR] = 16, [ANVIL_MIR_REG_FPR] = 16, [ANVIL_MIR_REG_VECTOR] = SYSTEMZ_VECTOR_REGS},
         .pointer_bits = (uint16_t)(desc->ptr_size * 8),
         /* Stack-argument immediates number the parameter-list entries, or
-         * are byte offsets aligned to the value's size. */
+         * are byte offsets aligned as the linkage's stack_arg_align says. */
         .stack_arg_align = desc->abi_ops->stack_arg_align,
         .select_classes = ANVIL_IR_SELECT_EVERY_CLASS,
         .hook = systemz_legal_hook,

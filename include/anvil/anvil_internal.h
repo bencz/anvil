@@ -940,10 +940,15 @@ static inline bool anvil_ctx_float_copies_exact(anvil_ctx_t *ctx, const anvil_ar
 }
 
 /* `value` rounded up to a multiple of `align` (a power of two; 0 and 1
- * leave it as it is). */
-static inline int anvil_align_int(int value, int align)
+ * leave it as it is), in 64 bits and in an int. */
+static inline int64_t anvil_align_int64(int64_t value, int64_t align)
 {
     return align > 1 ? (value + (align - 1)) & ~(align - 1) : value;
+}
+
+static inline int anvil_align_int(int value, int align)
+{
+    return (int)anvil_align_int64(value, align);
 }
 
 /* `value` plus `bytes` (both at least 0), rounded up as anvil_align_int;

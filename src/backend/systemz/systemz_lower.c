@@ -98,21 +98,42 @@ bool systemz_mvs_lower_params(systemz_lower_t *lower)
     /* R1 addresses the list on entry only (calls reload it): a variadic
      * function keeps the address of its first unnamed entry. */
     if (lower->base.func->type->data.func.variadic) {
-        uint16_t bits = (uint16_t)(lower->desc->ptr_size * 8);
-        anvil_mir_vreg_t list = anvil_mir_add_vreg_typed(lower->base.mir, ANVIL_MIR_REG_GPR, bits, false);
-        anvil_mir_vreg_t base = anvil_mir_add_vreg_typed(lower->base.mir, ANVIL_MIR_REG_GPR, bits, false);
-        anvil_mir_vreg_t offset = anvil_mir_add_vreg_typed(lower->base.mir, ANVIL_MIR_REG_GPR, bits, false);
-        anvil_mir_vreg_t copy = anvil_mir_add_vreg_typed(lower->base.mir, ANVIL_MIR_REG_GPR, bits, false);
-        anvil_mir_vreg_t list_use[] = {list}, add_uses[] = {copy, offset};
-        if (list == ANVIL_MIR_NO_VREG || base == ANVIL_MIR_NO_VREG || offset == ANVIL_MIR_NO_VREG || copy == ANVIL_MIR_NO_VREG ||
-            !anvil_mir_set_fixed_reg(lower->base.mir, list, 1) || !anvil_mir_set_live_in(lower->base.mir, list, true) ||
-            !anvil_mir_add_instr(lower->base.mir, ANVIL_MIR_OP_COPY, copy, list_use, 1) ||
-            !anvil_mir_add_instr_imm(lower->base.mir, ANVIL_MIR_OP_MOV, offset, entry * (int64_t)lower->desc->ptr_size) ||
-            !anvil_mir_add_instr(lower->base.mir, ANVIL_MIR_OP_ADD, base, add_uses, 2))
-            return false;
-        lower->va_base = base;
+        anvil_mir_vreg_t list = systemz_entry_register(lower, lower->desc->param_list_reg);
+        lower->va_base = list != ANVIL_MIR_NO_VREG ? systemz_offset_address(lower, list, entry * (int64_t)lower->desc->ptr_size) : ANVIL_MIR_NO_VREG;
+        return lower->va_base != ANVIL_MIR_NO_VREG;
     }
     return true;
+}
+
+anvil_mir_vreg_t systemz_entry_register(systemz_lower_t *lower, int reg)
+{
+    anvil_mir_func_t *mir = lower->base.mir;
+    uint16_t bits = (uint16_t)(lower->desc->ptr_size * 8);
+    anvil_mir_vreg_t fixed = anvil_mir_add_vreg_typed(mir, ANVIL_MIR_REG_GPR, bits, false);
+    anvil_mir_vreg_t copy = anvil_mir_add_vreg_typed(mir, ANVIL_MIR_REG_GPR, bits, false);
+    anvil_mir_vreg_t uses[] = {fixed};
+    if (fixed == ANVIL_MIR_NO_VREG || copy == ANVIL_MIR_NO_VREG || !anvil_mir_set_fixed_reg(mir, fixed, reg) || !anvil_mir_set_live_in(mir, fixed, true) ||
+        !anvil_mir_add_instr(mir, ANVIL_MIR_OP_COPY, copy, uses, 1))
+        return ANVIL_MIR_NO_VREG;
+    return copy;
+}
+
+anvil_mir_vreg_t systemz_offset_address(systemz_lower_t *lower, anvil_mir_vreg_t base, int64_t offset)
+{
+    anvil_mir_func_t *mir = lower->base.mir;
+    uint16_t bits = (uint16_t)(lower->desc->ptr_size * 8);
+    anvil_mir_vreg_t amount = anvil_mir_add_vreg_typed(mir, ANVIL_MIR_REG_GPR, bits, false);
+    anvil_mir_vreg_t sum = anvil_mir_add_vreg_typed(mir, ANVIL_MIR_REG_GPR, bits, false);
+    anvil_mir_vreg_t uses[] = {base, amount};
+    if (amount == ANVIL_MIR_NO_VREG || sum == ANVIL_MIR_NO_VREG || !anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, amount, offset) ||
+        !anvil_mir_add_instr(mir, ANVIL_MIR_OP_ADD, sum, uses, 2))
+        return ANVIL_MIR_NO_VREG;
+    return sum;
+}
+
+anvil_mir_vreg_t systemz_widen_to_register(systemz_lower_t *lower, anvil_mir_vreg_t value, anvil_type_t *type)
+{
+    return anvil_ir_pointer_width(&lower->base, value, systemz_type_is_signed(type) && type->kind != ANVIL_TYPE_I1);
 }
 
 bool systemz_mvs_lower_return(systemz_lower_t *lower, anvil_value_t *value)
@@ -126,6 +147,14 @@ bool systemz_mvs_lower_return(systemz_lower_t *lower, anvil_value_t *value)
             return false;
         uses[0] = ret;
         return anvil_mir_add_instr(lower->base.mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, uses, 1);
+    }
+    bool return_code = lower->desc->abi_ops->defined_return_code;
+    if (!value && return_code) {
+        uint16_t bits = (uint16_t)(lower->desc->ptr_size * 8);
+        anvil_mir_vreg_t ret = anvil_mir_add_vreg_typed(lower->base.mir, ANVIL_MIR_REG_GPR, bits, false);
+        anvil_mir_vreg_t uses[] = {ret};
+        return ret != ANVIL_MIR_NO_VREG && anvil_mir_set_fixed_reg(lower->base.mir, ret, lower->desc->return_gpr) &&
+               anvil_mir_add_instr_imm(lower->base.mir, ANVIL_MIR_OP_MOV, ret, 0) && anvil_mir_add_instr(lower->base.mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, uses, 1);
     }
     if (!value) {
         return anvil_mir_add_instr(lower->base.mir, ANVIL_MIR_OP_RET, ANVIL_MIR_NO_VREG, NULL, 0);
@@ -143,8 +172,15 @@ bool systemz_mvs_lower_return(systemz_lower_t *lower, anvil_value_t *value)
     anvil_mir_vreg_t src = anvil_ir_lower_value(&lower->base, value);
     if (src == ANVIL_MIR_NO_VREG)
         return false;
-
-    anvil_mir_vreg_t ret = systemz_add_vreg_for_type(lower, value->type);
+    bool fp = systemz_type_is_fp(value->type);
+    if (return_code && !fp) {
+        src = systemz_widen_to_register(lower, src, value->type);
+        if (src == ANVIL_MIR_NO_VREG)
+            return false;
+    }
+    const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(lower->base.mir, src);
+    anvil_mir_vreg_t ret = return_code && !fp && info ? anvil_mir_add_vreg_typed(lower->base.mir, info->reg_class, info->size_bits, info->is_signed)
+                                                      : systemz_add_vreg_for_type(lower, value->type);
     if (ret == ANVIL_MIR_NO_VREG)
         return false;
     if (!anvil_mir_set_fixed_reg(lower->base.mir, ret, systemz_type_is_fp(value->type) ? lower->desc->return_fpr : lower->desc->return_gpr)) {
@@ -180,7 +216,7 @@ bool systemz_abi_takes_cc(const systemz_abi_ops_t *abi, anvil_cc_t cc)
 /* Appends a call's parameter-list bundle: one entry per argument, two
  * (high word first) for a word pair; in a value list each entry a word at
  * its byte offset. */
-bool systemz_add_call_args(systemz_lower_t *lower, const anvil_mir_vreg_t *entries, size_t num_entries)
+static bool systemz_add_call_args(systemz_lower_t *lower, const anvil_mir_vreg_t *entries, size_t num_entries)
 {
     int64_t step = lower->desc->abi_ops->parameter_list ? 1 : (int64_t)lower->desc->ptr_size;
     for (size_t i = 0; i < num_entries; i++) {
@@ -191,12 +227,12 @@ bool systemz_add_call_args(systemz_lower_t *lower, const anvil_mir_vreg_t *entri
     return true;
 }
 
-/* CALL plus the copies out of the result registers.  A pair result arrives
- * in the result GPR (high word) and the ABI's pair_low_gpr.  `hidden` (or
- * ANVIL_MIR_NO_VREG) is a register argument the call reads besides the
- * list (the OS linkage's result buffer in R0). */
-bool systemz_add_call(systemz_lower_t *lower, const char *symbol, anvil_mir_vreg_t callee, anvil_mir_vreg_t hidden, anvil_mir_reg_class_t result_class,
-                      uint16_t result_bits, bool result_signed, anvil_wide_pair_t result)
+/* CALL of convention `cc` plus the copies out of the result registers.  A
+ * pair result arrives in the result GPR (high word) and the ABI's
+ * pair_low_gpr.  `hidden` (or ANVIL_MIR_NO_VREG) is a register argument the
+ * call reads besides the list (the OS linkage's result buffer in R0). */
+static bool systemz_add_call(systemz_lower_t *lower, const char *symbol, anvil_cc_t cc, anvil_mir_vreg_t callee, anvil_mir_vreg_t hidden,
+                             anvil_mir_reg_class_t result_class, uint16_t result_bits, bool result_signed, anvil_wide_pair_t result)
 {
     anvil_mir_vreg_t call_def = ANVIL_MIR_NO_VREG;
     if (result.lo != ANVIL_MIR_NO_VREG) {
@@ -214,7 +250,7 @@ bool systemz_add_call(systemz_lower_t *lower, const char *symbol, anvil_mir_vreg
         uses[num_uses++] = callee;
     if (hidden != ANVIL_MIR_NO_VREG)
         uses[num_uses++] = hidden;
-    if (!anvil_mir_add_call(lower->base.mir, call_def, num_uses ? uses : NULL, num_uses, symbol, lower->desc->abi_ops->cc, false, 0))
+    if (!anvil_mir_add_call(lower->base.mir, call_def, num_uses ? uses : NULL, num_uses, symbol, cc, false, 0))
         return false;
     if (!systemz_set_call_clobbers(lower))
         return false;
@@ -241,7 +277,7 @@ static bool systemz_wide_call_helper(void *ctx, const char *name, const anvil_wi
     }
     const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(lower->base.mir, result.lo);
     return info && systemz_add_call_args(lower, entries, count) &&
-           systemz_add_call(lower, name, ANVIL_MIR_NO_VREG, ANVIL_MIR_NO_VREG, info->reg_class, info->size_bits, info->is_signed, result);
+           systemz_add_call(lower, name, lower->desc->abi_ops->cc, ANVIL_MIR_NO_VREG, ANVIL_MIR_NO_VREG, info->reg_class, info->size_bits, info->is_signed, result);
 }
 
 /* A call of a decimal run-time routine whose operands' types the decimal instructions take
@@ -327,8 +363,8 @@ bool systemz_lower_call_result(systemz_lower_t *lower, anvil_instr_t *instr, anv
             ok = (result.lo = systemz_add_vreg_for_type(lower, result_type)) != ANVIL_MIR_NO_VREG;
     }
     const char *symbol = callee_value->kind == ANVIL_VAL_FUNC ? callee_value->name : NULL;
-    if (!ok || !systemz_add_call(lower, symbol, callee, hidden, systemz_reg_class_for_type(result_type), systemz_bits_for_type(lower->desc, result_type),
-                                 systemz_type_is_signed(result_type), result))
+    if (!ok || !systemz_add_call(lower, symbol, instr->call_cc, callee, hidden, systemz_reg_class_for_type(result_type),
+                                 systemz_bits_for_type(lower->desc, result_type), systemz_type_is_signed(result_type), result))
         return false;
     if (result.lo == ANVIL_MIR_NO_VREG)
         return true;

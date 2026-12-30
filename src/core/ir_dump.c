@@ -30,7 +30,7 @@ static const char *op_name(anvil_op_t op)
 
 static const char *cc_name(anvil_cc_t cc)
 {
-    static const char *names[] = {
+    static const char *names[ANVIL_CC_COUNT] = {
         [ANVIL_CC_DEFAULT] = "default",
         [ANVIL_CC_CDECL] = "cdecl",
         [ANVIL_CC_STDCALL] = "stdcall",

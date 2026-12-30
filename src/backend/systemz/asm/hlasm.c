@@ -2,6 +2,18 @@
 #include "../../common/asm_addend.h"
 #include "../../common/ir_lower.h"
 
+uint64_t systemz_hfp_constant_bits(double value, size_t size)
+{
+    uint64_t bits;
+    if (anvil_fp_hfp_bits(value, size, &bits))
+        return bits;
+    /* HFP has no infinities or NaNs, nor magnitudes past 16^63: the
+     * largest magnitude, every bit below the sign (NaN as positive). */
+    uint64_t sign = UINT64_C(1) << (size * CHAR_BIT - 1);
+    uint64_t max = sign - 1;
+    return value < 0 ? (max | sign) : max;
+}
+
 
 static const char *const systemz_forms[SYSTEMZ_FORM_COUNT][3] = {
     [SYSTEMZ_COPY] = {"LR", "LGR", NULL},
@@ -362,16 +374,8 @@ static void systemz_emit_load_fp_imm(systemz_emit_t *emit, int reg, uint16_t siz
     uint64_t bits = anvil_mir_isel_fp_bits(size_bits, imm);
     size_t size = (size_t)anvil_mir_size_bytes(size_bits);
     bool single = size == sizeof(float);
-    if (!systemz_use_ieee_fp(emit)) {
-        double value = anvil_fp_ieee_value(bits, size);
-        if (!anvil_fp_hfp_bits(value, size, &bits)) {
-            /* HFP has no infinities or NaNs: saturate to the largest
-             * magnitude, every bit below the sign (NaN as positive). */
-            uint64_t sign = anvil_opt_sign_bit(size_bits);
-            uint64_t max = sign - 1;
-            bits = value < 0 ? (max | sign) : max;
-        }
-    }
+    if (!systemz_use_ieee_fp(emit))
+        bits = systemz_hfp_constant_bits(anvil_fp_ieee_value(bits, size), size);
     if (single)
         systemz_op(emit, "LE", "%s,%s", systemz_fpr(emit, reg), systemz_literal(emit, SYSTEMZ_LITERAL_BITS, (unsigned)size, (int64_t)(uint32_t)bits, NULL));
     else
@@ -2400,15 +2404,20 @@ bool systemz_emit_symbol_name(const systemz_emit_t *emit, char *dest, size_t max
     return src && emit->desc->asm_ops->symbol_name(dest, max_len, src);
 }
 
-/* `reg` times a dynamic allocation's element size, at 64 bits. */
-void systemz_emit_scaled_count(systemz_emit_t *emit, const char *reg, long long elem_size)
+/* General register `reg` times a dynamic allocation's element size.  With
+ * 32-bit registers `reg` is the odd register of an even-odd pair: M writes
+ * the product's high word to the even one. */
+void systemz_emit_scaled_count(systemz_emit_t *emit, int reg, long long elem_size)
 {
     if (elem_size == 1)
         return;
-    if (emit->features & ANVIL_FEATURE_ZARCH_GIE)
-        systemz_op(emit, "MSGFI", "%s,%lld", reg, elem_size);
+    const char *name = systemz_temp(emit, reg);
+    if (!emit->desc->has_64bit_gprs)
+        systemz_op(emit, "M", "%s,%s", systemz_temp(emit, reg - 1), systemz_literal(emit, SYSTEMZ_LITERAL_INTEGER, 4, elem_size, NULL));
+    else if (emit->features & ANVIL_FEATURE_ZARCH_GIE)
+        systemz_op(emit, "MSGFI", "%s,%lld", name, elem_size);
     else
-        systemz_op(emit, "MSG", "%s,%s", reg, systemz_literal(emit, SYSTEMZ_LITERAL_INTEGER, 8, (int64_t)(elem_size), NULL));
+        systemz_op(emit, "MSG", "%s,%s", name, systemz_literal(emit, SYSTEMZ_LITERAL_INTEGER, 8, (int64_t)(elem_size), NULL));
 }
 
 static void systemz_emit_symbol_addr(systemz_emit_t *emit, anvil_mir_instr_info_t instr)
@@ -2488,10 +2497,10 @@ static void systemz_emit_parameter_address(systemz_emit_t *emit, int64_t slot, c
     }
     if (wide) {
         systemz_op(emit, "LG", "%s,%s", reg, entry);
-        systemz_op(emit, "NIHH", "%s,32767", reg);
+        systemz_op(emit, "NIHH", "%s,%u", reg, (unsigned)((SYSTEMZ_LIST_END - 1) >> 16));
     } else {
         systemz_op(emit, "L", "%s,%s", reg, entry);
-        systemz_op(emit, "N", "%s,%s", reg, systemz_literal(emit, SYSTEMZ_LITERAL_BITS, 4, 0x7FFFFFFF, NULL));
+        systemz_op(emit, "N", "%s,%s", reg, systemz_literal(emit, SYSTEMZ_LITERAL_BITS, 4, SYSTEMZ_LIST_END - 1, NULL));
     }
 }
 
@@ -2932,9 +2941,9 @@ void systemz_mvs_emit_call_stack_arg(systemz_emit_t *emit, anvil_mir_instr_info_
     systemz_emit_frame_address(emit, 0, value_off);
     if (emit->call_arg_is_last && emit->call_arg_is_last[index]) {
         if (emit->desc->has_64bit_gprs) {
-            systemz_op(emit, "OIHH", "%s,32768", systemz_temp(emit, 0));
+            systemz_op(emit, "OIHH", "%s,%u", systemz_temp(emit, 0), (unsigned)(SYSTEMZ_LIST_END >> 16));
         } else {
-            systemz_op(emit, "O", "%s,%s", systemz_temp(emit, 0), systemz_literal(emit, SYSTEMZ_LITERAL_BITS, 4, 0x80000000, NULL));
+            systemz_op(emit, "O", "%s,%s", systemz_temp(emit, 0), systemz_literal(emit, SYSTEMZ_LITERAL_BITS, 4, SYSTEMZ_LIST_END, NULL));
         }
     }
     const char *list_mem = systemz_frame_operand(emit, list_off, 14, operand, sizeof(operand));
@@ -2944,10 +2953,9 @@ void systemz_mvs_emit_call_stack_arg(systemz_emit_t *emit, anvil_mir_instr_info_
 /* Whether `symbol` names an internal function `module` defines. */
 static bool systemz_internal_function(const anvil_module_t *module, const char *symbol)
 {
-    for (const anvil_func_t *func = module ? module->funcs : NULL; func; func = func->next)
-        if (!func->is_declaration && func->linkage == ANVIL_LINK_INTERNAL && func->name && strcmp(func->name, symbol) == 0)
-            return true;
-    return false;
+    const anvil_value_t *value = anvil_module_lookup_symbol(module, symbol);
+    const anvil_func_t *func = value && value->kind == ANVIL_VAL_FUNC ? value->data.func : NULL;
+    return func && !func->is_declaration && func->linkage == ANVIL_LINK_INTERNAL;
 }
 
 void systemz_mvs_emit_call(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index)
@@ -2998,27 +3006,66 @@ static void systemz_emit_ret(systemz_emit_t *emit, anvil_mir_instr_info_t instr,
     emit->desc->abi_ops->emit_epilogue(emit);
 }
 
-void systemz_mvs_emit_return(systemz_emit_t *emit, int back, int r14, int r0)
+
+void systemz_mvs_emit_return(systemz_emit_t *emit)
 {
+    const systemz_save_area_t *area = emit->desc->abi_ops->save_area;
     bool wide = emit->desc->has_64bit_gprs;
     const char *load = wide ? "LG" : "L";
-    systemz_op(emit, load, "%s,%d(%s%s)", systemz_gpr(emit, 13), back, systemz_no_index(emit), systemz_gpr(emit, 13));
-    systemz_op(emit, load, "%s,%d(%s%s)", systemz_temp(emit, 14), r14, systemz_no_index(emit), systemz_gpr(emit, 13));
+    systemz_op(emit, load, "%s,%d(%s%s)", systemz_gpr(emit, 13), area->back, systemz_no_index(emit), systemz_gpr(emit, 13));
+    systemz_op(emit, load, "%s,%d(%s%s)", systemz_temp(emit, 14), area->r14, systemz_no_index(emit), systemz_gpr(emit, 13));
     /* R0 carries the low word of a pair result: the restore starts past
      * it, at R1's slot. */
     bool pair = emit->ret_low_word != ANVIL_MIR_NO_VREG;
-    int r1 = r0 + (int)emit->desc->ptr_size;
-    systemz_op(emit, wide ? "LMG" : "LM", "%s,%s,%d(%s)", systemz_temp(emit, pair ? 1 : 0), systemz_gpr(emit, 12), pair ? r1 : r0, systemz_gpr(emit, 13));
+    int r1 = area->r0 + (int)emit->desc->ptr_size;
+    systemz_op(emit, wide ? "LMG" : "LM", "%s,%s,%d(%s)", systemz_temp(emit, pair ? 1 : 0), systemz_gpr(emit, 12), pair ? r1 : area->r0,
+               systemz_gpr(emit, 13));
     systemz_op(emit, "BR", "%s", systemz_gpr(emit, 14));
+}
+
+void systemz_emit_saved_fprs(systemz_emit_t *emit, const char *op, int temp, int cfa)
+{
+    int offset = emit->fpr_save_offset;
+    int base = emit->entry_reg >= 0 ? emit->entry_reg : emit->frame_reg;
+    for (int reg = SYSTEMZ_FIRST_KEPT_FPR; reg <= SYSTEMZ_LAST_REG; reg++) {
+        if (!(emit->saved_fprs & (1u << reg)))
+            continue;
+        char operand[SYSTEMZ_OPERAND_CAP];
+        const char *mem = systemz_base_operand(emit, base, offset, temp, operand, sizeof(operand));
+        systemz_op(emit, op, "%s,%s", systemz_fpr(emit, reg), mem);
+        if (cfa)
+            systemz_cfi(emit, "offset %s, %d", systemz_fpr(emit, reg), offset - cfa);
+        offset += SYSTEMZ_FPR_BITS / 8;
+    }
+}
+
+bool systemz_layout_saved_fprs(systemz_emit_t *emit, int *end)
+{
+    const anvil_mainframe_target_desc_t *desc = emit->desc;
+    int saved[SYSTEMZ_LAST_REG + 1];
+    size_t count = anvil_mir_isel_saved_registers(emit->mir, &emit->isel, ANVIL_MIR_REG_FPR, desc->alloc_fpr_regs, desc->num_alloc_fpr_regs,
+                                                  desc->abi_ops->call_fpr_clobbers, saved);
+    int fpr_bytes = SYSTEMZ_FPR_BITS / 8;
+    emit->saved_fprs = 0;
+    for (size_t i = 0; i < count; i++)
+        emit->saved_fprs |= (uint16_t)(1u << saved[i]);
+    emit->fpr_save_offset = -1;
+    /* A realigned frame keeps them just below the entry's stack pointer. */
+    if (count && emit->entry_reg >= 0) {
+        emit->fpr_save_offset = -(int)count * fpr_bytes;
+        return true;
+    }
+    return !count || (anvil_add_align_int(*end, 0, fpr_bytes, &emit->fpr_save_offset) &&
+                      anvil_add_align_int(emit->fpr_save_offset, (int)count * fpr_bytes, 1, end));
 }
 
 void systemz_mvs_emit_chain(systemz_emit_t *emit, int frame, int area, bool back)
 {
     const char *store = systemz_register_form(emit, SYSTEMZ_STORE), *index = systemz_no_index(emit);
-    unsigned word = (unsigned)emit->desc->ptr_size;
+    const systemz_save_area_t *layout = emit->desc->abi_ops->save_area;
     if (back)
-        systemz_op(emit, store, "%s,%u(%s%s)", systemz_gpr(emit, frame), word, index, systemz_gpr(emit, area));
-    systemz_op(emit, store, "%s,%u(%s%s)", systemz_gpr(emit, area), 2 * word, index, systemz_gpr(emit, frame));
+        systemz_op(emit, store, "%s,%d(%s%s)", systemz_gpr(emit, frame), layout->back, index, systemz_gpr(emit, area));
+    systemz_op(emit, store, "%s,%d(%s%s)", systemz_gpr(emit, area), layout->forward, index, systemz_gpr(emit, frame));
 }
 
 void systemz_mvs_emit_dynamic_alloca(systemz_emit_t *emit, anvil_mir_instr_info_t instr, anvil_mir_vreg_t count)
@@ -3037,7 +3084,7 @@ void systemz_mvs_emit_dynamic_alloca(systemz_emit_t *emit, anvil_mir_instr_info_
     if (emit->desc->has_64bit_gprs) {
         unsigned low_mask = UINT16_MAX & ~align_mask;
         systemz_op(emit, "LGR", "%s,%s", r0, src);
-        systemz_emit_scaled_count(emit, r0, elem_size);
+        systemz_emit_scaled_count(emit, 0, elem_size);
         systemz_op(emit, "LGR", "%s,%s", dst, r13);
         systemz_op(emit, "AGHI", "%s,%u", dst, local);
         systemz_op(emit, "AGHI", "%s,%u", dst, align_mask);
@@ -3051,8 +3098,7 @@ void systemz_mvs_emit_dynamic_alloca(systemz_emit_t *emit, anvil_mir_instr_info_
         char align_operand[SYSTEMZ_OPERAND_CAP];
         snprintf(align_operand, sizeof(align_operand), "%s", mask);
         systemz_op(emit, "LR", "%s,%s", r1, src);
-        if (elem_size != 1)
-            systemz_op(emit, "M", "%s,%s", r0, systemz_literal(emit, SYSTEMZ_LITERAL_INTEGER, 4, elem_size, NULL));
+        systemz_emit_scaled_count(emit, 1, elem_size);
         systemz_op(emit, "LR", "%s,%s", r0, r1);
         systemz_op(emit, "LR", "%s,%s", dst, r13);
         systemz_load_address(emit, dst, local, NULL, dst);
@@ -3690,15 +3736,11 @@ static void hlasm_instruction(anvil_strbuf_t *out, const char *mnemonic, const c
         anvil_strbuf_appendf(out, "         %s\n", mnemonic);
 }
 
-/* Assembler XF knows the S/370 rounding loads by their first names: LRER
- * and LRDR, which HLASM also spells LEDR and LDXR. */
+/* Assembler XF knows the S/370 rounding of a long value to short by its
+ * first name, LRER, which HLASM also spells LEDR. */
 static void xf_instruction(anvil_strbuf_t *out, const char *mnemonic, const char *operands)
 {
-    static const char *const renamed[][2] = {{"LEDR", "LRER"}, {"LDXR", "LRDR"}};
-    for (size_t i = 0; i < sizeof(renamed) / sizeof(renamed[0]); i++)
-        if (strcmp(mnemonic, renamed[i][0]) == 0)
-            mnemonic = renamed[i][1];
-    hlasm_instruction(out, mnemonic, operands);
+    hlasm_instruction(out, strcmp(mnemonic, "LEDR") == 0 ? "LRER" : mnemonic, operands);
 }
 
 static void hlasm_label(anvil_strbuf_t *out, const char *label, const char *remark)
@@ -3966,6 +4008,7 @@ bool systemz_emit_mir(anvil_ctx_t *ctx, const anvil_mir_func_t *mir, anvil_mainf
     free(emit.call_arg_counts);
     systemz_local_labels_clear(&emit);
     free(emit.local_labels);
+    free(emit.local_label_slots);
     if (!ok || !settled || emit.code.failed) {
         if (error && ctx)
             anvil_set_error(ctx, ANVIL_ERR_CODEGEN, "%s: %s", error, mir_name ? mir_name : "");

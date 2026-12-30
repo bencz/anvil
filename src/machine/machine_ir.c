@@ -800,7 +800,7 @@ bool anvil_mir_add_call(anvil_mir_func_t *func,
                         bool has_abi_imm,
                         int64_t abi_imm)
 {
-    if (call_cc <= ANVIL_CC_DEFAULT || call_cc > ANVIL_CC_MVS_OS_REF) return false;
+    if (call_cc <= ANVIL_CC_DEFAULT || call_cc >= ANVIL_CC_COUNT) return false;
     if (!add_instr_full(func, ANVIL_MIR_OP_CALL, def, uses, num_uses,
                         has_abi_imm, abi_imm, symbol,
                         ANVIL_MIR_NO_BLOCK, ANVIL_MIR_NO_BLOCK)) {
@@ -2493,7 +2493,7 @@ static bool mir_verify_instr(const anvil_mir_func_t *func,
 
         case ANVIL_MIR_OP_CALL:
             if (instr->call_cc <= ANVIL_CC_DEFAULT ||
-                instr->call_cc > ANVIL_CC_MVS_OS_REF) {
+                instr->call_cc >= ANVIL_CC_COUNT) {
                 return anvil_format_failure(error, error_len,
                     "instruction %zu has an invalid calling convention",
                     index);

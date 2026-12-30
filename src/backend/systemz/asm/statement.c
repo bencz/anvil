@@ -190,6 +190,7 @@ void systemz_label(systemz_emit_t *emit, const char *label)
  * base-36 digits and the label's number in SYSTEMZ_SHORT_LABEL digits,
  * the number being the label text's place among the function's. */
 enum { SYSTEMZ_SHORT_ORDINAL = 3, SYSTEMZ_SHORT_LABEL = 4, SYSTEMZ_SHORT_RADIX = 36 };
+_Static_assert(1 + SYSTEMZ_SHORT_ORDINAL + SYSTEMZ_SHORT_LABEL == SYSTEMZ_SHORT_SYMBOL, "a short local label is a whole symbol");
 
 static const char systemz_short_alphabet[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
@@ -203,33 +204,63 @@ static bool systemz_short_digits(char *dest, size_t value, size_t digits)
     return value == 0;
 }
 
+/* The slot of local label text `text`: its own, or the empty one where it
+ * goes. */
+static size_t systemz_short_label_slot(const systemz_emit_t *emit, const char *text)
+{
+    size_t mask = emit->local_label_slot_count - 1;
+    size_t slot = (size_t)anvil_hash_bytes(text, strlen(text)) & mask;
+    while (emit->local_label_slots[slot] && strcmp(emit->local_labels[emit->local_label_slots[slot] - 1], text) != 0)
+        slot = (slot + 1) & mask;
+    return slot;
+}
+
+/* Room in the index for one more label. */
+static bool systemz_short_label_reserve(systemz_emit_t *emit)
+{
+    if (2 * (emit->num_local_labels + 1) <= emit->local_label_slot_count)
+        return true;
+    size_t count = emit->local_label_slot_count ? emit->local_label_slot_count * 2 : 64;
+    size_t *slots = anvil_ctx_calloc(emit->ctx, count, sizeof(*slots));
+    if (!slots)
+        return false;
+    free(emit->local_label_slots);
+    emit->local_label_slots = slots;
+    emit->local_label_slot_count = count;
+    for (size_t i = 0; i < emit->num_local_labels; i++)
+        slots[systemz_short_label_slot(emit, emit->local_labels[i])] = i + 1;
+    return true;
+}
+
 static bool systemz_short_label(systemz_emit_t *emit, const char *text, char *dest, size_t len)
 {
-    size_t index = 0;
-    while (index < emit->num_local_labels && strcmp(emit->local_labels[index], text) != 0)
-        index++;
+    if (!systemz_short_label_reserve(emit))
+        return false;
+    size_t slot = systemz_short_label_slot(emit, text);
+    size_t index = emit->local_label_slots[slot] ? emit->local_label_slots[slot] - 1 : emit->num_local_labels;
     if (index == emit->num_local_labels) {
         if (emit->num_local_labels == emit->local_label_capacity) {
             size_t capacity = emit->local_label_capacity ? emit->local_label_capacity * 2 : 16;
-            char **labels = realloc(emit->local_labels, capacity * sizeof(*labels));
+            char **labels = anvil_ctx_realloc(emit->ctx, emit->local_labels, capacity * sizeof(*labels));
             if (!labels)
                 return false;
             emit->local_labels = labels;
             emit->local_label_capacity = capacity;
         }
-        size_t length = strlen(text) + 1;
-        char *copy = malloc(length);
+        char *copy = anvil_ctx_strdup(emit->ctx, text);
         if (!copy)
             return false;
-        memcpy(copy, text, length);
         emit->local_labels[emit->num_local_labels++] = copy;
+        emit->local_label_slots[slot] = emit->num_local_labels;
     }
     if (len < 1 + SYSTEMZ_SHORT_ORDINAL + SYSTEMZ_SHORT_LABEL + 1)
         return false;
     dest[0] = '#';
     dest[1 + SYSTEMZ_SHORT_ORDINAL + SYSTEMZ_SHORT_LABEL] = '\0';
-    return systemz_short_digits(dest + 1, emit->ordinal, SYSTEMZ_SHORT_ORDINAL) &&
-           systemz_short_digits(dest + 1 + SYSTEMZ_SHORT_ORDINAL, index, SYSTEMZ_SHORT_LABEL);
+    if (systemz_short_digits(dest + 1, emit->ordinal, SYSTEMZ_SHORT_ORDINAL) && systemz_short_digits(dest + 1 + SYSTEMZ_SHORT_ORDINAL, index, SYSTEMZ_SHORT_LABEL))
+        return true;
+    anvil_set_error(emit->ctx, ANVIL_ERR_CODEGEN, "more functions or local labels than Assembler XF's 8-character labels number");
+    return false;
 }
 
 const char *systemz_local_label_text(const systemz_emit_t *emit, const char *label)
@@ -251,6 +282,8 @@ void systemz_local_labels_clear(systemz_emit_t *emit)
     for (size_t i = 0; i < emit->num_local_labels; i++)
         free(emit->local_labels[i]);
     emit->num_local_labels = 0;
+    if (emit->local_label_slots)
+        memset(emit->local_label_slots, 0, emit->local_label_slot_count * sizeof(*emit->local_label_slots));
 }
 
 void systemz_local_label(systemz_emit_t *emit, char *dest, size_t len, const char *format, ...)

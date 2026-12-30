@@ -92,9 +92,20 @@ static anvil_error_t systemz_codegen_function(anvil_backend_t *be, anvil_func_t 
     return ok ? ANVIL_OK : ANVIL_ERR_CODEGEN;
 }
 
+/* A function's place among its module's definitions, as the module's
+ * printing numbers them: functions printed one at a time keep apart the
+ * labels they would have in the module. */
+static unsigned systemz_function_ordinal(const anvil_func_t *func)
+{
+    unsigned ordinal = 0;
+    for (const anvil_func_t *other = func && func->parent ? func->parent->funcs : NULL; other && other != func; other = other->next)
+        ordinal += !other->is_declaration;
+    return ordinal;
+}
+
 anvil_error_t anvil_mainframe_codegen_func(anvil_backend_t *be, anvil_func_t *func, anvil_mainframe_variant_t variant, char **output, size_t *len)
 {
-    return systemz_codegen_function(be, func, variant, false, 0, output, len);
+    return systemz_codegen_function(be, func, variant, false, systemz_function_ordinal(func), output, len);
 }
 
 anvil_error_t anvil_mainframe_codegen_module(anvil_backend_t *be, anvil_module_t *mod, anvil_mainframe_variant_t variant, char **output, size_t *len)
@@ -194,7 +205,7 @@ anvil_value_t *systemz_mvs_build_va_arg(anvil_backend_t *be, anvil_value_t *stor
     if (!next || !anvil_build_store(ctx, next, storage))
         return NULL;
     anvil_value_t *entry = anvil_build_load(ctx, integer, anvil_build_bitcast(ctx, cursor, anvil_type_ptr(ctx, integer), "va.entry.pointer"), "va.entry");
-    anvil_value_t *mask = wide ? anvil_const_u64(ctx, UINT64_MAX >> 1) : anvil_const_u32(ctx, UINT32_MAX >> 1);
+    anvil_value_t *mask = wide ? anvil_const_u64(ctx, UINT64_MAX >> 1) : anvil_const_u32(ctx, SYSTEMZ_LIST_END - 1);
     anvil_value_t *address = anvil_build_inttoptr(ctx, anvil_build_and(ctx, entry, mask, "va.address.bits"), anvil_type_ptr(ctx, type), name);
     return address;
 }

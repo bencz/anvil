@@ -294,6 +294,7 @@ static const char *abi_name(anvil_abi_t abi)
     case ANVIL_ABI_DARWIN: return "darwin";
     case ANVIL_ABI_WIN64: return "win64";
     case ANVIL_ABI_MVS: return "mvs";
+    case ANVIL_ABI_MVS_OS: return "mvs_os";
     }
     return "invalid";
 }

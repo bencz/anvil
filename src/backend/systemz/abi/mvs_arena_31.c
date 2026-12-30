@@ -2,9 +2,13 @@
 
 #include "../systemz_internal.h"
 
+/* The 72-byte save area (no NAB: the arena's next frame starts at a fixed
+ * distance). */
+static const systemz_save_area_t arena_save_area_31 = {4, 8, 12, 20, -1, false};
+
 static void emit_prologue(systemz_emit_t *emit)
 {
-    systemz_op(emit, "STM", "%s,%s,12(%s)", systemz_gpr(emit, 14), systemz_gpr(emit, 12), systemz_gpr(emit, 13));
+    systemz_op(emit, "STM", "%s,%s,%d(%s)", systemz_gpr(emit, 14), systemz_gpr(emit, 12), emit->desc->abi_ops->save_area->r14, systemz_gpr(emit, 13));
     systemz_emit_establish_base(emit);
     systemz_mvs_emit_frame_base(emit);
     if (systemz_short_displacement(emit->frame_size)) {
@@ -18,17 +22,12 @@ static void emit_prologue(systemz_emit_t *emit)
     systemz_op(emit, "LR", "%s,%s", systemz_gpr(emit, 13), systemz_temp(emit, 2));
 }
 
-/* R13 back from the save area's back chain, R14 and R0-R12 from it. */
-static void emit_epilogue(systemz_emit_t *emit)
-{
-    systemz_mvs_emit_return(emit, 4, 12, 20);
-}
-
 const systemz_abi_ops_t systemz_mvs_arena_31_abi_ops = {
     .name = "ANVIL MVS arena 31",
     .abi = ANVIL_ABI_MVS,
     SYSTEMZ_MVS_LINKAGE,
     .pair_low_gpr = 0,
     .emit_prologue = emit_prologue,
-    .emit_epilogue = emit_epilogue,
+    .emit_epilogue = systemz_mvs_emit_return,
+    .save_area = &arena_save_area_31,
 };

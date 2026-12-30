@@ -666,10 +666,10 @@ static void test_target_layout_relocations(void)
                 CHECK(cast_data && strncmp(cast_data, cast_word, strlen(cast_word)) == 0,
                       "HLASM function address cast must relocate to the function");
                 CHECK(strstr(text, cases[c].pointer_size == 8
-                                   ? "DC    AD(AVG00000)"
-                                   : "DC    A(AVG00000)"),
+                                   ? "DC    AD(#000000)"
+                                   : "DC    A(#000000)"),
                       "HLASM string pointer must relocate to literal storage");
-                CHECK(strstr(text, "AVG00000 DC    X'646973706174636800'"),
+                CHECK(strstr(text, "#000000  DC    X'646973706174636800'"),
                       "HLASM string storage must preserve all bytes and NUL");
             } else {
                 snprintf(padding, sizeof(padding), "\t.zero %zu\n",

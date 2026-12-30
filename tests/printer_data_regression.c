@@ -404,6 +404,28 @@ static void test_encode_float(anvil_arch_t arch, const char *name)
         CHECK(assembly && strstr(assembly, "DC    XL8'0000000000000000'") && !strstr(assembly, "7FFFFFFFFFFFFFFF"), message);
         free(assembly);
         anvil_module_destroy(module);
+        /* What HFP cannot hold is its largest magnitude of the sign, in data as in an instruction's literal (a module
+         * holding one printed nothing, with no reason given). */
+        module = anvil_module_create(ctx, "hfp_bounds");
+        anvil_value_t *huge = anvil_module_add_global(module, "huge", anvil_type_f64(ctx), ANVIL_LINK_EXTERNAL);
+        anvil_global_set_initializer(huge, anvil_const_f64(ctx, 1e300));
+        anvil_value_t *low = anvil_module_add_global(module, "low", anvil_type_f64(ctx), ANVIL_LINK_EXTERNAL);
+        anvil_global_set_initializer(low, anvil_const_f64(ctx, -1e300 * 1e300));
+        anvil_value_t *nan = anvil_module_add_global(module, "nan", anvil_type_f32(ctx), ANVIL_LINK_EXTERNAL);
+        anvil_global_set_initializer(nan, anvil_const_f32(ctx, 0.0f / 0.0f));
+        anvil_func_t *load_huge = anvil_func_create(module, "load_huge", anvil_type_func(ctx, anvil_type_f64(ctx), NULL, 0, false), ANVIL_LINK_EXTERNAL);
+        anvil_set_insert_point(ctx, anvil_func_get_entry(load_huge));
+        anvil_build_ret(ctx, anvil_const_f64(ctx, 1e300));
+        assembly = NULL;
+        snprintf(message, sizeof(message), "%s: 1e300, -infinity and a NaN are HFP's largest magnitudes in data and in code", name);
+        bool printed = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+        CHECK(printed && strstr(assembly, "DC    XL8'7FFFFFFFFFFFFFFF'") && strstr(assembly, "DC    XL8'FFFFFFFFFFFFFFFF'") &&
+                  strstr(assembly, "DC    XL4'7FFFFFFF'") && strstr(assembly, "=X'7FFFFFFFFFFFFFFF'"),
+              message);
+        if (!printed)
+            fprintf(stderr, "%s\n", anvil_ctx_get_error(ctx));
+        free(assembly);
+        anvil_module_destroy(module);
     }
     snprintf(message, sizeof(message), "%s: 4 or 8 bytes only", name);
     CHECK(anvil_ctx_encode_float(ctx, 1.0, 2, bytes) == ANVIL_ERR_INVALID_ARG, message);

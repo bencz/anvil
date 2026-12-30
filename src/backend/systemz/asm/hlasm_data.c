@@ -34,9 +34,14 @@ static bool systemz_emit_decimal_initializer(anvil_strbuf_t *out, anvil_type_t *
     return ok && !out->failed;
 }
 
+/* A string's label: '#' and six hexadecimal digits.  No source name holds
+ * '#'; a function's internal labels start with its own label under HLASM
+ * and have 8 characters under Assembler XF, so none spells it. */
+enum { SYSTEMZ_STRING_LABEL_DIGITS = 6 };
+
 typedef struct {
     const anvil_value_t *value;
-    char label[16];
+    char label[SYSTEMZ_STRING_LABEL_DIGITS + 2];
 } systemz_global_string_entry_t;
 
 typedef struct {
@@ -64,8 +69,8 @@ static const char *systemz_global_string_intern(systemz_global_string_pool_t *po
     }
     systemz_global_string_entry_t *entry = &pool->entries[pool->count];
     entry->value = value;
-    int length = snprintf(entry->label, sizeof(entry->label), "AVG%05zu", pool->count);
-    if (length < 0 || (size_t)length >= sizeof(entry->label))
+    int length = snprintf(entry->label, sizeof(entry->label), "#%0*zX", SYSTEMZ_STRING_LABEL_DIGITS, pool->count);
+    if (length != SYSTEMZ_STRING_LABEL_DIGITS + 1)
         return NULL;
     pool->count++;
     return entry->label;
@@ -100,7 +105,8 @@ static bool systemz_emit_global_strings(anvil_strbuf_t *out, const systemz_globa
 
 /* HFP data is emitted as exact hex so it never depends on the assembler's
  * decimal conversion. */
-static bool systemz_emit_global_initializer(const systemz_asm_ops_t *ops, anvil_strbuf_t *out, anvil_type_t *type, anvil_value_t *init, anvil_fp_format_t fp_format, size_t pointer_size, systemz_global_string_pool_t *strings)
+static bool systemz_emit_global_initializer(const systemz_asm_ops_t *ops, anvil_strbuf_t *out, anvil_type_t *type, anvil_value_t *init,
+                                           anvil_fp_format_t fp_format, size_t pointer_size, systemz_global_string_pool_t *strings)
 {
     if (!out || !type || type->size == 0)
         return false;
@@ -121,11 +127,9 @@ static bool systemz_emit_global_initializer(const systemz_asm_ops_t *ops, anvil_
         /* %.9g / %.17g are the shortest decimal forms that round-trip a
          * binary32 / binary64 value; %g kept only 6 significant digits. */
         if (!anvil_fp_format_is_ieee(fp_format) && (type->kind == ANVIL_TYPE_F32 || type->kind == ANVIL_TYPE_F64)) {
-            uint64_t bits;
             size_t size = type->kind == ANVIL_TYPE_F32 ? sizeof(float) : sizeof(double);
             double value = size == sizeof(float) ? (double)(float)init->data.f : init->data.f;
-            if (!anvil_fp_hfp_bits(value, size, &bits))
-                return false;
+            uint64_t bits = systemz_hfp_constant_bits(value, size);
             if (size == sizeof(float))
                 anvil_strbuf_appendf(out, "DC    XL4'%08X'\n", (unsigned)bits);
             else
@@ -173,7 +177,7 @@ static bool systemz_emit_global_initializer(const systemz_asm_ops_t *ops, anvil_
     case ANVIL_VAL_CONST_GEP: {
         if (type->kind != ANVIL_TYPE_PTR || type->size != pointer_size || !init->data.reloc.symbol || !init->data.reloc.symbol->name)
             return false;
-        char upper[16];
+        char upper[SYSTEMZ_SHORT_SYMBOL + 1];
         ops->symbol_name(upper, sizeof(upper), init->data.reloc.symbol->name);
         char addend[ANVIL_ASM_ADDEND_SIZE];
         anvil_strbuf_appendf(out, "DC    %s(%s%s)\n", pointer_size == 8 ? "AD" : "A", upper, anvil_asm_addend(addend, init->data.reloc.addend));
@@ -242,7 +246,7 @@ bool systemz_emit_globals(const systemz_asm_ops_t *ops, anvil_strbuf_t *out, anv
             free(strings.entries);
             return false;
         }
-        char upper[16];
+        char upper[SYSTEMZ_SHORT_SYMBOL + 1];
         ops->symbol_name(upper, sizeof(upper), g->value->name);
         if (g->value->data.global.is_declaration) {
             ops->emit_external(out, "EXTRN", g->value->name);

@@ -1381,20 +1381,6 @@ static anvil_module_t *build_lockstep_copy(anvil_ctx_t *ctx, enum lockstep_shape
     return module;
 }
 
-/* Pointers stepped by the same count of elements of one size share one
- * element index where that size's scaled index folds into the access and
- * nothing advances its own base (x86 for 1 to 8 bytes, the mainframes for
- * bytes): base + index accesses, one add of the element count, no copy back.
- * Each address indexes its start by the start's own element type. Wider
- * elements on the mainframes keep one add per pointer, as do pointers
- * stepping the same bytes in different counts of elements; where accesses
- * update their base (PowerPC, ARM64) the pointers stay, with no add. A
- * GNU-syntax row scans the last block holding `access`; an HLASM row scans
- * the loop body, from its first block label to the next. A row counts the
- * lines holding `add` (and ending in `amount` when given).  The MVS
- * linkage may leave the fixed-point-overflow interrupt on, so its adds are
- * LA (z/Architecture), BCTR or BCTGR for a decrement, else ALR. */
-
 /* The second block's label line (block 1): HLASM's <function>#B1, or under
  * Assembler XF (S/370), whose local labels are numbered names starting
  * with '#', the second such label the function defines. */
@@ -1413,6 +1399,19 @@ static const char *hlasm_second_block(const char *assembly)
     return NULL;
 }
 
+/* Pointers stepped by the same count of elements of one size share one
+ * element index where that size's scaled index folds into the access and
+ * nothing advances its own base (x86 for 1 to 8 bytes, the mainframes for
+ * bytes): base + index accesses, one add of the element count, no copy back.
+ * Each address indexes its start by the start's own element type. Wider
+ * elements on the mainframes keep one add per pointer, as do pointers
+ * stepping the same bytes in different counts of elements; where accesses
+ * update their base (PowerPC, ARM64) the pointers stay, with no add. A
+ * GNU-syntax row scans the last block holding `access`; an HLASM row scans
+ * the loop body, from its first block label to the next. A row counts the
+ * lines holding `add` (and ending in `amount` when given).  The MVS
+ * linkage may leave the fixed-point-overflow interrupt on, so its adds are
+ * LA (z/Architecture), BCTR or BCTGR for a decrement, else ALR. */
 static void test_lockstep_pointers(void)
 {
     static const struct {
