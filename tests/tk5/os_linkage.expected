@@ -1,0 +1,13 @@
+ANVIL sum3 6 OK
+ANVIL mixed 456 OK
+ANVIL scaled 100 OK
+ANVIL mkpair 78 OK
+ANVIL pairsum 78 OK
+ANVIL widesum 57 OK
+ANVIL varsum 1234 OK
+ANVIL vardbl 375 OK
+ANVIL callback 5631 OK
+ANVIL halves 38768 OK
+ANVIL dynamic 5520 OK
+ANVIL recurse 500 OK
+ANVIL failures 0

@@ -145,7 +145,9 @@ so rebuild it (`make -C samples/mcc`) after a library change, and never rebuild 
   (`m68k-linux-gnu-gcc`, as clang has no m68k target; its driver also assembles and links), both compilers for the 68040
   (`--mcc-flags=-mcpu=68020` or `68060` takes MCC to another model, `--cpu=68000` both, with soft-float routines;
   `--sysroot` such as `~/.local/share/cross-sysroots/m68k/usr/m68k-linux-gnu`), and its kernels through
-  `bench/ir/run.sh --arch=m68k --cpu=...` against GCC for each model. The HLASM targets cannot run here: their changes
-  are checked by unit tests and by reading the emitted code.
+  `bench/ir/run.sh --arch=m68k --cpu=...` against GCC for each model. The S/370 HLASM form runs under MVS 3.8 (TK5 on
+  Hercules, a copy of its directory) through `tests/run_tk5.py --tk5 DIR` (doc/HACKING.md, "Testing"): assemble its
+  output with Assembler XF (`asm`), and run the OS linkage programs of `tests/tk5` (`run`). The other HLASM targets
+  cannot run here: their changes are checked by unit tests and by reading the emitted code.
 - Optimizer, MachineIR and printer changes: csmith differential fuzzing and sanitizers (doc/HACKING.md, "Testing").
 - For documentation-only changes, check facts, links, line length and the diff; avoid unrelated suites.

@@ -621,6 +621,36 @@ level compiled by the sanitizer MCC (`run_exec_tests.sh --mcc=PATH`), and
 `make test-valgrind` the regressions under valgrind's memcheck. LeakSanitizer is
 off in these targets: it cannot run under a ptrace sandbox.
 
+**5. MVS 3.8 (S/370).** `tests/run_tk5.py` assembles, links and runs the S/370
+form under MVS 3.8: TK5 (a ready-made MVS 3.8j system) on Hercules. It sends
+jobs to TK5's card reader socket (port 3505) and reads their output from its
+printer file (`prt/prt00e.txt`); Assembler XF (IFOX00) assembles, the linkage
+editor links with PDPCLIB (GCCMVS's C library, which TK5 holds), and the
+program's return code is its step's condition code:
+
+```sh
+python3 tests/run_tk5.py --tk5 DIR --start asm build/s370/*.s
+samples/mcc/mcc --target=s370-mvs -std=c99 -O2 -I samples/mcc/includes -o os_linkage.s tests/tk5/os_linkage.c
+python3 tests/run_tk5.py --tk5 DIR run --driver tests/tk5/os_linkage_driver.c \
+    --expect tests/tk5/os_linkage.expected os_linkage.s
+samples/mcc/mcc --target=s370-mvs -std=c99 -O2 -I samples/mcc/includes -o os_main.s tests/tk5/os_main.c
+python3 tests/run_tk5.py --tk5 DIR run --expect-rc 0 os_main.s
+```
+
+`asm` reports each file whose assembly does not end at return code 0
+(`--listing FILE` keeps the failing jobs' listings, whose `IFOnnn` lines name
+the statements Assembler XF rejects). `run` compiles a C driver with GCCMVS
+(`--driver`), assembles the files, links them with a stub that references
+PDPCLIB's start-up `@@CRT0` (which obtains the stack and calls `MAIN`), runs the
+program and checks its return code and, with `--expect`, that the job's output
+holds the file's lines in order. DIR is a copy of TK5: the jobs write its spool
+and printer files. `--start` starts Hercules on DIR (it refuses while any
+Hercules process runs) and shuts MVS and that Hercules down at the end; without
+it TK5 must already be running. TK5's Linux Hercules needs its binaries to be
+executable and the host's `libbz2.so.1.0`. Only S/370 runs there: MVS 3.8 has
+neither 31-bit nor 64-bit addressing, and the MCC execution corpus prints in
+ASCII where PDPCLIB reads EBCDIC (doc/MAINFRAME.md, "Validation boundary").
+
 ### Debugging Backend Issues
 
 1. **Print IR before codegen:**
@@ -775,11 +805,9 @@ emit("LM R14,R12,12(R13)");  // Overwrites return value in R15!
 emit("L R14,12(,R13)");      // Restore return address only
 emit("LM R0,R12,20(,R13)");  // Restore R0-R12, skip R14 and R15
 
-// WRONG: z/Architecture STMG at offset 8
-emit("STMG R14,R12,8(R13)");  // Corrupts save area chain!
-
-// CORRECT: z/Architecture STMG at offset 24
-emit("STMG R14,R12,24(R13)");  // F4SA format
+// z/Architecture: the save area's layout belongs to the linkage
+emit("STMG R14,R12,24(R13)");  // ANVIL's arena (ANVIL_ABI_MVS): R14 at 24
+emit("STMG R14,R12,8(R13)");   // the F4SA of the OS linkage (ANVIL_ABI_MVS_OS): R14 at 8
 ```
 
 ## Performance Optimization
