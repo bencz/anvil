@@ -51,8 +51,10 @@ cc -o hello hello.s build/libcob.a && ./hello
 ```
 
 Options: `-o file`, `-arch=` (`x86_64`, `x86_64_windows`, `x86`, `arm64`, `ppc32`, `ppc64`, `ppc64le`,
-`m68k`, `s370`, `s370_xa`, `s390`, `zarch`; the host by default, none on macOS and Linux s390x, whose programs
-cobcy has no form for), `-mcpu=` (a CPU model of that target; without it
+`m68k`, `s370`, `s370_xa`, `s390`, `zarch`; the host by default, under the conditions of
+`tests/platform/host_target.h`: none on macOS and Linux s390x, whose programs cobcy has no form for, nor on another
+system, x32, AArch64 ILP32 or big-endian ELFv2 PowerPC 64), `-print-arch` (print the target's `-arch=` name and
+exit), `-mcpu=` (a CPU model of that target; without it
 ANVIL's default for the target, `pentium4` on `x86` as clang `-m32`), `-O0` to `-O3`, `-fixed` and `-free`
 (the source format; by default chosen per file, see MAPPING.md, "Source format"), `-I dir` (a directory COPY
 searches), `-no-main` (no `main`: the programs are only called), `-fdebugging-line` (compile the debugging
@@ -114,7 +116,8 @@ the other tests check behaviour derived from the standard. `tests/unsupported` h
 must be rejected, each with the diagnostic its `* expect:` line names.
 
 `tests/run_tests.sh [--arch=ARCH] [--opt=-O2 | --all-opts] [--sysroot=DIR] [--debug] [test ...]` compiles
-each program for the target (by default the host's, `tests/host_arch.sh`), links it with coblib built
+each program for the target (by default cobcy's, `cobcy -print-arch`, which must be the host's of
+`tests/host_arch.sh`), links it with coblib built
 for the target and runs it: on the host for the host's target, and for i386 on an x86-64 host (on another
 host x86-64 and i386 are compiled and assembled only), under Wine for Windows x64 (built with MinGW-w64),
 under qemu-user for the others of ARM64, PowerPC and m68k (static programs with the C library of `--sysroot`,

@@ -69,8 +69,9 @@ make clean && make
 ./mcc -print-arch
 
 # Without -fPIC, -fPIE, -fno-pic or -fno-pie, the host's code has the
-# relocation model of the compiler MCC was built with: it links with cc's
-# defaults (-fno-pie code links as an ELF program with cc -no-pie)
+# relocation model of the compiler MCC was built with where the backend has
+# it: it links with cc's defaults; static code (./mcc -print-reloc-model
+# prints static: -fno-pie, or SystemZ and m68k) links with cc -no-pie
 cc output.s -o program
 
 # Compile multiple files into a single output

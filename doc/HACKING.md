@@ -422,11 +422,15 @@ and i386 with `-m32` on an x86-64 host, the rule of `run_i386`);
 `tests/host_arch.py` gives the Python harnesses the same functions. Without a
 relocation flag, MCC's code for the host's target has the relocation model of
 the compiler MCC was built with (position independent when it predefines
-`__PIE__`), so it links with the host's `cc` and its defaults; `mcc_link_flags`
-adds `-no-pie` for static code only (`-fno-pic` or `-fno-pie`, or another
-target, as i386 on an x86-64 host), which a linker that makes position-independent
-executables refuses (ARM64's page-relative address of `stdout`, i386's text
-relocations). The runtime scripts (`tests/run_aggregate_abi.sh`,
+`__PIE__`) where the backend has that form, so it links with the host's `cc`
+and its defaults (the harnesses assume the compiler that builds MCC and the one
+that links its code make the same kind of executable, as the distributions'
+`cc`, `gcc` and `clang` do). `mcc_link_flags MCC FLAGS` asks MCC for the model
+(`-print-reloc-model`) and adds `-no-pie` for static ELF code only (`-fno-pic`
+or `-fno-pie`, another target, as i386 on an x86-64 host, or a backend without
+position-independent code, SystemZ and m68k, R423), which a linker that makes
+position-independent executables refuses (ARM64's page-relative address of
+`stdout`, i386's text relocations). The runtime scripts (`tests/run_aggregate_abi.sh`,
 `run_decimal_runtime.sh`, `run_mem_runtime.sh`, `run_fcmp_i1_runtime.sh`) run
 what `host_runs` allows with the host's C compiler, and the other targets under
 qemu-user where it is installed. A check of one target's text assembles it
