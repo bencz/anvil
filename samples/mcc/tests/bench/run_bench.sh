@@ -49,17 +49,20 @@ text_size() {
     size -A "$1" 2>/dev/null | awk '$1 == ".text" { print $2 }'
 }
 
+# Both programs link as MCC's code needs (tests/host_arch.sh): position
+# dependent where it is static, so the two compare like with like.
+LINK_FLAGS=$(mcc_link_flags "$MCC" "$MCC_FLAGS")
 printf "%-10s %10s %10s %8s %10s %10s\n" kernel "$CC(ms)" "mcc(ms)" ratio "$CC .text" "mcc .text"
 status=0
 for src in "${KERNELS[@]}"; do
     name="$(basename "$src" .c)"
     ref="$WORK/$name.ref"
     out="$WORK/$name.mcc"
-    if ! "$CC" $OPT -o "$ref" "$src" -lm; then
+    if ! "$CC" $OPT $LINK_FLAGS -o "$ref" "$src" -lm; then
         echo "$name: $CC failed"; status=1; continue
     fi
     if ! "$MCC" $OPT -I"$MCC_DIR/includes" $MCC_FLAGS -o "$WORK/$name.s" "$src" > "$WORK/$name.log" 2>&1 \
-        || ! "$CC" $(mcc_link_flags "$MCC" "$MCC_FLAGS") -o "$out" "$WORK/$name.s" -lm; then
+        || ! "$CC" $LINK_FLAGS -o "$out" "$WORK/$name.s" -lm; then
         echo "$name: mcc failed"; sed -n '1,5p' "$WORK/$name.log"; status=1; continue
     fi
     if [ "$("$ref")" != "$("$out")" ]; then

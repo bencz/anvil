@@ -70,7 +70,7 @@ make clean && make
 
 # Without -fPIC, -fPIE, -fno-pic or -fno-pie, the host's code has the
 # relocation model of the compiler MCC was built with where the backend has
-# it: it links with cc's defaults; static code (./mcc -print-reloc-model
+# it: it links with cc's defaults; static ELF code (./mcc -print-reloc-model
 # prints static: -fno-pie, or SystemZ and m68k) links with cc -no-pie
 cc output.s -o program
 

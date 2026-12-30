@@ -3106,8 +3106,8 @@ int main(void)
                                  NULL, &nested_send));
             if (nested_send.result.module != NULL) {
                 CHECK(nested_send.result.send_site_count == 3u);
-                /* The pass that does not execute lowers x86-64. */
-                if (execute)
+                /* x86-64 text the host does not run is cross-assembled. */
+                if (execute && ST_TEST_HOST_RUNS)
                     CHECK(native_assemble(nested_send.assembly));
                 else
                     CHECK(st_test_cross_assemble(nested_send.assembly, "x86_64-linux-gnu"));

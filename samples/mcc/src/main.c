@@ -34,8 +34,12 @@ static int print_target_reloc_model(const mcc_options_t *opts)
         return 1;
     }
     anvil_reloc_model_t model = anvil_ctx_get_reloc_model(anvil);
-    printf("%s\n", model < sizeof names / sizeof names[0] && names[model] ? names[model] : "static");
     anvil_ctx_destroy(anvil);
+    if (model >= sizeof names / sizeof names[0] || !names[model]) {
+        fprintf(stderr, "Error: %s: relocation model %d has no name\n", mcc_arch_name(opts->arch), (int)model);
+        return 1;
+    }
+    printf("%s\n", names[model]);
     return 0;
 }
 
@@ -86,7 +90,7 @@ static void print_usage(const char *prog)
     printf("  -Werror           Treat warnings as errors\n");
     printf("  -v                Verbose output\n");
     printf("  -print-arch       Print the target's -arch name (without -arch: the host's) and exit\n");
-    printf("  -print-reloc-model Print the relocation model of the code (static, pie or pic) and exit\n");
+    printf("  -print-reloc-model  Print the relocation model of the code (static, pie or pic) and exit\n");
     printf("  --version         Print version\n");
     printf("  --help            Print this help\n");
     printf("\nMultiple input files are compiled into a single output.\n");
@@ -974,7 +978,9 @@ int main(int argc, char **argv)
     }
 
     if (print_reloc_model) {
-        free(include_paths); free(defines); free(input_files);
+        free(include_paths);
+        free(defines);
+        free(input_files);
         return print_target_reloc_model(&opts);
     }
 

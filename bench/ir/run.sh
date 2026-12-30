@@ -217,7 +217,7 @@ ref_macros=$("$CC" $TARGET_CFLAGS "${REF_FLAGS[@]}" -dM -E -x c /dev/null 2> /de
 case "$ref_macros" in
     *"#define __PIE__ "*|*"#define __pie__ "*)
         GEN_FLAGS+=(--pie)
-        if [ "$MODE" = time ] && [ "$("$GEN" fib /dev/null "${GEN_FLAGS[@]}" --print-reloc-model)" = static ]; then
+        if [ "$MODE" = time ] && [ "$("$GEN" "${KERNELS[0]}" /dev/null "${GEN_FLAGS[@]}" --print-reloc-model)" = static ]; then
             echo "note: ANVIL has no position-independent code for $ARCH: both programs link with -no-pie" >&2
             LINK_FLAGS=(-no-pie)
         fi ;;

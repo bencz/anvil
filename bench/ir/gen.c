@@ -104,8 +104,12 @@ int main(int argc, char **argv)
         anvil_ctx_clear_error(ctx);
     if (print_reloc_model) {
         anvil_reloc_model_t model = anvil_ctx_get_reloc_model(ctx);
-        printf("%s\n", model == ANVIL_RELOC_PIE ? "pie" : model == ANVIL_RELOC_PIC ? "pic" : "static");
         anvil_ctx_destroy(ctx);
+        if (model != ANVIL_RELOC_STATIC && model != ANVIL_RELOC_PIE && model != ANVIL_RELOC_PIC) {
+            fprintf(stderr, "relocation model %d has no name\n", (int)model);
+            return 1;
+        }
+        printf("%s\n", model == ANVIL_RELOC_PIE ? "pie" : model == ANVIL_RELOC_PIC ? "pic" : "static");
         return 0;
     }
     anvil_ctx_set_opt_level(ctx, level);

@@ -1,6 +1,5 @@
-"""tests/host_arch.sh for the Python harnesses: the host's target, the targets
-it runs natively and how MCC's code links there, from the one shell
-implementation."""
+"""tests/host_arch.sh for the Python harnesses: the targets the host runs
+natively and how MCC's code links there, from the one shell implementation."""
 import subprocess
 from pathlib import Path
 
