@@ -152,25 +152,28 @@ gnu_emulated() {    # label target cpu triple qemu-name qemu-model soft-float gc
     report "$label" $?
 }
 
+# The host runs its own target and, on x86-64, i386 natively (tests/host_arch.sh, host_runs).
+# The lowering for accesses aligned to 4 and to 8 (no target needs them yet) runs on x86, where misaligned ones work,
+# and is checked by the CPU where every access it makes is of at most that many bytes (EFLAGS.AC: the 486's are at
+# most 4, x86-64's scalars at most 8).  The 386 has no vector unit: its accesses stop at 4 bytes below an alignment of 8.
 if [ "$host_arch" = x86_64 ]; then
     native x86_64 x86_64 -
     native x86_64-haswell x86_64 haswell
-    # The i386 target defaults to the Pentium 4: the 386 (no BSWAP) and the 486 are named.
-    native i386 i386 i386 -m32
-    native i386-i486 i386 i486 -m32
-    native i386-pentium4 i386 - -m32
-    # The lowering for accesses aligned to 4 and to 8 (no target needs them yet), run where misaligned ones work, and
-    # checked by the CPU where every access it makes is of at most that many bytes (EFLAGS.AC: the 486's are at most
-    # 4, x86-64's scalars at most 8).  The 386 has no vector unit: its accesses stop at 4 bytes below an alignment of 8.
     native x86_64-aligned4 x86_64/4 -
     native x86_64-aligned8 x86_64/8 - -DMEM_RUNTIME_ALIGNMENT_CHECK
-    native i386-aligned4 i386/4 i486 -m32 -DMEM_RUNTIME_ALIGNMENT_CHECK
-    native i386-aligned8 i386/8 - -m32
-    native i386-386-aligned8 i386/8 i386 -m32 -DMEM_RUNTIME_ALIGNMENT_CHECK
-elif [ -n "$host_runtime_target" ]; then
+elif [ -n "$host_runtime_target" ] && [ "$host_arch" != x86 ]; then
     native "$host_runtime_target" "$host_runtime_target" -
-else
+elif [ -z "$host_runtime_target" ]; then
     echo "mem host: skipped (no ANVIL target for this host)"
+fi
+if x86_flags=$(host_runs x86); then
+    # The i386 target defaults to the Pentium 4: the 386 (no BSWAP) and the 486 are named.
+    native i386 i386 i386 $x86_flags
+    native i386-i486 i386 i486 $x86_flags
+    native i386-pentium4 i386 - $x86_flags
+    native i386-aligned4 i386/4 i486 $x86_flags -DMEM_RUNTIME_ALIGNMENT_CHECK
+    native i386-aligned8 i386/8 - $x86_flags
+    native i386-386-aligned8 i386/8 i386 $x86_flags -DMEM_RUNTIME_ALIGNMENT_CHECK
 fi
 emulated aarch64 aarch64 - - aarch64-linux-gnu aarch64 "$lld"
 emulated ppc32 ppc32 - - powerpc-linux-gnu ppc "$lld"

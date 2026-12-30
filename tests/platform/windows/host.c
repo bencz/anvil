@@ -63,9 +63,17 @@ static int gnu_assemble(const char *assembly, const char *tool, const char *flag
     return -1;
 }
 
+/* A text that is missing (its code generation failed) fails the check. */
+static int no_text(const char *message)
+{
+    fprintf(stderr, "%s: no text to run\n", message);
+    return 1;
+}
+
 static int run_i386(const char *assembly, const char *driver, const char *message)
 {
-    (void)assembly;
+    if (!assembly)
+        return no_text(message);
     (void)driver;
     fprintf(stderr, "[skip] %s (requires an i386 SysV execution host)\n", message);
     return -1;
@@ -73,7 +81,8 @@ static int run_i386(const char *assembly, const char *driver, const char *messag
 
 static int run_x86_64(const char *assembly, const char *driver, const char *message)
 {
-    (void)assembly;
+    if (!assembly)
+        return no_text(message);
     (void)driver;
     fprintf(stderr, "[skip] %s (requires an x86-64 SysV execution host)\n", message);
     return -1;

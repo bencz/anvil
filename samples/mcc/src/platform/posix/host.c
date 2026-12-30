@@ -4,29 +4,37 @@
 
 /* The target without -arch: the host MCC was built for, as its compiler
  * predefines it, or none (MCC_ARCH_COUNT: -arch is needed) on a host MCC
- * has no target for. */
+ * has no target for.  The ELF targets are Linux's ABIs: x32 (ILP32 on
+ * x86-64) and big-endian ELFv2 PowerPC 64 are none of them.  The same
+ * conditions as tests/platform/host_target.h. */
 #if defined(__APPLE__) && defined(__aarch64__)
 #define HOST_TARGET MCC_ARCH_ARM64_MACOS
-#elif defined(__APPLE__)
-#define HOST_TARGET MCC_ARCH_COUNT
-#elif defined(__x86_64__)
+#elif defined(__linux__) && defined(__x86_64__) && !defined(__ILP32__)
 #define HOST_TARGET MCC_ARCH_X86_64
-#elif defined(__i386__)
+#elif defined(__linux__) && defined(__i386__)
 #define HOST_TARGET MCC_ARCH_X86
-#elif defined(__aarch64__)
+#elif defined(__linux__) && defined(__aarch64__)
 #define HOST_TARGET MCC_ARCH_ARM64
-#elif defined(__powerpc64__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#elif defined(__linux__) && defined(__powerpc64__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
 #define HOST_TARGET MCC_ARCH_PPC64LE
-#elif defined(__powerpc64__)
+#elif defined(__linux__) && defined(__powerpc64__) && (!defined(_CALL_ELF) || _CALL_ELF == 1)
 #define HOST_TARGET MCC_ARCH_PPC64
-#elif defined(__powerpc__)
+#elif defined(__linux__) && defined(__powerpc__) && !defined(__powerpc64__)
 #define HOST_TARGET MCC_ARCH_PPC32
-#elif defined(__s390x__)
+#elif defined(__linux__) && defined(__s390x__)
 #define HOST_TARGET MCC_ARCH_S390X
-#elif defined(__m68k__)
+#elif defined(__linux__) && defined(__m68k__)
 #define HOST_TARGET MCC_ARCH_M68K
 #else
 #define HOST_TARGET MCC_ARCH_COUNT
+#endif
+
+/* The relocation model of the host's C compiler, which links MCC's output
+ * there: position independent when MCC itself was built as a PIE. */
+#if defined(__PIE__) || defined(__pie__)
+#define HOST_RELOC_MODEL ANVIL_RELOC_PIE
+#else
+#define HOST_RELOC_MODEL ANVIL_RELOC_DEFAULT
 #endif
 
 static const char *last_path_separator(const char *path)
@@ -41,6 +49,7 @@ static bool current_directory(char *buffer, size_t size)
 
 const mcc_host_ops_t mcc_host = {
     .default_target = HOST_TARGET,
+    .default_reloc_model = HOST_RELOC_MODEL,
     .last_path_separator = last_path_separator,
     .current_directory = current_directory,
 };

@@ -30,6 +30,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import host_arch  # noqa: E402
 import run_qemu  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,17 +50,17 @@ REDUCTION_WARNINGS = ["-Werror=uninitialized", "-Werror=sometimes-uninitialized"
 
 
 def _configs():
-    """The configurations: MCC's architecture and flags, where the program runs (host,
-    host32 or qemu), qemu's CPU, the reference group sharing one Clang build, and the
-    host CPU flags a host configuration needs."""
+    """The configurations: MCC's architecture and flags, where the program runs (the host,
+    when it runs the architecture natively, or qemu), qemu's CPU, the reference group
+    sharing one Clang build, and the host CPU flags a host configuration needs."""
     configs = {
         "x86_64": dict(arch="x86_64", mcc_flags=[], runner="host", reference="x86_64", needs=[]),
         "x86_64-haswell": dict(arch="x86_64", mcc_flags=["-mcpu=haswell"], runner="host", reference="x86_64",
                                needs=["avx2", "bmi2", "fma"]),
         "x86_64-v4": dict(arch="x86_64", mcc_flags=["-mcpu=x86-64-v4"], runner="host", reference="x86_64",
                           needs=["avx512f", "avx512bw", "avx512dq", "avx512vl"]),
-        "i486": dict(arch="x86", mcc_flags=["-mcpu=i486"], runner="host32", reference="i386", needs=[]),
-        "pentium4": dict(arch="x86", mcc_flags=["-mcpu=pentium4"], runner="host32", reference="i386", needs=["sse2"]),
+        "i486": dict(arch="x86", mcc_flags=["-mcpu=i486"], runner="host", reference="i386", needs=[]),
+        "pentium4": dict(arch="x86", mcc_flags=["-mcpu=pentium4"], runner="host", reference="i386", needs=["sse2"]),
     }
     for name, target in sorted(run_qemu.TARGETS.items()):
         configs[name] = dict(arch=target["mcc"], mcc_flags=[], runner="qemu", qemu_arch=name, qemu_cpu="", reference=name, needs=[])
@@ -117,15 +118,24 @@ class Tools:
             arch, _, path = item.partition("=")
             self.sysroots[arch] = Path(path).resolve()
         self.qemu = {arch: shutil.which(target["qemu"]) for arch, target in run_qemu.TARGETS.items()}
-        self.host32 = None
-        self.native = None
+        self.runs = {}
+        self.links = {}
+        self.probes = {}
 
-    def host_arch(self):
-        """MCC's default target, the host's."""
-        if self.native is None:
-            code, out, _ = execute([self.mcc, "-dumpmachine"], self.mcc_timeout)
-            self.native = out.decode("utf-8", "replace").strip() if code == 0 else ""
-        return self.native
+    def host_flags(self, arch):
+        """The C compiler's flags that build `arch` programs the host runs natively (tests/host_arch.sh), or None."""
+        if arch not in self.runs:
+            self.runs[arch] = host_arch.host_runs(arch)
+        return self.runs[arch]
+
+    def mcc_link_flags(self, config):
+        """The C compiler's flags that link the configuration's MCC code on the host (tests/host_arch.sh)."""
+        if config["runner"] != "host":
+            return []
+        key = (config["arch"], " ".join(config["mcc_flags"]))
+        if key not in self.links:
+            self.links[key] = host_arch.mcc_link_flags(*key)
+        return self.links[key]
 
     def missing(self):
         """The tools a run needs that cannot be found."""
@@ -153,8 +163,9 @@ class Tools:
         tools.cpu_limit = data["cpu_limit"]
         tools.sysroots = {arch: Path(path) for arch, path in data["sysroots"].items()}
         tools.qemu = data["qemu"]
-        tools.host32 = None
-        tools.native = None
+        tools.runs = {}
+        tools.links = {}
+        tools.probes = {}
         return tools
 
     def unavailable(self, config):
@@ -167,27 +178,27 @@ class Tools:
                 return "no sysroot (--sysroots or --sysroot %s=DIR)" % arch
             if not self.qemu.get(arch):
                 return "no " + run_qemu.TARGETS[arch]["qemu"]
-        if config["runner"] == "host" and config["arch"] != self.host_arch():
-            return "the host is not " + config["arch"]
-        if config["runner"] == "host32" and self.host_arch() not in ("x86_64", "x86"):
-            return "the host is not x86"
+        if config["runner"] == "host" and self.host_flags(config["arch"]) is None:
+            return "the host does not run " + config["arch"]
         missing = [flag for flag in config["needs"] if flag not in host_cpu_flags()]
         if missing:
             return "the host CPU lacks " + " ".join(missing)
-        if config["runner"] == "host32" and not self.links_host32():
-            return "%s cannot build and run a -m32 program here" % self.cc
+        flags = self.host_flags(config["arch"]) if config["runner"] == "host" else None
+        if flags and not self.links_host(flags):
+            return "%s cannot build and run a %s program here" % (self.cc, " ".join(flags))
         return None
 
-    def links_host32(self):
-        """Whether the host builds and runs 32-bit x86 programs (a multilib C library)."""
-        if self.host32 is None:
+    def links_host(self, flags):
+        """Whether the host builds and runs programs with these C compiler flags (-m32: a multilib C library)."""
+        key = tuple(flags)
+        if key not in self.probes:
             with tempfile.TemporaryDirectory() as folder:
                 source = Path(folder) / "probe.c"
                 source.write_text("int main(void) { return 0; }\n", encoding="utf-8")
                 binary = Path(folder) / "probe"
-                code, _, _ = execute([self.cc, "-m32", source, "-o", binary], self.mcc_timeout)
-                self.host32 = code == 0 and execute([binary], self.host_timeout)[0] == 0
-        return self.host32
+                code, _, _ = execute([self.cc, *flags, source, "-o", binary], self.mcc_timeout)
+                self.probes[key] = code == 0 and execute([binary], self.host_timeout)[0] == 0
+        return self.probes[key]
 
     def timeout(self, config):
         return self.qemu_timeout if config["runner"] == "qemu" else self.host_timeout
@@ -199,7 +210,7 @@ class Tools:
             if "-c" in extra:
                 return run_qemu.compiler_command(self.cc, arch, self.sysroots[arch]) + extra + sources + ["-o", output]
             return run_qemu.link_command(self.cc, arch, self.sysroots[arch], extra + sources, output)
-        machine = ["-m32"] if config["runner"] == "host32" else []
+        machine = self.host_flags(config["arch"]) or []
         tail = [] if "-c" in extra else ["-lm"]
         return [self.cc] + machine + extra + sources + ["-o", output] + tail
 
@@ -282,7 +293,7 @@ def compile_and_run(tools, config, level, source, folder, stem, expected, extra=
     if code != 0:
         (folder / (stem + ".as.log")).write_bytes(stderr)
         return "asm-fail", first_diagnostic(stderr)
-    code, _, stderr = execute(tools.clang(config, [obj], binary, []), tools.mcc_timeout)
+    code, _, stderr = execute(tools.clang(config, [obj], binary, tools.mcc_link_flags(config)), tools.mcc_timeout)
     if code != 0:
         (folder / (stem + ".ld.log")).write_bytes(stderr)
         return "link-fail", first_diagnostic(stderr)

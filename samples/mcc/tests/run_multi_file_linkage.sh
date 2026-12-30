@@ -20,7 +20,8 @@ INCLUDES="$SCRIPT_DIR/../includes"
 rm -rf "$OUTPUT_DIR"
 mkdir -p "$OUTPUT_DIR" || exit 1
 failures=0
-. "$SCRIPT_DIR/../../../tests/host_arch.sh"
+host_arch_dir="$SCRIPT_DIR/../../../tests"
+. "$host_arch_dir/host_arch.sh"
 
 # target:triple
 TARGETS="x86_64:x86_64-linux-gnu x86:i386-linux-gnu x86_64_windows:x86_64-windows-gnu arm64:aarch64-linux-gnu
@@ -31,12 +32,7 @@ for target in $TARGETS; do
     arch=${target%%:*}
     triple=${target#*:}
     # The clang flags that link and run it here ("-": it does not run here).
-    run=-
-    if [ "$arch" = "$host_arch" ]; then
-        run=
-    elif [ "$arch" = x86 ] && [ "$host_arch" = x86_64 ]; then
-        run=-m32
-    fi
+    run=$(host_runs "$arch") || run=-
     for level in -O0 -O2; do
         out="$OUTPUT_DIR/$arch$level"
         if ! "$MCC" -arch="$arch" $level -std=c99 -I "$INCLUDES" -o "$out.s" $SOURCES > "$out.log" 2>&1; then

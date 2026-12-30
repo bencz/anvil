@@ -22,21 +22,12 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import host_arch  # noqa: E402
 import run_qemu  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = ROOT / "tests/debug/gdb_program.c"
 OPTIMIZED = ROOT / "tests/debug/gdb_optimized.c"
-
-
-def host_flags(native, arch):
-    """The host C compiler's flags that build `arch` for the host (whose target is `native`), or None when the host
-    does not run it."""
-    if arch == native:
-        return []
-    if arch == "x86" and native == "x86_64":
-        return ["-m32"]
-    return None
 
 
 def marked_line(text, mark):
@@ -108,11 +99,10 @@ def main():
     args = parser.parse_args()
     # The build runs in the output directory.
     args.mcc = args.mcc.resolve()
-    native = subprocess.run([str(args.mcc), "-dumpmachine"], capture_output=True, text=True).stdout.strip()
-    args.arch = args.arch or native
+    args.arch = args.arch or subprocess.run([str(args.mcc), "-print-arch"], capture_output=True, text=True).stdout.strip()
     if not args.arch:
         parser.error("MCC has no target for this host: name one with --arch")
-    args.host_flags = host_flags(native, args.arch)
+    args.host_flags = host_arch.host_runs(args.arch)
     args.sysroot = args.sysroot.resolve() if args.sysroot else None
     args.out = (args.out or ROOT / "build/gdb" / args.arch).resolve()
     args.out.mkdir(parents=True, exist_ok=True)
@@ -141,10 +131,7 @@ def debug_session(args, target, program, level, session_commands, session_expect
     if target:
         build.append(run_qemu.link_command(args.cc, args.arch, args.sysroot, [assembly], binary, args.target, args.linker))
     else:
-        # How MCC's code links (tests/host_arch.sh).
-        link_flags = subprocess.run(["bash", "-c", '. tests/host_arch.sh && mcc_link_flags "$1" ""', "-", mcc_arch], cwd=ROOT,
-                                    capture_output=True, text=True, check=True).stdout.split()
-        build.append([args.host_cc, *args.host_flags, *link_flags, assembly, "-o", binary])
+        build.append([args.host_cc, *args.host_flags, *host_arch.mcc_link_flags(mcc_arch), assembly, "-o", binary])
     for command in build:
         result = subprocess.run([str(part) for part in command], cwd=args.out, capture_output=True, text=True)
         if result.returncode:

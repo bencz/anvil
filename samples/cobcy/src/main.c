@@ -29,38 +29,29 @@ static const struct {
     { "zarch", ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT },
 };
 
-static anvil_abi_t host_abi(void)
+/* The -arch name of the host's target, as its compiler predefines it (the
+ * conditions of MCC's default target), or NULL: cobcy has no form for macOS
+ * and Linux s390x programs (its zarch is the HLASM form for MVS). */
+static const char *host_target(void)
 {
-#if defined(_WIN32) && defined(__x86_64__)
-    return ANVIL_ABI_WIN64;
+#if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
+    return "x86_64_windows";
+#elif defined(__linux__) && defined(__x86_64__) && !defined(__ILP32__)
+    return "x86_64";
+#elif defined(__linux__) && defined(__i386__)
+    return "x86";
+#elif defined(__linux__) && defined(__aarch64__)
+    return "arm64";
+#elif defined(__linux__) && defined(__powerpc64__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    return "ppc64le";
+#elif defined(__linux__) && defined(__powerpc64__) && (!defined(_CALL_ELF) || _CALL_ELF == 1)
+    return "ppc64";
+#elif defined(__linux__) && defined(__powerpc__) && !defined(__powerpc64__)
+    return "ppc32";
+#elif defined(__linux__) && defined(__m68k__)
+    return "m68k";
 #else
-    return ANVIL_ABI_DEFAULT;
-#endif
-}
-
-/* The host's target, as its compiler predefines it; none on macOS and on
- * Linux s390x, whose programs cobcy has no form for (its zarch is the
- * HLASM form for MVS). */
-static anvil_arch_t host_architecture(void)
-{
-#if defined(__APPLE__) || defined(__s390x__)
-    return ANVIL_ARCH_NONE;
-#elif defined(__aarch64__)
-    return ANVIL_ARCH_ARM64;
-#elif defined(__powerpc64__) && defined(__LITTLE_ENDIAN__)
-    return ANVIL_ARCH_PPC64LE;
-#elif defined(__powerpc64__)
-    return ANVIL_ARCH_PPC64;
-#elif defined(__powerpc__)
-    return ANVIL_ARCH_PPC32;
-#elif defined(__i386__)
-    return ANVIL_ARCH_X86;
-#elif defined(__x86_64__)
-    return ANVIL_ARCH_X86_64;
-#elif defined(__m68k__)
-    return ANVIL_ARCH_M68K;
-#else
-    return ANVIL_ARCH_NONE;
+    return NULL;
 #endif
 }
 
@@ -71,6 +62,7 @@ static void print_usage(FILE *out)
                  "  -o <file>             output assembly (default: the source name with .s)\n"
                  "  -arch=<arch>          target: x86_64, x86_64_windows, x86, arm64, ppc32, ppc64,\n"
                  "                        ppc64le, m68k, s370, s370_xa, s390, zarch (default: the host)\n"
+                 "  -print-arch           print the target's -arch name (without -arch: the host's) and exit\n"
                  "  -mcpu=<cpu>[+<feature>|+no<feature>...]\n"
                  "                        CPU model of the target and feature changes (default: the target's)\n"
                  "  -O0 -O1 -O2 -O3       optimization level (default: -O0)\n"
@@ -108,6 +100,15 @@ static bool valid_compile_time(const char *text)
     return !*text && cob_valid_date(fields[0], fields[1], fields[2]) && fields[3] <= 23 && fields[4] <= 59 && fields[5] <= 59;
 }
 
+static const char *architecture_name(void)
+{
+    for (size_t i = 0; i < sizeof architectures / sizeof architectures[0]; i++) {
+        if (architectures[i].arch == cobcy_options.arch && architectures[i].abi == cobcy_options.abi)
+            return architectures[i].name;
+    }
+    return NULL;
+}
+
 static bool parse_architecture(const char *name)
 {
     for (size_t i = 0; i < sizeof architectures / sizeof architectures[0]; i++) {
@@ -129,8 +130,10 @@ static void add_copy_path(const char *path)
 
 static bool parse_arguments(int argc, char **argv)
 {
-    cobcy_options.arch = host_architecture();
-    cobcy_options.abi = host_abi();
+    bool print_arch = false;
+    cobcy_options.arch = ANVIL_ARCH_NONE;
+    if (host_target() && !parse_architecture(host_target()))
+        return false;
     for (int i = 1; i < argc; i++) {
         const char *arg = argv[i];
         if (strcmp(arg, "-o") == 0 && i + 1 < argc)
@@ -192,6 +195,8 @@ static bool parse_arguments(int argc, char **argv)
             }
             cobcy_options.screen_driver = drivers[d].driver;
         }
+        else if (strcmp(arg, "-print-arch") == 0)
+            print_arch = true;
         else if (strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0) {
             print_usage(stdout);
             exit(EXIT_SUCCESS);
@@ -205,12 +210,16 @@ static bool parse_arguments(int argc, char **argv)
             return false;
         }
     }
-    if (!cobcy_options.source) {
-        print_usage(stderr);
+    if (cobcy_options.arch == ANVIL_ARCH_NONE) {
+        fprintf(stderr, "cobcy: no target for this host: give -arch=\n");
         return false;
     }
-    if (cobcy_options.arch == ANVIL_ARCH_NONE) {
-        fprintf(stderr, "cobcy: unknown host architecture: give -arch=\n");
+    if (print_arch) {
+        printf("%s\n", architecture_name());
+        exit(EXIT_SUCCESS);
+    }
+    if (!cobcy_options.source) {
+        print_usage(stderr);
         return false;
     }
     /* Windows has no spool directory or print command every system has: the spool is kept in the current one. */

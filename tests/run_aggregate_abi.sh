@@ -135,15 +135,16 @@ gnu_emulated() {    # target triple qemu-name qemu-model soft-float gcc-flags...
 }
 
 for opt in "" -O2; do
-    if [ "$host_arch" = x86_64 ]; then
-        native x86_64
-        native i386 -m32
-        # The x87 unit: the i486's doubles live there.
-        native i386-i486 -m32
-    elif [ -n "$host_runtime_target" ]; then
+    # The host runs its own target and, on x86-64, i386 natively (tests/host_arch.sh, host_runs).
+    if [ -n "$host_runtime_target" ]; then
         native "$host_runtime_target"
     else
         echo "aggregate ABI host: skipped (no ANVIL target for this host)"
+    fi
+    if x86_flags=$(host_runs x86); then
+        [ "$host_arch" = x86 ] || native i386 $x86_flags
+        # The x87 unit: the i486's doubles live there.
+        native i386-i486 $x86_flags
     fi
     emulated aarch64 aarch64-linux-gnu aarch64 "$lld"
     emulated ppc32 powerpc-linux-gnu ppc "$lld"

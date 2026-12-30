@@ -7,7 +7,9 @@
 # (strlen, memset) measures that library, not code generation.
 #
 # The host's architecture (tests/host_arch.sh, the default --arch) runs on
-# the host and reports milliseconds, and so does x86 on an x86-64 host.
+# the host and reports milliseconds, and so does x86 on an x86-64 host
+# (host_runs).  The kernels take the reference compiler's relocation model
+# (position-independent when it predefines __PIE__).
 # The others of arm64, ppc64, ppc64le, ppc32, s390x (z/Architecture under
 # the Linux ELF ABI) and m68k run under qemu-user (freestanding, qemu/) on
 # reduced workloads (BENCH_SMALL) and report dynamic instruction counts.  m68k compares with
@@ -79,11 +81,12 @@ case "$ARCH" in
     ""|arm64_macos|x86_64_windows) echo "no Linux target of the kernels for this host${ARCH:+ ($ARCH)}: name one with --arch" >&2; exit 2 ;;
     *) echo "unknown --arch=$ARCH" >&2; exit 2 ;;
 esac
-# The host's own architecture runs on the host, hosted, with the native
-# compiler's defaults; x86 and x86-64 have no emulated form here.
-if [ "$MODE" = count ] && [ "$ARCH" = "$host_arch" ]; then
-    MODE=time; TARGET_CFLAGS=""; QEMU=""; LD=""; UNRUNNABLE=""
-elif [ "$MODE" = time ] && [ "$ARCH" != "$host_arch" ] && ! { [ "$ARCH" = x86 ] && [ "$host_arch" = x86_64 ]; }; then
+# What the host runs (tests/host_arch.sh, host_runs) runs on the host,
+# hosted, with the native compiler's defaults; x86 and x86-64 have no
+# emulated form here.
+if RUN_CFLAGS=$(host_runs "$ARCH"); then
+    MODE=time; TARGET_CFLAGS="$RUN_CFLAGS"; QEMU=""; LD=""; UNRUNNABLE=""
+elif [ "$MODE" = time ]; then
     echo "--arch=$ARCH does not run on this host (${host_arch:-no ANVIL target})" >&2; exit 2
 fi
 CC="${CC:-clang}"
@@ -206,6 +209,11 @@ fi
 
 GEN_FLAGS=(--arch="$ARCH" "$OPT")
 [ -n "$MODEL" ] && GEN_FLAGS+=(--cpu="$MODEL")
+# The kernels take the reference's relocation model: position-independent
+# code when the reference compiler makes it by default.
+if "$CC" $TARGET_CFLAGS "${REF_FLAGS[@]}" -dM -E -x c /dev/null 2>/dev/null | grep -q '^#define __PIE__ '; then
+    GEN_FLAGS+=(--pie)
+fi
 REPORT=$MODE
 [ "$HOST_INSNS" = 1 ] && REPORT=count
 if [ "$REPORT" = time ]; then

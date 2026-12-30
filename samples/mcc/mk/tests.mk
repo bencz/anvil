@@ -175,11 +175,22 @@ test-driver: $(TARGET)
 		echo "  -fdisable-pass=inline: no effect"; exit 1; fi; \
 	echo "  -fdisable-pass=inline: OK"
 	@host=$$(bash -c 'source ../../tests/host_arch.sh && echo "$$host_arch"'); \
-	if [ -n "$$host" ] && [ "$$(./$(TARGET) -dumpmachine)" != "$$host" ]; then \
-		echo "  -dumpmachine: '$$(./$(TARGET) -dumpmachine)', the host is '$$host'"; exit 1; fi; \
+	if [ -n "$$host" ] && [ "$$(./$(TARGET) -print-arch)" != "$$host" ]; then \
+		echo "  -print-arch: '$$(./$(TARGET) -print-arch)', the host is '$$host'"; exit 1; fi; \
+	if [ -z "$$host" ] && ./$(TARGET) -print-arch > /dev/null 2>&1; then \
+		echo "  -print-arch: a default target on a host tests/host_arch.sh has none for"; exit 1; fi; \
 	for arch in x86 x86_64 x86_64_windows arm64 arm64_macos ppc32 ppc64 ppc64le s390x m68k zarch s390 s370 s370_xa; do \
-		if [ "$$(./$(TARGET) -arch=$$arch -dumpmachine)" != "$$arch" ]; then echo "  -arch=$$arch -dumpmachine: wrong name"; exit 1; fi; \
-	done; echo "  -dumpmachine (the host's target without -arch): OK"
+		if [ "$$(./$(TARGET) -arch=$$arch -print-arch)" != "$$arch" ]; then echo "  -arch=$$arch -print-arch: wrong name"; exit 1; fi; \
+	done; echo "  -print-arch (the host's target without -arch, '$$host'): OK"
+	@# MCC built for a host it has no target for: no default; -arch= still works.
+	@if [ "$(HOST_PLATFORM)" = posix ]; then \
+	$(CC) $(CFLAGS) -U__linux__ -U__APPLE__ -c $(SRCDIR)/platform/posix/host.c -o $(OBJDIR)/host_none.o && \
+	$(CC) $(OBJDIR)/host_none.o $(filter-out $(HOST_OBJECT),$(ALL_OBJS)) -o $(OBJDIR)/mcc-no-host $(LDFLAGS) $(LDLIBS) || exit 1; \
+	if $(OBJDIR)/mcc-no-host -o $(OBJDIR)/driver_no_host.s $(TESTDIR)/driver/disable_pass_inline.c 2> $(OBJDIR)/driver.err || \
+	   ! grep -q "no target for this host" $(OBJDIR)/driver.err; then echo "  no host target: FALSE GREEN"; exit 1; fi; \
+	if [ "$$($(OBJDIR)/mcc-no-host -arch=arm64 -print-arch)" != arm64 ]; then echo "  no host target, -arch=arm64: wrong target"; exit 1; fi; \
+	echo "  no host target: REJECTED without -arch; -arch=arm64 still selects its target"; \
+	else echo "  no host target: skipped (the check rebuilds the POSIX host layer)"; fi
 
 test-branch-hints: $(TARGET)
 	@mkdir -p $(OBJDIR)

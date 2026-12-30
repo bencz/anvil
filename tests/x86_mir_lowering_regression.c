@@ -124,7 +124,7 @@ static void test_cdecl_stack_args_add_ret(void)
                     check_contains(asm_text, "\tret\n",
                                    "function should emit a return");
                     assemble_check(asm_text,
-                                   "integer add asm should assemble with as --32");
+                                   "integer add asm should assemble as i386");
                     free(asm_text);
                 }
                 anvil_mir_func_destroy(mir);
@@ -385,7 +385,7 @@ static void test_regalloc_spill_forcing(void)
                 CHECK(anvil_x86_emit_mir(mir, &asm_text, &asm_len),
                       "spill-forcing MIR should emit assembly");
                 assemble_check(asm_text,
-                               "spill-forcing asm should assemble with as --32");
+                               "spill-forcing asm should assemble as i386");
                 free(asm_text);
                 anvil_mir_func_destroy(mir);
             }
@@ -440,7 +440,7 @@ static void test_sub_spilled_operands_stay_distinct(void)
                 check_contains(asm_text, "\tsubl ",
                                "spilled sub should still emit a subl");
                 assemble_check(asm_text,
-                               "spilled sub asm should assemble with as --32");
+                               "spilled sub asm should assemble as i386");
                 static const char driver[] =
                     "extern int sub_spiller(int, int, int);\n"
                     "int main(void){\n"
@@ -619,7 +619,7 @@ static void test_fp_add_returns_via_st0(void)
                 check_contains(asm_text, "fldl",
                                "FP return should bridge through x87 ST0");
                 assemble_check(asm_text,
-                               "FP add asm should assemble with as --32");
+                               "FP add asm should assemble as i386");
                 free(asm_text);
             }
         }
@@ -672,7 +672,7 @@ static void test_i64_pair_load_store_cmp(void)
                 CHECK(anvil_x86_emit_mir(mir, &asm_text, &asm_len),
                       "i64 pair MIR should emit assembly");
                 assemble_check(asm_text,
-                               "i64 pair asm should assemble with as --32");
+                               "i64 pair asm should assemble as i386");
                 free(asm_text);
                 anvil_mir_func_destroy(mir);
             }
@@ -715,7 +715,7 @@ static void test_i64_load_store_pair_offsets(void)
                 check_contains(asm_text, "4(%",
                                "i64 load/store should access hi half at +4");
                 assemble_check(asm_text,
-                               "i64 load/store asm should assemble with as --32");
+                               "i64 load/store asm should assemble as i386");
                 free(asm_text);
             }
         }
@@ -777,7 +777,7 @@ static void test_assemble_control_and_memory(void)
             check_contains(asm_text, "g_counter",
                            "global reference should appear in assembly");
             assemble_check(asm_text,
-                           "control/mem asm should assemble with as --32");
+                           "control/mem asm should assemble as i386");
             free(asm_text);
         }
     }
@@ -937,7 +937,7 @@ static void test_module_unwind_and_stack_directives(void)
                   "ELF functions carry DWARF CFI; COFF ones do not");
             CHECK((strstr(text, ".note.GNU-stack") != NULL) == elf, "ELF modules mark the stack non-executable");
             if (elf)
-                assemble_check(text, "CFI module should assemble with as --32");
+                assemble_check(text, "CFI module should assemble as i386");
             free(text);
         }
         anvil_module_destroy(mod);
@@ -970,7 +970,7 @@ static void test_constant_and_common_globals_use_their_sections(void)
         CHECK(rodata && strstr(rodata, "ro_table:"), "a constant without relocations goes to .rodata");
         CHECK(relro && strstr(relro, "ro_pointer:"), "a constant holding an address goes to .data.rel.ro");
         check_contains(text, ".comm tentative, 4, 4", "an uninitialized COMMON global is a .comm symbol");
-        assemble_check(text, "section module should assemble with as --32");
+        assemble_check(text, "section module should assemble as i386");
         free(text);
     }
     anvil_module_destroy(mod);
@@ -1017,7 +1017,7 @@ static void test_setcc_boolean_in_esi_edi(void)
                 CHECK(strstr(asm_text, "\tjg ") != NULL || strstr(asm_text, "\tjle ") != NULL,
                       "the compare must branch on its flags");
                 assemble_check(asm_text,
-                               "setcc-derived boolean asm should assemble with as --32");
+                               "setcc-derived boolean asm should assemble as i386");
                 free(asm_text);
             }
         }
@@ -1056,7 +1056,7 @@ static void test_byte_compare_fixed_eax_result_survives_scratch_restore(void)
     if (text) {
         CHECK(strstr(text, "\tcmpb $1, %bl\n") != NULL && strstr(text, "\tsetg %al\n") != NULL,
               "the byte compare must use the byte registers directly and set EAX's byte");
-        assemble_check(text, "fixed-EAX byte compare should assemble with as --32");
+        assemble_check(text, "fixed-EAX byte compare should assemble as i386");
         free(text);
     }
     anvil_mir_func_destroy(mir);
@@ -1265,7 +1265,7 @@ static void test_i8_byte_ops_no_high_byte_regs(void)
                 CHECK(strstr(asm_text, "%bpl") == NULL,
                       "i8 ops must not produce %bpl");
                 assemble_check(asm_text,
-                               "i8 byte-op asm should assemble with as --32");
+                               "i8 byte-op asm should assemble as i386");
                 free(asm_text);
             }
         }

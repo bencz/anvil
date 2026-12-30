@@ -183,7 +183,9 @@ static int have_m32(void)
 }
 
 /* Assembles `asm_text` (`as_flag`), links it with the C `driver` (`cc_flag`)
- * and runs the program: its exit status. */
+ * and runs the program: its exit status.  The tests' code has ANVIL's default
+ * relocation model, static on these targets, so the program is a
+ * position-dependent executable whatever the compiler's default. */
 static int run_x86(const char *asm_text, const char *driver, const char *as_flag, const char *cc_flag)
 {
     char as_src[] = "/tmp/anvil_x86_run_XXXXXX";
@@ -221,7 +223,7 @@ static int run_x86(const char *asm_text, const char *driver, const char *as_flag
     char cmd[1024];
     snprintf(cmd, sizeof(cmd),
              "as %s %s -o %s.o 2>/dev/null && "
-             "gcc %s -x c %s -x none %s.o -o %s.bin -lm 2>/dev/null && "
+             "gcc %s -no-pie -x c %s -x none %s.o -o %s.bin -lm 2>/dev/null && "
              "%s.bin",
              as_flag, as_src, as_src, cc_flag, drv_src, as_src, as_src, as_src);
     int rc = system(cmd);
@@ -238,11 +240,20 @@ static int run_x86(const char *asm_text, const char *driver, const char *as_flag
 }
 #endif
 
+/* A text that is missing (its code generation failed) fails the check. */
+static int no_text(const char *msg)
+{
+    fprintf(stderr, "%s: no text to run\n", msg);
+    return 1;
+}
+
+/* The rule of host_runs in tests/host_arch.sh: an x86 or x86-64 host runs
+ * i386 programs (-m32). */
 static int run_i386(const char *asm_text, const char *driver, const char *msg)
 {
-#if defined(ANVIL_TEST_HOST_X86_64) || defined(ANVIL_TEST_HOST_X86)
     if (!asm_text)
-        return -1;
+        return no_text(msg);
+#if defined(ANVIL_TEST_HOST_X86_64) || defined(ANVIL_TEST_HOST_X86)
     if (!have_m32())
     {
         fprintf(stderr, "[skip] %s (no 32-bit toolchain)\n", msg);
@@ -250,7 +261,6 @@ static int run_i386(const char *asm_text, const char *driver, const char *msg)
     }
     return run_x86(asm_text, driver, "--32", "-m32");
 #else
-    (void)asm_text;
     (void)driver;
     fprintf(stderr, "[skip] %s (not an x86 Linux host)\n", msg);
     return -1;
@@ -259,13 +269,12 @@ static int run_i386(const char *asm_text, const char *driver, const char *msg)
 
 static int run_x86_64(const char *asm_text, const char *driver, const char *msg)
 {
+    if (!asm_text)
+        return no_text(msg);
 #if defined(ANVIL_TEST_HOST_X86_64)
     (void)msg;
-    if (!asm_text)
-        return -1;
     return run_x86(asm_text, driver, "--64", "-m64");
 #else
-    (void)asm_text;
     (void)driver;
     fprintf(stderr, "[skip] %s (not an x86-64 Linux host)\n", msg);
     return -1;

@@ -4,9 +4,6 @@
 # This file contains targets for running code generation tests.
 # Tests are organized to run through ALL test directories.
 
-# The C compiler's flags that link MCC's code for its default target, the
-# host's (tests/host_arch.sh, mcc_link_flags).
-MCC_HOST_LINK_FLAGS := $(shell bash -c '. ../../tests/host_arch.sh && mcc_link_flags "$$host_arch" ""')
 
 # Output directory for generated assembly
 TEST_OUTPUT_DIR = tests/output
@@ -145,7 +142,7 @@ test-codegen-multifile: $(TARGET) | $(TEST_OUTPUT_DIR)
 	@for f in main_test math_funcs utils; do \
 		./$(TARGET) -std=c99 -I includes -o $(TEST_OUTPUT_DIR)/multi_file_$$f.s $(TESTDIR)/multi_file/$$f.c 2>/dev/null || { echo "FAILED ($$f)"; exit 1; }; \
 	done; \
-	gcc $(MCC_HOST_LINK_FLAGS) $(TEST_OUTPUT_DIR)/multi_file_main_test.s $(TEST_OUTPUT_DIR)/multi_file_math_funcs.s $(TEST_OUTPUT_DIR)/multi_file_utils.s \
+	gcc $(TEST_OUTPUT_DIR)/multi_file_main_test.s $(TEST_OUTPUT_DIR)/multi_file_math_funcs.s $(TEST_OUTPUT_DIR)/multi_file_utils.s \
 		-o $(TEST_OUTPUT_DIR)/multi_file 2>/dev/null || { echo "LINK FAILED"; exit 1; }; \
 	$(TEST_OUTPUT_DIR)/multi_file; status=$$?; \
 	if [ $$status -eq 170 ]; then echo "OK"; else echo "WRONG EXIT STATUS: $$status"; exit 1; fi
@@ -247,7 +244,7 @@ test-run: $(TARGET) | $(TEST_OUTPUT_DIR)
 		printf "  %-50s " "tests/hello.c"; \
 		if ./$(TARGET) -std=c99 -I includes -o $(TEST_OUTPUT_DIR)/hello.s $(TESTDIR)/hello.c 2>/dev/null && \
 		   gcc -c $(TEST_OUTPUT_DIR)/hello.s -o $(TEST_OUTPUT_DIR)/hello.o 2>/dev/null && \
-		   gcc $(MCC_HOST_LINK_FLAGS) $(TEST_OUTPUT_DIR)/hello.o -o $(TEST_OUTPUT_DIR)/hello 2>/dev/null; then \
+		   gcc $(TEST_OUTPUT_DIR)/hello.o -o $(TEST_OUTPUT_DIR)/hello 2>/dev/null; then \
 			output=$$($(TEST_OUTPUT_DIR)/hello 2>&1); \
 			if echo "$$output" | grep -q "Hello"; then \
 				echo "OK (output: $$output)"; \

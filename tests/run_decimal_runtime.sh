@@ -157,15 +157,16 @@ windows() {
 }
 
 run_all() {
-    if [ "$host_arch" = x86_64 ]; then
-        native x86_64
-        native i386 -m32
-        windows
-    elif [ -n "$host_runtime_target" ]; then
+    # The host runs its own target and, on x86-64, i386 natively (tests/host_arch.sh, host_runs).
+    if [ -n "$host_runtime_target" ]; then
         native "$host_runtime_target"
     else
         echo "decimal host ${level:--O0}: skipped (no ANVIL target for this host)"
     fi
+    if [ "$host_arch" != x86 ] && x86_flags=$(host_runs x86); then
+        native i386 $x86_flags
+    fi
+    [ "$host_arch" = x86_64 ] && windows
     emulated aarch64 aarch64-linux-gnu aarch64 "$lld"
     emulated ppc32 powerpc-linux-gnu ppc "$lld"
     # ld.lld does not link the ELFv1 ABI.

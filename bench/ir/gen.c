@@ -27,7 +27,8 @@ static const struct {
 
 static int usage(void)
 {
-    fprintf(stderr, "usage: anvil-bench-gen KERNEL OUT.s [--arch=NAME] [--cpu=NAME[+feature|+nofeature...]] [-O0|-O1|-O2|-O3] [--ir] [--mir]\n"
+    fprintf(stderr, "usage: anvil-bench-gen KERNEL OUT.s [--arch=NAME] [--cpu=NAME[+feature|+nofeature...]] [-O0|-O1|-O2|-O3] [--pie] [--ir] [--mir]\n"
+                    "--pie emits position-independent code for an executable (the target's form, when it has one),\n"
                     "--ir prints the optimized IR, --mir each function's MachineIR after allocation, to stderr\nkernels:");
     for (size_t i = 0; i < bench_num_kernels; i++)
         fprintf(stderr, " %s", bench_kernels[i].name);
@@ -49,7 +50,7 @@ int main(int argc, char **argv)
     anvil_arch_t arch = ANVIL_ARCH_X86_64;
     anvil_abi_t abi = ANVIL_ABI_SYSV;
     const char *cpu_name = NULL;
-    bool dump_ir = false, dump_mir = false;
+    bool dump_ir = false, dump_mir = false, pie = false;
     anvil_opt_level_t level = ANVIL_OPT_STANDARD;
     for (int i = 3; i < argc; i++) {
         bool known = false;
@@ -61,6 +62,10 @@ int main(int argc, char **argv)
             }
         if (strcmp(argv[i], "--ir") == 0) {
             dump_ir = true;
+            known = true;
+        }
+        if (strcmp(argv[i], "--pie") == 0) {
+            pie = true;
             known = true;
         }
         if (strcmp(argv[i], "--mir") == 0) {
@@ -89,6 +94,10 @@ int main(int argc, char **argv)
     if (cpu_name && anvil_ctx_set_cpu_by_name(ctx, cpu_name) != ANVIL_OK) {
         fprintf(stderr, "%s\n", anvil_ctx_get_error(ctx));
         return 1;
+    }
+    if (pie && anvil_ctx_set_reloc_model(ctx, ANVIL_RELOC_PIE) != ANVIL_OK) {
+        fprintf(stderr, "note: %s; the kernel is position dependent\n", anvil_ctx_get_error(ctx));
+        anvil_ctx_clear_error(ctx);
     }
     anvil_ctx_set_opt_level(ctx, level);
     if (dump_mir)

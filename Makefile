@@ -481,10 +481,10 @@ GDB_QEMU_TARGETS = arm64:arm64:aarch64-linux-gnu ppc32:ppc32:powerpc-linux-gnu p
 test-gdb: lib
 	$(MAKE) -C samples/mcc
 	python3 tests/run_gdb.py --mcc samples/mcc/mcc
-	if [ "$$(samples/mcc/mcc -dumpmachine)" = x86_64 ]; then python3 tests/run_gdb.py --arch=x86 --mcc samples/mcc/mcc; fi
-	$(if $(SYSROOTS),host=$$(samples/mcc/mcc -dumpmachine); for target in $(GDB_QEMU_TARGETS); do \
+	if bash -c '. tests/host_arch.sh && [ "$$host_arch" != x86 ] && host_runs x86' > /dev/null; then python3 tests/run_gdb.py --arch=x86 --mcc samples/mcc/mcc; fi
+	$(if $(SYSROOTS),for target in $(GDB_QEMU_TARGETS); do \
 		arch=$${target%%:*}; triple=$${target##*:}; dir=$${target#*:}; dir=$${dir%%:*}; \
-		[ "$$arch" = "$$host" ] && continue; \
+		bash -c '. tests/host_arch.sh && host_runs "$$0"' $$arch > /dev/null && continue; \
 		python3 tests/run_gdb.py --arch=$$arch --mcc samples/mcc/mcc --sysroot $(abspath $(SYSROOTS))/$$dir/usr/$$triple || exit 1; \
 	done)
 
@@ -499,7 +499,7 @@ $(BUILD_DIR)/tests/decimal_routine_regression: tests/decimal_routine_regression.
 	$(CC) $(CFLAGS) tests/decimal_routine_regression.c runtime/anvil_decimal.c -o $@
 	@echo "Built $@"
 
-$(BUILD_DIR)/tests/%: tests/%.c tests/platform/$(HOST_PLATFORM)/host.c tests/platform/host.h tests/asm_text.h tests/target_name.h $(LIB_PATH)
+$(BUILD_DIR)/tests/%: tests/%.c tests/platform/$(HOST_PLATFORM)/host.c tests/platform/host.h tests/platform/host_target.h tests/asm_text.h tests/target_name.h $(LIB_PATH)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $< tests/platform/$(HOST_PLATFORM)/host.c -o $@ $(LDFLAGS) -lanvil
 	@echo "Built $@"
@@ -1247,7 +1247,7 @@ $(BUILD_DIR)/tests/smalltalk_reflection_primitives_regression: \
 	@echo "Built $@"
 
 $(BUILD_DIR)/tests/smalltalk_reflection_lower_regression: \
-		samples/smalltalk/tests/host_target.h tests/platform/host.h tests/platform/$(HOST_PLATFORM)/host.c \
+		samples/smalltalk/tests/host_target.h tests/platform/host.h tests/platform/host_target.h tests/platform/$(HOST_PLATFORM)/host.c \
 		samples/smalltalk/src/frontend/lexer.c \
 		samples/smalltalk/src/frontend/ast.c \
 		samples/smalltalk/src/frontend/parser.c \
@@ -1298,7 +1298,7 @@ $(BUILD_DIR)/tests/smalltalk_reflection_lower_regression: \
 	@echo "Built $@"
 
 $(BUILD_DIR)/tests/smalltalk_exception_lower_regression: \
-		samples/smalltalk/tests/host_target.h tests/platform/host.h tests/platform/$(HOST_PLATFORM)/host.c \
+		samples/smalltalk/tests/host_target.h tests/platform/host.h tests/platform/host_target.h tests/platform/$(HOST_PLATFORM)/host.c \
 		samples/smalltalk/src/frontend/lexer.c samples/smalltalk/src/frontend/ast.c \
 		samples/smalltalk/src/frontend/parser.c samples/smalltalk/src/frontend/sema.c \
 		samples/smalltalk/src/frontend/class_graph.c samples/smalltalk/src/frontend/selector.c \
@@ -1337,7 +1337,7 @@ $(BUILD_DIR)/tests/smalltalk_exception_lower_regression: \
 	@echo "Built $@"
 
 $(BUILD_DIR)/tests/smalltalk_dnu_lower_regression: \
-		samples/smalltalk/tests/host_target.h tests/platform/host.h tests/platform/$(HOST_PLATFORM)/host.c \
+		samples/smalltalk/tests/host_target.h tests/platform/host.h tests/platform/host_target.h tests/platform/$(HOST_PLATFORM)/host.c \
 		samples/smalltalk/src/frontend/lexer.c samples/smalltalk/src/frontend/ast.c \
 		samples/smalltalk/src/frontend/parser.c samples/smalltalk/src/frontend/sema.c \
 		samples/smalltalk/src/frontend/class_graph.c samples/smalltalk/src/frontend/selector.c \
@@ -1373,7 +1373,8 @@ $(BUILD_DIR)/tests/smalltalk_dnu_lower_regression: \
 		-o $@ $(LDFLAGS) -lanvil -pthread
 	@echo "Built $@"
 
-$(BUILD_DIR)/tests/smalltalk_lower_regression: tests/asm_text.h samples/smalltalk/tests/host_target.h tests/platform/host.h tests/platform/$(HOST_PLATFORM)/host.c \
+$(BUILD_DIR)/tests/smalltalk_lower_regression: tests/asm_text.h samples/smalltalk/tests/host_target.h tests/platform/host.h tests/platform/host_target.h \
+		tests/platform/$(HOST_PLATFORM)/host.c \
 		samples/smalltalk/src/frontend/lexer.c samples/smalltalk/src/frontend/ast.c \
 		samples/smalltalk/src/frontend/parser.c samples/smalltalk/src/frontend/sema.c \
 		samples/smalltalk/src/frontend/class_graph.c samples/smalltalk/src/frontend/selector.c \
@@ -1445,7 +1446,7 @@ $(BUILD_DIR)/tests/smalltalk_lower_regression: tests/asm_text.h samples/smalltal
 	@echo "Built $@"
 
 $(BUILD_DIR)/tests/smalltalk_image_emit_regression: \
-		samples/smalltalk/tests/host_target.h tests/platform/host.h tests/platform/$(HOST_PLATFORM)/host.c \
+		samples/smalltalk/tests/host_target.h tests/platform/host.h tests/platform/host_target.h tests/platform/$(HOST_PLATFORM)/host.c \
 		samples/smalltalk/src/frontend/lexer.c samples/smalltalk/src/frontend/ast.c \
 		samples/smalltalk/src/frontend/parser.c samples/smalltalk/src/frontend/sema.c \
 		samples/smalltalk/src/frontend/source_bundle.c \
@@ -1474,7 +1475,7 @@ $(BUILD_DIR)/tests/smalltalk_image_emit_regression: \
 	@echo "Built $@"
 
 $(BUILD_DIR)/tests/smalltalk_aot_compile_regression: \
-		samples/smalltalk/tests/host_target.h tests/platform/host.h tests/platform/$(HOST_PLATFORM)/host.c \
+		samples/smalltalk/tests/host_target.h tests/platform/host.h tests/platform/host_target.h tests/platform/$(HOST_PLATFORM)/host.c \
 		samples/smalltalk/src/frontend/lexer.c samples/smalltalk/src/frontend/ast.c \
 		samples/smalltalk/src/frontend/parser.c samples/smalltalk/src/frontend/sema.c \
 		samples/smalltalk/src/frontend/source_bundle.c \
@@ -1683,7 +1684,7 @@ $(BUILD_DIR)/tests/smalltalk_application_aot_regression: \
 	@echo "Built $@"
 
 $(BUILD_DIR)/tests/smalltalk_aot_toolchain_regression: \
-		samples/smalltalk/tests/host_target.h tests/platform/host.h tests/platform/$(HOST_PLATFORM)/host.c \
+		samples/smalltalk/tests/host_target.h tests/platform/host.h tests/platform/host_target.h tests/platform/$(HOST_PLATFORM)/host.c \
 		samples/smalltalk/src/compiler/artifact_bundle.c \
 		samples/smalltalk/src/product/aot_toolchain.c \
 		samples/smalltalk/tests/aot_toolchain_test.c \
@@ -1700,7 +1701,7 @@ $(BUILD_DIR)/tests/smalltalk_aot_toolchain_regression: \
 	@echo "Built $@"
 
 $(BUILD_DIR)/tests/smalltalk_application_samples_regression: \
-		samples/smalltalk/tests/host_target.h tests/platform/host.h tests/platform/$(HOST_PLATFORM)/host.c \
+		samples/smalltalk/tests/host_target.h tests/platform/host.h tests/platform/host_target.h tests/platform/$(HOST_PLATFORM)/host.c \
 		$(BUILD_DIR)/samples/smalltalk/st-aotc \
 		$(BUILD_DIR)/samples/smalltalk/st-aot-link \
 		samples/smalltalk/src/compiler/artifact_bundle.c \
@@ -1851,7 +1852,7 @@ smalltalk-app: smalltalk-aotc smalltalk-aot-link smalltalk-runtime
 	@echo "Executable: $(abspath $(ST_APP_OUTPUT_DIR))/$(ST_APP_NAME)/native/host/$(ST_APP_NAME)"
 
 $(BUILD_DIR)/tests/smalltalk_dispatch_regression: \
-		samples/smalltalk/tests/host_target.h tests/platform/host.h tests/platform/$(HOST_PLATFORM)/host.c \
+		samples/smalltalk/tests/host_target.h tests/platform/host.h tests/platform/host_target.h tests/platform/$(HOST_PLATFORM)/host.c \
 		samples/smalltalk/src/compiler/dispatch.c \
 		samples/smalltalk/tests/dispatch_test.c \
 		samples/smalltalk/include/st_dispatch.h \

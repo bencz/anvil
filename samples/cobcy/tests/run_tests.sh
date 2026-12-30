@@ -49,11 +49,13 @@ SAMPLE="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT="$(cd "$SAMPLE/../.." && pwd)"
 COBCY="$SAMPLE/cobcy"
 source "$ROOT/tests/host_arch.sh"
-# cobcy has no form for macOS and Linux s390x programs (its zarch is HLASM).
-case "$host_arch" in
-    arm64_macos|s390x) ARCH="" ;;
-    *) ARCH="$host_arch" ;;
-esac
+# cobcy's default target, the host's when cobcy has a form for its programs.
+COBCY_DEFAULT=$("$COBCY" -print-arch 2> /dev/null) || COBCY_DEFAULT=""
+if [ -n "$COBCY_DEFAULT" ] && [ "$COBCY_DEFAULT" != "$host_arch" ]; then
+    echo "cobcy's default target ($COBCY_DEFAULT) is not the host's (${host_arch:-none}, tests/host_arch.sh)" >&2
+    exit 1
+fi
+ARCH="$COBCY_DEFAULT"
 CPU_FLAGS=()
 OPTS=(-O0)
 CC=clang
@@ -108,11 +110,11 @@ case "$ARCH" in
     "") echo "no cobcy target for this host: name one with --arch" >&2; exit 2 ;;
     *) echo "unknown --arch=$ARCH" >&2; exit 2 ;;
 esac
-# The host's architecture runs on the host with the native compiler's
-# defaults; x86 and x86-64 have no emulated form here.
-if [ "$MODE" = qemu ] && [ "$ARCH" = "$host_arch" ]; then
-    MODE=host; TARGET_CFLAGS=(); QEMU=""; LINK_FLAGS=(); TARGET_CC=""
-elif [ "$MODE" = host ] && [ "$ARCH" != "$host_arch" ] && ! { [ "$ARCH" = x86 ] && [ "$host_arch" = x86_64 ]; }; then
+# What the host runs (tests/host_arch.sh, host_runs) runs on the host with
+# the native compiler; x86 and x86-64 have no emulated form here.
+if { [ "$MODE" = qemu ] || [ "$MODE" = host ]; } && RUN_CFLAGS=$(host_runs "$ARCH"); then
+    MODE=host; read -r -a TARGET_CFLAGS <<< "$RUN_CFLAGS"; QEMU=""; LINK_FLAGS=(); TARGET_CC=""
+elif [ "$MODE" = host ]; then
     MODE=assemble
     case "$ARCH" in
         x86_64) TARGET_CFLAGS=(--target=x86_64-linux-gnu) ;;
@@ -481,7 +483,7 @@ else
     fail "compile-time: $compile_time_failure"
 fi
 
-if [ "$ARCH" = "$host_arch" ]; then
+if [ -n "$ARCH" ] && [ "$ARCH" = "$COBCY_DEFAULT" ]; then
     for cob in "$SAMPLE"/tests/unsupported/*.cob; do
         name=$(basename "$cob" .cob)
         "$COBCY" -o "$OUT/$name.s" "$cob" > "$OUT/$name.log" 2>&1

@@ -163,10 +163,10 @@ if ! "$CC" -std=c99 -I"$MCC_DIR/include" -I"$MCC_DIR/../../include" \
 fi
 rm -f "$TARGET_UNIT"
 
-# Target: MCC's default, the host it was built for (mcc -dumpmachine).
+# Target: MCC's default, the host it was built for (mcc -print-arch).
 # --arch selects another one the host can run, with --target-cflags for the
 # reference compiler and the link step.
-if [ -z "$MCC_ARCH" ] && ! MCC_ARCH=$("$MCC" -dumpmachine); then
+if [ -z "$MCC_ARCH" ] && ! MCC_ARCH=$("$MCC" -print-arch); then
     echo "Error: MCC has no target for this host: name one with --arch"
     exit 1
 fi

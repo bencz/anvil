@@ -9,6 +9,10 @@ import os
 import shlex
 from pathlib import Path
 import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import host_arch  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,19 +39,15 @@ def main():
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     # MCC's default target is the host it was built for.
-    target = args.arch or subprocess.run([str(args.mcc.resolve()), "-dumpmachine"], capture_output=True, text=True).stdout.strip()
+    target = args.arch or subprocess.run([str(args.mcc.resolve()), "-print-arch"], capture_output=True, text=True).stdout.strip()
     if not target:
         parser.error("MCC has no target for this host: name one with --arch")
     target_flags = shlex.split(args.target_cflags)
     runner = shlex.split(args.runner)
     if os.name == "nt":
         link_flags = ["-Xlinker", "legacy_stdio_definitions.lib"]
-    elif target_flags:
-        link_flags = []
     else:
-        # How MCC's code links (tests/host_arch.sh).
-        link_flags = subprocess.run(["bash", "-c", '. tests/host_arch.sh && mcc_link_flags "$1" ""', "-", target], cwd=ROOT,
-                                    capture_output=True, text=True, check=True).stdout.split()
+        link_flags = host_arch.mcc_link_flags(target)
     sources = ROOT / "tests/abi"
     native = {}
     results = []

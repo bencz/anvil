@@ -29,6 +29,7 @@ static bool current_directory(char *buffer, size_t size)
 
 const mcc_host_ops_t mcc_host = {
     .default_target = HOST_TARGET,
+    .default_reloc_model = ANVIL_RELOC_DEFAULT,
     .last_path_separator = last_path_separator,
     .current_directory = current_directory,
 };

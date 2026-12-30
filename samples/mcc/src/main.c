@@ -62,7 +62,7 @@ static void print_usage(const char *prog)
     printf("  -Wextra           Enable extra warnings\n");
     printf("  -Werror           Treat warnings as errors\n");
     printf("  -v                Verbose output\n");
-    printf("  -dumpmachine      Print the target's -arch name (without -arch: the host's) and exit\n");
+    printf("  -print-arch       Print the target's -arch name (without -arch: the host's) and exit\n");
     printf("  --version         Print version\n");
     printf("  --help            Print this help\n");
     printf("\nMultiple input files are compiled into a single output.\n");
@@ -653,7 +653,7 @@ int main(int argc, char **argv)
     size_t num_input_files = 0;
     size_t cap_input_files = 0;
 
-    bool dump_machine = false;
+    bool print_arch = false;
 
     /* Parse arguments */
     for (int i = 1; i < argc; i++) {
@@ -909,8 +909,8 @@ int main(int argc, char **argv)
             continue;
         }
 
-        if (strcmp(arg, "-dumpmachine") == 0) {
-            dump_machine = true;
+        if (strcmp(arg, "-print-arch") == 0) {
+            print_arch = true;
             continue;
         }
         
@@ -934,7 +934,10 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    if (dump_machine) {
+    if (opts.arch == mcc_host.default_target)
+        opts.host_reloc_model = mcc_host.default_reloc_model;
+
+    if (print_arch) {
         printf("%s\n", mcc_arch_name(opts.arch));
         free(include_paths); free(defines); free(input_files);
         return 0;
