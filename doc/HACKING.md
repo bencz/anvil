@@ -407,8 +407,9 @@ There are four complementary kinds of tests.
 **The host.** No suite assumes an x86-64 host. What runs generated code on the
 machine builds it for the host's target. One set of conditions on the compiler's
 predefined macros names that target, `tests/platform/host_target.h`: an ELF
-target is a Linux one (x32, AArch64 ILP32 and big-endian ELFv2 PowerPC 64 are none), ARM64
-macOS is `arm64_macos` and Windows x64 `x86_64_windows`. The C programs include
+target is a Linux one (x32, AArch64 ILP32, big-endian AArch64, little-endian
+32-bit PowerPC and big-endian ELFv2 PowerPC 64 are none), ARM64 macOS is
+`arm64_macos` and Windows x64 `x86_64_windows`. The C programs include
 it (`tests/platform/host.h`, `ANVIL_TEST_HOST_ARCH`, which
 `samples/smalltalk/tests/host_target.h` also reads); `tests/host_arch.sh`
 preprocesses it with the host's C compiler (`cc`, else `gcc` or `clang`), so the
@@ -416,7 +417,12 @@ scripts know the same host (`host_arch`, the name of MCC, cobcy and
 `bench/ir/run.sh`, and `host_runtime_target`, the runtime generators' of
 `tests/target_name.h`); MCC's and cobcy's default `-arch` follow the same
 conditions, and `mcc -print-arch` and `cobcy -print-arch` print it (the MCC
-driver test compares them). `host_runs ARCH` succeeds when the host runs ARCH's
+driver test and cobcy's corpus compare them on the current host;
+`tests/check_host_conditions.py`, run by `make tests`, preprocesses the three
+copies with `clang --target=TRIPLE` for every listed host, skipping a triple
+clang lacks). `host_native_runtimes` lists the runtime generators' targets
+the host runs natively, the host's own and i386 on an x86-64 host, for the
+runtime scripts. `host_runs ARCH` succeeds when the host runs ARCH's
 programs natively and prints the C compiler's flags for them (the host's target,
 and i386 with `-m32` on an x86-64 host, the rule of `run_i386`);
 `tests/host_arch.py` gives the Python harnesses the same functions. Without a
@@ -435,10 +441,17 @@ and MCC's where `mcc_link_flags MCC FLAGS` finds it static by asking MCC
 (`-print-reloc-model`: `-fno-pic` or `-fno-pie`, another target, as i386 on an
 x86-64 host, or a backend without position-independent code, SystemZ and
 m68k, R423); `bench/ir` and the MCC bench build their references with
-`-fno-pie` where the measured code is static, and link both programs alike.
-Some tests that link ANVIL's static code on an x86 Linux host write the same
-`-no-pie` in their own commands (`run_x86` in `tests/platform/posix/host.c`,
-`call_reloc_core_regression`, the Smalltalk lowering tests). The runtime scripts (`tests/run_aggregate_abi.sh`,
+`-fno-pie` where the measured code is static, and link both programs alike
+(`tests/run_bench_reloc.sh`, run by `make tests`, checks `bench/ir`'s choice).
+Some tests write the same `-no-pie` in their own commands: those that link
+ANVIL's static code on a Linux host (`run_x86` in
+`tests/platform/posix/host.c`, `call_reloc_core_regression`, the Smalltalk
+lowering, dispatch and AOT tests), and `tests/run_qemu.py`, which links every
+program, the reference's too, with the target's non-PIE start file
+(`crt1.o`) itself. Where the host's compiler makes position-independent
+executables, MCC's host code is PIE, so the static x86-64 form runs there in
+a pass of its own: `run_exec_tests.sh --all-opts --mcc-flags=-fno-pie`
+(where it does not, `--mcc-flags=-fPIE` runs the PIE form). The runtime scripts (`tests/run_aggregate_abi.sh`,
 `run_decimal_runtime.sh`, `run_mem_runtime.sh`, `run_fcmp_i1_runtime.sh`) run
 what `host_runs` allows with the host's C compiler, and the other targets under
 qemu-user where it is installed. A check of one target's text assembles it

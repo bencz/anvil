@@ -365,11 +365,14 @@ algorithms, and check that both programs print the same output.
   driver, and neither is inlined into it. The kernels take the reference
   compiler's relocation model (position independent where it makes PIE by
   default and ANVIL has the form for the target; where it has none, the
-  reference is built with `-fno-pie` and both link as static code). x86-64 and i386 run natively and
-  report the best of N runs in milliseconds (`--runs`, 10 below) or, with
-  `--insns`, the instructions executed. ARM64, PowerPC, s390x (the
-  z/Architecture Linux form) and m68k run under qemu-user on reduced workloads
-  and report dynamic instruction counts (m68k against GCC).
+  reference is built with `-fno-pie` and both link as static code;
+  `tests/run_bench_reloc.sh` checks it). The host's target, and i386 on an
+  x86-64 host, run natively and report the best of N runs in milliseconds
+  (`--runs`, 10 below) or, with `--insns`, the instructions executed; the
+  other targets of ARM64, PowerPC, s390x (the z/Architecture Linux form) and
+  m68k run under qemu-user on reduced workloads and report dynamic
+  instruction counts (m68k against GCC). `--check` runs each program once and
+  compares the outputs, measuring nothing.
   Instruction counts are not time, but they are exact and reproducible.
 * **`samples/mcc/tests/bench`** compiles the same C files with MCC (the C
   front end sample on ANVIL) and with clang. It includes front-end effects
