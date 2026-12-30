@@ -428,8 +428,9 @@ that links its code make the same kind of executable, as the distributions'
 `cc`, `gcc` and `clang` do). Static ELF code links with `-no-pie`
 (`static_link_flags`), which a linker that makes position-independent
 executables needs for it (ARM64's page-relative address of `stdout`, i386's
-text relocations, s390x's calls to and addresses of a shared library's symbols): the code of ANVIL's API in the
-runtime scripts, the examples (`examples/host.mk`) and cobcy's,
+text relocations, s390x's calls to and addresses of a shared library's
+symbols): the code of ANVIL's API in the runtime scripts, the examples
+(`examples/host.mk`) and cobcy's,
 and MCC's where `mcc_link_flags MCC FLAGS` finds it static by asking MCC
 (`-print-reloc-model`: `-fno-pic` or `-fno-pie`, another target, as i386 on an
 x86-64 host, or a backend without position-independent code, SystemZ and

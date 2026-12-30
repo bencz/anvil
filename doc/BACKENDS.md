@@ -3541,8 +3541,8 @@ call.
   Without LSE, `ldaxr`/`stlxr` loops.
 - PowerPC: `lwarx`/`stwcx.` (`ldarx`/`stdcx.` on 64-bit) loops with
   `sync`/`lwsync`/`isync`.
-- SystemZ: no atomic operation is printed yet (the HLASM printer fails on
-  one); compare-and-swap (`CS`/`CSG`) and the z196 interlocked-access
+- SystemZ: no atomic operation is lowered yet (`systemz_target_instr` takes
+  none, so the function fails to lower); compare-and-swap (`CS`/`CSG`) and the z196 interlocked-access
   facility (`LAA`, `LAN`, `LAO`, `LAX`) are open (R425).
 
 ### Writeback Addressing
@@ -4011,7 +4011,7 @@ Limitations, each for a stated reason:
   and PIE; the executables are static.
 - **Stack alignment above 4** is refused (`_Alignas(16)` automatics,
   over-aligned by-value arguments): it needs the prologue realignment that
-  REVIEW R80 describes for Win32.
+  REVIEW R80 describes for Win32 (SystemZ, whose stack keeps 8, needs it too).
 - **Double rounding on the 68881** (68020, 68030): every floating result,
   `fsqrt` and the four operations included, is rounded to extended precision
   and then to its format through the frame's rounding slot, so a result next

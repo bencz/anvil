@@ -99,8 +99,8 @@ models.
 
 All five have real lowering, legality checking, allocation, spilling and text
 emission. The Linux form runs under qemu-user (see "Validation boundary");
-the HLASM forms are checked by reading their output. Atomics and SIMD are
-not supplied by this family; variadic functions read their arguments through
+the HLASM forms are checked by reading their output. Atomics are not
+supplied by this family (R425); variadic functions read their arguments through
 the MVS parameter list or the Linux `va_list`. CPU model/facility gating
 still needs a systematic audit.
 
@@ -776,7 +776,7 @@ and the MCC execution corpus,
 "--target-cflags=--target=s390x-linux-gnu --sysroot=DIR -static -fuse-ld=lld"`
 with an s390x C library in DIR (binfmt runs the binaries through qemu).
 `alignas_c11` and `keyword_spellings_c23` ask for 16-aligned automatic
-objects (refused, R426), and clang's unoptimized `tail_recursion_c99` overflows
+objects (refused, R80), and clang's unoptimized `tail_recursion_c99` overflows
 qemu's stack while ANVIL's -O2 and -O3 loops do not. Those two scripts
 assemble with clang's integrated assembler; `tests/run_qemu.py --corpus
 --arch=s390x` assembles and links MCC's output with GNU binutils
