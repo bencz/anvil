@@ -409,8 +409,8 @@ machine builds it for the host's target. One set of conditions on the compiler's
 predefined macros names that target, `tests/platform/host_target.h`: an ELF
 target is a Linux one (x32, AArch64 ILP32, big-endian AArch64, little-endian
 32-bit PowerPC and big-endian ELFv2 PowerPC 64 are none), ARM64 macOS is
-`arm64_macos` and Windows x64 `x86_64_windows`. The C programs include
-it (`tests/platform/host.h`, `ANVIL_TEST_HOST_ARCH`, which
+`arm64_macos` (no other Apple system, iOS, watchOS and the rest, is one) and
+Windows x64 `x86_64_windows`. The C programs include it (`tests/platform/host.h`, `ANVIL_TEST_HOST_ARCH`, which
 `samples/smalltalk/tests/host_target.h` also reads); `tests/host_arch.sh`
 preprocesses it with the host's C compiler (`cc`, else `gcc` or `clang`), so the
 scripts know the same host (`host_arch`, the name of MCC, cobcy and
@@ -419,9 +419,13 @@ scripts know the same host (`host_arch`, the name of MCC, cobcy and
 conditions, and `mcc -print-arch` and `cobcy -print-arch` print it (the MCC
 driver test and cobcy's corpus compare them on the current host;
 `tests/check_host_conditions.py`, run by `make tests`, preprocesses the three
-copies with `clang --target=TRIPLE` for every listed host, skipping a triple
-clang lacks and failing when it checks none). `host_native_runtimes` lists the runtime generators' targets
-the host runs natively, the host's own and i386 on an x86-64 host, for the
+copies with `clang --target=TRIPLE` for every listed host and compares the
+header's runtime name, `anvil_arch_t` constant and `ANVIL_TEST_HOST_<target>`
+macro too; a triple on which clang fails to preprocess an empty input is
+reported as a target clang lacks and skipped, the check fails when it checks
+no host, and with no `clang` on the path it prints a skip and `make tests`
+passes). `host_native_runtimes` lists the runtime generators' targets the
+host runs natively, the host's own and i386 on an x86-64 host, for the
 runtime scripts. `host_runs ARCH` succeeds when the host runs ARCH's
 programs natively and prints the C compiler's flags for them (the host's target,
 and i386 with `-m32` on an x86-64 host, the rule of `run_i386`);
@@ -452,11 +456,13 @@ program, the reference's too, with the target's non-PIE start file
 executables, MCC's host code is PIE, so the host target's static form runs
 there in a pass of its own: `run_exec_tests.sh --all-opts
 --mcc-flags=-fno-pie` (where it does not, `--mcc-flags=-fPIE` runs the PIE
-form). The runtime scripts (`tests/run_aggregate_abi.sh`,
-`run_decimal_runtime.sh`, `run_mem_runtime.sh`, `run_fcmp_i1_runtime.sh`) run
-what `host_runs` allows with the host's C compiler, and the other targets under
-qemu-user where it is installed. A check of one target's text assembles it
-through `anvil_test_host` (`tests/platform/host.h`): with that target's GNU
+form). The runtime scripts `tests/run_aggregate_abi.sh`,
+`run_decimal_runtime.sh` and `run_mem_runtime.sh` run what
+`host_native_runtimes` lists with the host's C compiler, and
+`run_fcmp_i1_runtime.sh` the host's own target (`host_runtime_target`) only.
+The first three run the other targets under qemu-user where it is
+installed, and `run_fcmp_i1_runtime.sh` every m68k CPU model through GCC and
+qemu-m68k. A check of one target's text assembles it through `anvil_test_host` (`tests/platform/host.h`): with that target's GNU
 assembler (`gnu_assemble`, `assemble_i386`: the cross binutils `<triple>-as`, or
 the host's `as` when it is that target's), or with Clang's integrated assembler
 (`cross_assemble`: `clang --target=TRIPLE`; a Clang built without the target
