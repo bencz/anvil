@@ -409,7 +409,7 @@ machine builds it for the host's target: the C programs know the host from their
 compiler's predefined macros (`tests/platform/host.h`, `ANVIL_TEST_HOST_ARCH`,
 which `samples/smalltalk/tests/host_target.h` also reads; MCC's and cobcy's
 default `-arch`), the scripts from `tests/host_arch.sh` (the target of the host's
-C compiler, `cc -dumpmachine`: the host's name for MCC, cobcy and
+C compiler, `cc -dumpmachine`, on Linux, macOS and Windows: the host's name for MCC, cobcy and
 `bench/ir/run.sh`, and for the runtime generators of `tests/target_name.h`);
 `mcc -dumpmachine` prints MCC's. MCC's code is static unless `-fPIC` or `-fPIE`
 is given, so the harnesses link it on ELF systems with `-no-pie`

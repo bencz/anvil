@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "platform/host.h"
-#if defined(__x86_64__) && !defined(_WIN32)
+#if defined(ANVIL_TEST_HOST_X86_64)
 #include <unistd.h>
 #endif
 
@@ -23,7 +23,7 @@ static int failures;
 
 static void check_x64_vtable_runtime(const char *assembly)
 {
-#if defined(__x86_64__) && !defined(_WIN32)
+#if defined(ANVIL_TEST_HOST_X86_64)
     char asm_path[128], c_path[128], exe_path[128], command[512];
     long pid = (long)getpid();
     snprintf(asm_path, sizeof(asm_path), "/tmp/anvil-vtable-%ld.s", pid);
@@ -55,6 +55,7 @@ static void check_x64_vtable_runtime(const char *assembly)
     unlink(asm_path); unlink(c_path); unlink(exe_path);
 #else
     (void)assembly;
+    fprintf(stderr, "[skip] x64 VTable dispatch run (not an x86-64 Linux host)\n");
 #endif
 }
 

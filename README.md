@@ -536,7 +536,7 @@ How to reproduce:
 bench/ir/run.sh --arch=x86_64 --runs=10   # also x86 (i386, --cpu=pentium4 by default), arm64, ppc64, ppc64le, ppc32, s390x (--cpu=z10), m68k (against GCC, --cpu=68020)
                                           # without --arch the host's; the host's own architecture runs natively (milliseconds), the others under qemu
 bench/ir/run.sh --arch=arm64 --asm=/tmp/asm   # keep both compilers' assembly side by side
-bench/ir/run.sh --arch=x86 --insns   # x86-64/i386: instructions executed (perf), unaffected by machine load
+bench/ir/run.sh --arch=x86 --insns   # a target run on the host: instructions executed (perf), unaffected by machine load
 bench/ir/run.sh --arch=ppc64le --cpu=power9 --intrinsics decimal   # the reference written with the target's intrinsics (ref/intrinsics/)
 bench/ir/run.sh --arch=arm64 --cpu=neoverse-v2   # ANVIL, clang (-mcpu) and qemu (-cpu) on one CPU; --qemu-cpu=, --ref-cflags=, --runner= override
 samples/mcc/tests/bench/run_bench.sh --runs=10

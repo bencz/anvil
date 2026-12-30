@@ -76,15 +76,15 @@ case "$ARCH" in
     s390x) MODE=count; TARGET_CFLAGS="--target=s390x-linux-gnu"; QEMU=qemu-s390x-static; LD=ld.lld; DEFAULT_CPU=z10  # clang's s390x default CPU
         UNRUNNABLE=decimal ;;  # qemu-user executes no packed-decimal arithmetic (AP, ZAP, CP)
     m68k) MODE=count; CC="${CC:-m68k-linux-gnu-gcc}"; TARGET_CFLAGS=""; DEFAULT_CPU=68020; QEMU=qemu-m68k-static; LD=m68k-linux-gnu-ld ;;
-    "") echo "no ANVIL target for this host: name one with --arch" >&2; exit 2 ;;
+    ""|arm64_macos|x86_64_windows) echo "no Linux target of the kernels for this host${ARCH:+ ($ARCH)}: name one with --arch" >&2; exit 2 ;;
     *) echo "unknown --arch=$ARCH" >&2; exit 2 ;;
 esac
 # The host's own architecture runs on the host, hosted, with the native
 # compiler's defaults; x86 and x86-64 have no emulated form here.
 if [ "$MODE" = count ] && [ "$ARCH" = "$host_arch" ]; then
     MODE=time; TARGET_CFLAGS=""; QEMU=""; LD=""; UNRUNNABLE=""
-elif [ "$MODE" = time ] && [ -z "$RUNNER" ] && [ "$ARCH" != "$host_arch" ] && ! { [ "$ARCH" = x86 ] && [ "$host_arch" = x86_64 ]; }; then
-    echo "--arch=$ARCH does not run on this host (${host_arch:-no ANVIL target}): give --runner=" >&2; exit 2
+elif [ "$MODE" = time ] && [ "$ARCH" != "$host_arch" ] && ! { [ "$ARCH" = x86 ] && [ "$host_arch" = x86_64 ]; }; then
+    echo "--arch=$ARCH does not run on this host (${host_arch:-no ANVIL target})" >&2; exit 2
 fi
 CC="${CC:-clang}"
 if [ ${#KERNELS[@]} -eq 0 ]; then

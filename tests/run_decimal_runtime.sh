@@ -3,13 +3,14 @@
 # tests/decimal_runtime_codegen.c, called by tests/decimal_runtime_shim.c
 # built with the platform compiler and linked with runtime/anvil_decimal.c.
 # The host's target (tests/host_arch.sh) runs natively; on an x86-64 host
-# i386 also through cc -m32 and Win64 through MinGW-w64 and Wine; other targets through clang, ld.lld and qemu-user as freestanding
-# Linux programs, PowerPC also for POWER8 and POWER9 (their BCD
-# instructions) under qemu's models of them, m68k through GCC and qemu-user
-# on each CPU model.  Each target runs the code generated at -O0 (the
-# routines' calls, the backend's own decimal instructions) and at -O2 (the
-# integer expansion where the backend takes it).  A target is skipped when
-# its toolchain or emulator is missing; any failure fails the run.
+# i386 also through cc -m32 and Win64 through MinGW-w64 and Wine; other
+# targets through clang, ld.lld and qemu-user as freestanding Linux
+# programs, PowerPC also for POWER8 and POWER9 (their BCD instructions)
+# under qemu's models of them, m68k through GCC and qemu-user on each CPU
+# model.  Each target runs the code generated at -O0 (the routines' calls,
+# the backend's own decimal instructions) and at -O2 (the integer expansion
+# where the backend takes it).  A target is skipped when its toolchain or
+# emulator is missing; any failure fails the run.
 #
 # Usage: run_decimal_runtime.sh <build-dir>
 set -uo pipefail

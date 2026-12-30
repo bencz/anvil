@@ -303,9 +303,10 @@ The target is selected with `-arch=<name>`. The driver (`parse_arch()` in
 `ppc32` (`ppc`), `ppc64`, `ppc64le`, `arm64` (`aarch64`), `arm64_macos`
 (`macos`), `m68k`. The default when no `-arch=` is given is the host MCC was
 built for, from its compiler's predefined macros (`src/platform/posix/host.c`:
-x86-64, i386, ARM64 Linux, ARM64 macOS, PowerPC 64 LE, 64 BE and 32, Linux
-s390x, m68k; `src/platform/windows/host.c`: Windows x64); on another host MCC
-has no default and asks for `-arch=`. `-dumpmachine` prints the `-arch=` name
+the processor's ELF target, x86-64, i386, ARM64, PowerPC 64 LE, 64 BE and
+32, s390x or m68k, and on macOS ARM64 `arm64_macos`;
+`src/platform/windows/host.c`: Windows x64); on another host (macOS on x86-64,
+another processor) MCC has no default and asks for `-arch=`. `-dumpmachine` prints the `-arch=` name
 of the target (the default, or the one given).
 
 ## For Assistants

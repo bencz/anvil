@@ -166,7 +166,7 @@ static int assemble_i386(const char *asm_text, const char *msg)
     return assemble_with(asm_text, assembler, msg);
 }
 
-#if defined(__x86_64__) || defined(__i386__)
+#if defined(ANVIL_TEST_HOST_X86_64) || defined(ANVIL_TEST_HOST_X86)
 static int g_have_m32 = -1;
 
 static int have_m32(void)
@@ -240,7 +240,7 @@ static int run_x86(const char *asm_text, const char *driver, const char *as_flag
 
 static int run_i386(const char *asm_text, const char *driver, const char *msg)
 {
-#if defined(__x86_64__) || defined(__i386__)
+#if defined(ANVIL_TEST_HOST_X86_64) || defined(ANVIL_TEST_HOST_X86)
     if (!asm_text)
         return -1;
     if (!have_m32())
@@ -252,14 +252,14 @@ static int run_i386(const char *asm_text, const char *driver, const char *msg)
 #else
     (void)asm_text;
     (void)driver;
-    fprintf(stderr, "[skip] %s (not an x86 host)\n", msg);
+    fprintf(stderr, "[skip] %s (not an x86 Linux host)\n", msg);
     return -1;
 #endif
 }
 
 static int run_x86_64(const char *asm_text, const char *driver, const char *msg)
 {
-#if defined(__x86_64__)
+#if defined(ANVIL_TEST_HOST_X86_64)
     (void)msg;
     if (!asm_text)
         return -1;
@@ -267,7 +267,7 @@ static int run_x86_64(const char *asm_text, const char *driver, const char *msg)
 #else
     (void)asm_text;
     (void)driver;
-    fprintf(stderr, "[skip] %s (not an x86-64 host)\n", msg);
+    fprintf(stderr, "[skip] %s (not an x86-64 Linux host)\n", msg);
     return -1;
 #endif
 }

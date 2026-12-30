@@ -75,5 +75,9 @@ while IFS= read -r conflict; do
 done <<EOF_CONFLICTS
 $CONFLICTS
 EOF_CONFLICTS
+case " $TARGETS " in
+    *[[:space:]]"$host_arch:"*) ;;
+    *) echo "  [skip] multi_file_linkage run: this host's target (${host_arch:-none}) is not among those run here" ;;
+esac
 [ $failures -eq 0 ] && echo "  multi_file_linkage: every target compiles, the host's prints clang's output, the conflicting units are rejected"
 [ $failures -eq 0 ]
