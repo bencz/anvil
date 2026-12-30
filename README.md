@@ -364,8 +364,8 @@ algorithms, and check that both programs print the same output.
   (`bench/ir/ref`, built with `-fno-builtin`). Both are linked with the same
   driver, and neither is inlined into it. The kernels take the reference
   compiler's relocation model (position independent where it makes PIE by
-  default and ANVIL has the form for the target; where it has none, both
-  programs link with `-no-pie`). x86-64 and i386 run natively and
+  default and ANVIL has the form for the target; where it has none, the
+  reference is built with `-fno-pie` and both link as static code). x86-64 and i386 run natively and
   report the best of N runs in milliseconds (`--runs`, 10 below) or, with
   `--insns`, the instructions executed. ARM64, PowerPC, s390x (the
   z/Architecture Linux form) and m68k run under qemu-user on reduced workloads

@@ -407,7 +407,7 @@ There are four complementary kinds of tests.
 **The host.** No suite assumes an x86-64 host. What runs generated code on the
 machine builds it for the host's target. One set of conditions on the compiler's
 predefined macros names that target, `tests/platform/host_target.h`: an ELF
-target is a Linux one (x32 and big-endian ELFv2 PowerPC 64 are none), ARM64
+target is a Linux one (x32, AArch64 ILP32 and big-endian ELFv2 PowerPC 64 are none), ARM64
 macOS is `arm64_macos` and Windows x64 `x86_64_windows`. The C programs include
 it (`tests/platform/host.h`, `ANVIL_TEST_HOST_ARCH`, which
 `samples/smalltalk/tests/host_target.h` also reads); `tests/host_arch.sh`
@@ -425,12 +425,14 @@ the compiler MCC was built with (position independent when it predefines
 `__PIE__`) where the backend has that form, so it links with the host's `cc`
 and its defaults (the harnesses assume the compiler that builds MCC and the one
 that links its code make the same kind of executable, as the distributions'
-`cc`, `gcc` and `clang` do). `mcc_link_flags MCC FLAGS` asks MCC for the model
-(`-print-reloc-model`) and adds `-no-pie` for static ELF code only (`-fno-pic`
-or `-fno-pie`, another target, as i386 on an x86-64 host, or a backend without
-position-independent code, SystemZ and m68k, R423), which a linker that makes
-position-independent executables refuses (ARM64's page-relative address of
-`stdout`, i386's text relocations). The runtime scripts (`tests/run_aggregate_abi.sh`,
+`cc`, `gcc` and `clang` do). Static ELF code links with `-no-pie`
+(`static_link_flags`), which a linker that makes position-independent
+executables needs for it (ARM64's page-relative address of `stdout`, i386's
+text relocations): the code of ANVIL's API in the runtime scripts and cobcy's,
+and MCC's where `mcc_link_flags MCC FLAGS` finds it static by asking MCC
+(`-print-reloc-model`: `-fno-pic` or `-fno-pie`, another target, as i386 on an
+x86-64 host, or a backend without position-independent code, SystemZ and
+m68k, R423). The runtime scripts (`tests/run_aggregate_abi.sh`,
 `run_decimal_runtime.sh`, `run_mem_runtime.sh`, `run_fcmp_i1_runtime.sh`) run
 what `host_runs` allows with the host's C compiler, and the other targets under
 qemu-user where it is installed. A check of one target's text assembles it
