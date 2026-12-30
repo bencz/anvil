@@ -2517,8 +2517,9 @@ variables"):
 `tests/run_gdb.py` (`make test-gdb`, the qemu targets with `SYSROOTS=DIR`)
 checks the result in gdb on each Linux target: a program
 built with MCC `-g -O0` (`tests/debug/gdb_program.c`), linked for the host
-(x86-64, i386) or with a target's C library and run under `qemu-user -g`
-(ARM64, PowerPC 32, 64 and 64 LE, Linux s390x, with the gdb that reads every
+(its target, and i386 on x86-64) or with a target's C library and run under
+`qemu-user -g` (the others of ARM64, PowerPC 32, 64 and 64 LE, Linux s390x,
+with the gdb that reads every
 architecture, `gdb-multiarch` or a `gdb` built for all of them), breaks at a
 source line, prints a parameter, a structure through a pointer and a global,
 the backtrace with the caller's line and local, and steps a line; a second
@@ -2565,8 +2566,10 @@ format, unoptimized and optimized (`debug_info_regression --emit DIR`), and
 `tests/run_dwarf_verify.sh` assembles each with clang, removes the unwind
 table (`llvm-objcopy`: llvm-dwarfdump resolves no s390x `R_390_PC32` in
 `.eh_frame`, clang's objects alike) and requires `llvm-dwarfdump --verify`
-to report no error and no warning (skipped without the three tools, and for
-a triple the clang does not assemble); MCC's `run_debug_info_tests.sh` does the same for
+to report no error and no warning (skipped without the three tools, found
+on the path or beside clang, for a triple the clang does not assemble, and
+for m68k, whose GNU syntax LLVM's m68k assembler does not read and whose
+`R_68K_32` llvm-dwarfdump does not resolve); MCC's `run_debug_info_tests.sh` does the same for
 `tests/debug/gdb_program.c` on its targets.
 
 ## Implementing a New Backend

@@ -151,6 +151,10 @@ make help              # Show all available targets
 ```
 
 `make test-exec` is the runtime stress suite. It compiles MCC output, assembles/links it with the native toolchain, executes the generated binary, and compares output/exit status with the native compiler.
+Without `--arch` it tests MCC's default target, the host's (`mcc -dumpmachine`). MCC's code is static unless
+`--mcc-flags` gives `-fPIC` or `-fPIE`, so an ELF program links with `-no-pie`: a linker that makes
+position-independent executables by default refuses some static references (ARM64's page-relative address of a shared
+library's data, `stdout`).
 
 **Execution Tests (`tests/exec/run_exec_tests.sh`):**
 
@@ -297,7 +301,12 @@ The target is selected with `-arch=<name>`. The driver (`parse_arch()` in
 `src/main.c`) accepts these names (aliases in parentheses):
 `x86`, `x86_64` (`x64`), `s370`, `s370_xa` (`s370xa`), `s390`, `zarch` (`z`),
 `ppc32` (`ppc`), `ppc64`, `ppc64le`, `arm64` (`aarch64`), `arm64_macos`
-(`macos`), `m68k`. The default when no `-arch=` is given is `x86_64`.
+(`macos`), `m68k`. The default when no `-arch=` is given is the host MCC was
+built for, from its compiler's predefined macros (`src/platform/posix/host.c`:
+x86-64, i386, ARM64 Linux, ARM64 macOS, PowerPC 64 LE, 64 BE and 32, Linux
+s390x, m68k; `src/platform/windows/host.c`: Windows x64); on another host MCC
+has no default and asks for `-arch=`. `-dumpmachine` prints the `-arch=` name
+of the target (the default, or the one given).
 
 ## For Assistants
 

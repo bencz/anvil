@@ -87,12 +87,14 @@ sh "$ROOT/tests/run_dwarf_verify.sh" "$VERIFY_DIR" "MCC debug information" || fa
 rm -rf "$VERIFY_DIR"
 
 # "name:prototyped " of each function the object $1 describes, sorted.
+. "$ROOT/tests/host_arch.sh"
+dwarfdump=$(llvm_tool llvm-dwarfdump)
 prototypes() {
-    llvm-dwarfdump --debug-info "$1" | awk '/DW_TAG_subprogram/ {inside = 1; next}
+    "$dwarfdump" --debug-info "$1" | awk '/DW_TAG_subprogram/ {inside = 1; next}
         inside && /DW_AT_name/ {match($0, /"[^"]*"/); name = substr($0, RSTART + 1, RLENGTH - 2)}
         inside && /DW_AT_prototyped/ {print name ":" ($0 ~ /0x01/ ? 1 : 0); inside = 0}' | sort | tr '\n' ' '
 }
-if command -v clang >/dev/null 2>&1 && command -v llvm-dwarfdump >/dev/null 2>&1; then
+if command -v clang >/dev/null 2>&1 && [ -n "$dwarfdump" ]; then
     for case in "c11 prototypes declared_first:1 prototyped:1 unprototyped:0" "c23 prototypes declared_first:1 prototyped:1 unprototyped:1" \
                 "c89 implicit_c89 caller:1 defined_after:1"; do
         set -- $case

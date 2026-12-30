@@ -1,9 +1,10 @@
 #!/bin/sh
 # Linkage across the units of one compilation (tests/multi_file_linkage):
 # MCC compiles the three units together on every target at -O0 and -O2;
-# clang assembles the GNU targets' output, and on x86-64 and i386 the
-# program runs and prints what clang's build of the same sources prints
-# (tests/run_qemu.py --corpus runs it on ARM64 and PowerPC under qemu).
+# clang assembles the GNU targets' output, and on the host's target
+# (tests/host_arch.sh), and i386 on an x86-64 host, the program runs and
+# prints what clang's build of the same sources prints (tests/run_qemu.py
+# --corpus runs it on the others under qemu).
 # The HLASM targets are only compiled.  conflict.c, block_conflict.c,
 # kind_conflict.c and record_conflict.c after second.c must be rejected: a
 # unit that declares a name external then static, at file or block scope,
@@ -19,17 +20,23 @@ INCLUDES="$SCRIPT_DIR/../includes"
 rm -rf "$OUTPUT_DIR"
 mkdir -p "$OUTPUT_DIR" || exit 1
 failures=0
+. "$SCRIPT_DIR/../../../tests/host_arch.sh"
 
-# target:triple:run (run: the clang flags to link and run it here, "-" for none).
-TARGETS="x86_64:x86_64-linux-gnu:-m64 x86:i386-linux-gnu:-m32 x86_64_windows:x86_64-windows-gnu:- arm64:aarch64-linux-gnu:-
-arm64_macos:arm64-apple-macos:- ppc32:powerpc-linux-gnu:- ppc64:powerpc64-linux-gnu:- ppc64le:powerpc64le-linux-gnu:-
-zarch::- s390::- s370::- s370_xa::-"
+# target:triple
+TARGETS="x86_64:x86_64-linux-gnu x86:i386-linux-gnu x86_64_windows:x86_64-windows-gnu arm64:aarch64-linux-gnu
+arm64_macos:arm64-apple-macos ppc32:powerpc-linux-gnu ppc64:powerpc64-linux-gnu ppc64le:powerpc64le-linux-gnu
+zarch: s390: s370: s370_xa:"
 
 for target in $TARGETS; do
     arch=${target%%:*}
-    rest=${target#*:}
-    triple=${rest%%:*}
-    run=${rest#*:}
+    triple=${target#*:}
+    # The clang flags that link and run it here ("-": it does not run here).
+    run=-
+    if [ "$arch" = "$host_arch" ]; then
+        run=
+    elif [ "$arch" = x86 ] && [ "$host_arch" = x86_64 ]; then
+        run=-m32
+    fi
     for level in -O0 -O2; do
         out="$OUTPUT_DIR/$arch$level"
         if ! "$MCC" -arch="$arch" $level -std=c99 -I "$INCLUDES" -o "$out.s" $SOURCES > "$out.log" 2>&1; then
@@ -68,5 +75,5 @@ while IFS= read -r conflict; do
 done <<EOF_CONFLICTS
 $CONFLICTS
 EOF_CONFLICTS
-[ $failures -eq 0 ] && echo "  multi_file_linkage: every target compiles, x86-64 and i386 print clang's output, the conflicting units are rejected"
+[ $failures -eq 0 ] && echo "  multi_file_linkage: every target compiles, the host's prints clang's output, the conflicting units are rejected"
 [ $failures -eq 0 ]

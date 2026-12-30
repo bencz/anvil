@@ -28,6 +28,7 @@ static void print_usage(const char *prog)
     printf("                      x86, x86_64, s370, s370_xa, s390, zarch, s390x\n");
     printf("                      ppc32, ppc64, ppc64le, arm64, arm64_macos\n");
     printf("                      x86_64_windows (Windows x64, LLP64), m68k\n");
+    printf("                      (default: the host MCC was built for)\n");
     printf("  -O<level>         Optimization level (0, g, 1, 2, 3)\n");
     printf("  -fno-fp-vectorize Keep FP code scalar (FP lane packing is the default: same results, exception order may change)\n");
     printf("  -fassociative-math  Allow reordering FP additions (vectorized FP sums)\n");
@@ -61,6 +62,7 @@ static void print_usage(const char *prog)
     printf("  -Wextra           Enable extra warnings\n");
     printf("  -Werror           Treat warnings as errors\n");
     printf("  -v                Verbose output\n");
+    printf("  -dumpmachine      Print the target's -arch name (without -arch: the host's) and exit\n");
     printf("  --version         Print version\n");
     printf("  --help            Print this help\n");
     printf("\nMultiple input files are compiled into a single output.\n");
@@ -650,7 +652,9 @@ int main(int argc, char **argv)
     const char **input_files = NULL;
     size_t num_input_files = 0;
     size_t cap_input_files = 0;
-    
+
+    bool dump_machine = false;
+
     /* Parse arguments */
     for (int i = 1; i < argc; i++) {
         const char *arg = argv[i];
@@ -904,6 +908,11 @@ int main(int argc, char **argv)
             opts.verbose = true;
             continue;
         }
+
+        if (strcmp(arg, "-dumpmachine") == 0) {
+            dump_machine = true;
+            continue;
+        }
         
         if (arg[0] == '-') {
             fprintf(stderr, "Error: Unknown option: %s\n", arg);
@@ -918,7 +927,19 @@ int main(int argc, char **argv)
             return 1;
         }
     }
-    
+
+    if (opts.arch == MCC_ARCH_COUNT) {
+        fprintf(stderr, "Error: no target for this host: name one with -arch=\n");
+        free(include_paths); free(defines); free(input_files);
+        return 1;
+    }
+
+    if (dump_machine) {
+        printf("%s\n", mcc_arch_name(opts.arch));
+        free(include_paths); free(defines); free(input_files);
+        return 0;
+    }
+
     if (num_input_files == 0) {
         fprintf(stderr, "Error: No input file\n");
         print_usage(argv[0]);

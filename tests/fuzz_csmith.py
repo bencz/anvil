@@ -118,6 +118,14 @@ class Tools:
             self.sysroots[arch] = Path(path).resolve()
         self.qemu = {arch: shutil.which(target["qemu"]) for arch, target in run_qemu.TARGETS.items()}
         self.host32 = None
+        self.native = None
+
+    def host_arch(self):
+        """MCC's default target, the host's."""
+        if self.native is None:
+            code, out, _ = execute([self.mcc, "-dumpmachine"], self.mcc_timeout)
+            self.native = out.decode("utf-8", "replace").strip() if code == 0 else ""
+        return self.native
 
     def missing(self):
         """The tools a run needs that cannot be found."""
@@ -146,6 +154,7 @@ class Tools:
         tools.sysroots = {arch: Path(path) for arch, path in data["sysroots"].items()}
         tools.qemu = data["qemu"]
         tools.host32 = None
+        tools.native = None
         return tools
 
     def unavailable(self, config):
@@ -158,6 +167,10 @@ class Tools:
                 return "no sysroot (--sysroots or --sysroot %s=DIR)" % arch
             if not self.qemu.get(arch):
                 return "no " + run_qemu.TARGETS[arch]["qemu"]
+        if config["runner"] == "host" and config["arch"] != self.host_arch():
+            return "the host is not " + config["arch"]
+        if config["runner"] == "host32" and self.host_arch() not in ("x86_64", "x86"):
+            return "the host is not x86"
         missing = [flag for flag in config["needs"] if flag not in host_cpu_flags()]
         if missing:
             return "the host CPU lacks " + " ".join(missing)

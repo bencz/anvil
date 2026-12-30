@@ -34,7 +34,9 @@ def main():
     parser.add_argument("--runner", default="", help="Program that runs a --arch binary (qemu-user)")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    target = args.arch or ("x86_64_windows" if os.name == "nt" else "x86_64")
+    # MCC's default target is the host it was built for.
+    target = args.arch or subprocess.run([str(args.mcc.resolve()), "-dumpmachine"], capture_output=True, text=True,
+                                         check=True).stdout.strip()
     target_flags = shlex.split(args.target_cflags)
     runner = shlex.split(args.runner)
     link_flags = ["-Xlinker", "legacy_stdio_definitions.lib"] if os.name == "nt" else ([] if target_flags else ["-no-pie"])

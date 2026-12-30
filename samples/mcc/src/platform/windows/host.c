@@ -3,6 +3,14 @@
 #include <direct.h>
 #include <limits.h>
 
+/* The target without -arch: Windows x64 on an x86-64 host; none
+ * (MCC_ARCH_COUNT: -arch is needed) on another Windows host. */
+#if defined(_M_X64) || defined(__x86_64__)
+#define HOST_TARGET MCC_ARCH_X86_64_WINDOWS
+#else
+#define HOST_TARGET MCC_ARCH_COUNT
+#endif
+
 static const char *last_path_separator(const char *path)
 {
     const char *slash = strrchr(path, '/');
@@ -20,7 +28,7 @@ static bool current_directory(char *buffer, size_t size)
 }
 
 const mcc_host_ops_t mcc_host = {
-    .default_target = MCC_ARCH_X86_64_WINDOWS,
+    .default_target = HOST_TARGET,
     .last_path_separator = last_path_separator,
     .current_directory = current_directory,
 };

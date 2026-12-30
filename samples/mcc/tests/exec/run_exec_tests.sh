@@ -115,7 +115,7 @@ while [[ $# -gt 0 ]]; do
             echo "  -O0, -O1, -O2, -O3, -Og  Set optimization level (default: none)"
             echo "  --all-opts               Run tests with all optimization levels"
             echo "  --compare-clang          Compare assembly size with Clang"
-            echo "  --arch=ARCH              MCC target (default: the host)"
+            echo "  --arch=ARCH              MCC target (default: MCC's, the host)"
             echo "  --mcc-flags=FLAGS        Extra MCC flags (e.g. -mcpu=i486)"
             echo "  --target-cflags=FLAGS    Reference compiler/link flags for --arch"
             echo "  --runner=CMD             Run both programs through CMD (an emulator, qemu-user)"
@@ -163,17 +163,28 @@ if ! "$CC" -std=c99 -I"$MCC_DIR/include" -I"$MCC_DIR/../../include" \
 fi
 rm -f "$TARGET_UNIT"
 
-# Target: the host by default.  --arch selects another one the host can
-# run, with --target-cflags for the reference compiler and the link step.
-if [ -z "$MCC_ARCH" ]; then
-    ARCH=$(uname -m)
-    case "$ARCH" in
-        x86_64)  MCC_ARCH="x86_64" ;;
-        arm64)   MCC_ARCH="arm64_macos" ;;
-        aarch64) MCC_ARCH="arm64" ;;
-        *)       echo "Unsupported architecture: $ARCH"; exit 1 ;;
-    esac
+# Target: MCC's default, the host it was built for (mcc -dumpmachine).
+# --arch selects another one the host can run, with --target-cflags for the
+# reference compiler and the link step.
+if [ -z "$MCC_ARCH" ] && ! MCC_ARCH=$("$MCC" -dumpmachine); then
+    echo "Error: MCC has no target for this host: name one with --arch"
+    exit 1
 fi
+
+# MCC's code is static unless -fPIC or -fPIE is given, and a linker that
+# makes a position-independent executable by default refuses some of its
+# references (ARM64's page-relative address of a shared library's data):
+# an ELF program links as a position-dependent executable.  Mach-O and
+# Windows programs are position independent whatever the code.
+MCC_LINK_FLAGS=()
+case "$MCC_ARCH" in
+    arm64_macos|x86_64_windows) ;;
+    *)
+        case " $MCC_FLAGS " in
+            *" -fPIC "*|*" -fpic "*|*" -fPIE "*|*" -fpie "*) ;;
+            *) MCC_LINK_FLAGS=(-no-pie) ;;
+        esac ;;
+esac
 
 # Create output directory
 mkdir -p "$OUTPUT_DIR"
@@ -252,7 +263,7 @@ run_test() {
     fi
 
     # Step 3: Assemble and link MCC output
-    if ! $REF_CC $TARGET_CFLAGS -o "$mcc_bin" "$mcc_asm" -lc -lm 2>/dev/null; then
+    if ! $REF_CC $TARGET_CFLAGS ${MCC_LINK_FLAGS[@]+"${MCC_LINK_FLAGS[@]}"} -o "$mcc_bin" "$mcc_asm" -lc -lm 2>/dev/null; then
         echo -e "${RED}FAIL${NC} (assembly failed)"
         rm -f "$mcc_asm"
         return 1

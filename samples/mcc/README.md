@@ -60,8 +60,16 @@ make clean && make
 ## Usage
 
 ```bash
-# Compile C source to assembly (default: x86-64)
+# Compile C source to assembly for the host MCC was built for (x86-64, i386,
+# ARM64 Linux or macOS, PowerPC, s390x or m68k; without one, -arch is needed)
 ./mcc -o output.s input.c
+
+# The default target's -arch name (with -arch=..., that target's)
+./mcc -dumpmachine
+
+# MCC's code is static unless -fPIC or -fPIE is given: on ELF systems whose C
+# compiler makes position-independent executables, link it with -no-pie
+cc -no-pie output.s -o program
 
 # Compile multiple files into a single output
 ./mcc -o output.s main.c utils.c math.c

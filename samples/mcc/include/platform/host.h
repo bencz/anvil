@@ -5,6 +5,7 @@
 
 typedef struct
 {
+    /* The target without -arch (the host's), MCC_ARCH_COUNT when there is none. */
     mcc_arch_t default_target;
     const char *(*last_path_separator)(const char *path);
     /* The working directory into `buffer` (NUL-terminated); false when it

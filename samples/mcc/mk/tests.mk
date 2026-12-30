@@ -174,6 +174,12 @@ test-driver: $(TARGET)
 	if grep -q "call.*helper" $(OBJDIR)/driver_inline.s || ! grep -q "call.*helper" $(OBJDIR)/driver_no_inline.s; then \
 		echo "  -fdisable-pass=inline: no effect"; exit 1; fi; \
 	echo "  -fdisable-pass=inline: OK"
+	@host=$$(bash -c 'source ../../tests/host_arch.sh && echo "$$host_arch"'); \
+	if [ -n "$$host" ] && [ "$$(./$(TARGET) -dumpmachine)" != "$$host" ]; then \
+		echo "  -dumpmachine: '$$(./$(TARGET) -dumpmachine)', the host is '$$host'"; exit 1; fi; \
+	for arch in x86 x86_64 x86_64_windows arm64 arm64_macos ppc32 ppc64 ppc64le s390x m68k zarch s390 s370 s370_xa; do \
+		if [ "$$(./$(TARGET) -arch=$$arch -dumpmachine)" != "$$arch" ]; then echo "  -arch=$$arch -dumpmachine: wrong name"; exit 1; fi; \
+	done; echo "  -dumpmachine (the host's target without -arch): OK"
 
 test-branch-hints: $(TARGET)
 	@mkdir -p $(OBJDIR)

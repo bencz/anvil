@@ -7,10 +7,11 @@ local, and step to the next line.  tests/debug/gdb_optimized.c, built at -O1,
 stopped the same way: GDB must show a local whose address escapes (kept in
 memory) and the globals.
 
-x86_64 and x86 run on the host (x86 with the host C compiler's -m32); arm64,
-ppc32, ppc64 and ppc64le run under QEMU user mode (tests/run_qemu.py's targets,
-linked against --sysroot), which GDB reaches through QEMU's GDB stub: the GDB
-used must read every architecture.
+The host's architecture (MCC's default target, the default --arch) runs on the
+host, and so does x86 on an x86-64 host (with the host C compiler's -m32); the
+others of tests/run_qemu.py's targets run under QEMU user mode (linked against
+--sysroot), which GDB reaches through QEMU's GDB stub: the GDB used must read
+every architecture.
 """
 import argparse
 import re
@@ -26,7 +27,16 @@ import run_qemu  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = ROOT / "tests/debug/gdb_program.c"
 OPTIMIZED = ROOT / "tests/debug/gdb_optimized.c"
-HOST = {"x86_64": [], "x86": ["-m32"]}
+
+
+def host_flags(mcc, arch):
+    """The host C compiler's flags that build `arch` for the host, or None when the host does not run it."""
+    native = subprocess.run([str(mcc), "-dumpmachine"], capture_output=True, text=True).stdout.strip()
+    if arch == native:
+        return []
+    if arch == "x86" and native == "x86_64":
+        return ["-m32"]
+    return None
 
 
 def marked_line(text, mark):
@@ -85,7 +95,7 @@ def free_port():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--arch", default="x86_64", choices=sorted(set(HOST) | set(run_qemu.TARGETS)))
+    parser.add_argument("--arch", default=None, help="MCC's target (default: MCC's, the host's)")
     parser.add_argument("--mcc", type=Path, default=ROOT / "samples/mcc/mcc")
     parser.add_argument("--gdb", default="gdb")
     parser.add_argument("--host-cc", default="cc")
@@ -96,12 +106,17 @@ def main():
     parser.add_argument("--qemu", type=Path, default=None, help="QEMU user-mode binary (default: the architecture's on the path)")
     parser.add_argument("--out", type=Path, default=None, help="The program, its build and GDB's log (default: build/gdb/<arch>)")
     args = parser.parse_args()
-    args.out = (args.out or ROOT / "build/gdb" / args.arch).resolve()
     # The build runs in the output directory.
     args.mcc = args.mcc.resolve()
+    if args.arch is None:
+        args.arch = subprocess.run([str(args.mcc), "-dumpmachine"], capture_output=True, text=True, check=True).stdout.strip()
+    args.host_flags = host_flags(args.mcc, args.arch)
     args.sysroot = args.sysroot.resolve() if args.sysroot else None
+    args.out = (args.out or ROOT / "build/gdb" / args.arch).resolve()
     args.out.mkdir(parents=True, exist_ok=True)
-    target = run_qemu.TARGETS.get(args.arch)
+    target = None if args.host_flags is not None else run_qemu.TARGETS.get(args.arch)
+    if args.host_flags is None and target is None:
+        parser.error("this host runs no " + args.arch + " program, natively or under tests/run_qemu.py's QEMU targets")
     if target and args.sysroot is None:
         parser.error("--sysroot is required for " + args.arch)
     failures = 0
@@ -124,7 +139,7 @@ def debug_session(args, target, program, level, session_commands, session_expect
     if target:
         build.append(run_qemu.link_command(args.cc, args.arch, args.sysroot, [assembly], binary, args.target, args.linker))
     else:
-        build.append([args.host_cc, *HOST[args.arch], assembly, "-o", binary])
+        build.append([args.host_cc, *args.host_flags, "-no-pie", assembly, "-o", binary])
     for command in build:
         result = subprocess.run([str(part) for part in command], cwd=args.out, capture_output=True, text=True)
         if result.returncode:
