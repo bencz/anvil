@@ -27,8 +27,7 @@ uint16_t anvil_agg_part_bits(const anvil_agg_part_t *part, anvil_agg_target_t ta
     return part->fp ? (part->size <= 4 ? 32 : 64) : (uint16_t)(target.word * 8);
 }
 
-static anvil_mir_vreg_t load(anvil_mir_func_t *mir, anvil_mir_reg_class_t cls, uint16_t bits,
-                             anvil_mir_vreg_t base, int64_t offset)
+anvil_mir_vreg_t anvil_agg_load(anvil_mir_func_t *mir, anvil_mir_reg_class_t cls, uint16_t bits, anvil_mir_vreg_t base, int64_t offset)
 {
     anvil_mir_vreg_t value = anvil_mir_add_vreg_typed(mir, cls, bits, false);
     anvil_mir_vreg_t uses[] = {base};
@@ -39,7 +38,7 @@ static anvil_mir_vreg_t load(anvil_mir_func_t *mir, anvil_mir_reg_class_t cls, u
     return ok ? value : ANVIL_MIR_NO_VREG;
 }
 
-static bool store(anvil_mir_func_t *mir, anvil_mir_vreg_t value, anvil_mir_vreg_t base, int64_t offset)
+bool anvil_agg_store(anvil_mir_func_t *mir, anvil_mir_vreg_t value, anvil_mir_vreg_t base, int64_t offset)
 {
     anvil_mir_vreg_t uses[] = {value, base};
     return offset == 0 ? anvil_mir_add_instr(mir, ANVIL_MIR_OP_STORE, ANVIL_MIR_NO_VREG, uses, 2)
@@ -57,8 +56,8 @@ static bool byte_copy(anvil_mir_func_t *mir, anvil_mir_vreg_t from, int64_t from
                       anvil_mir_vreg_t to, int64_t to_offset, unsigned size)
 {
     for (unsigned i = 0; i < size; i++) {
-        anvil_mir_vreg_t byte = load(mir, ANVIL_MIR_REG_GPR, 8, from, from_offset + i);
-        if (byte == ANVIL_MIR_NO_VREG || !store(mir, byte, to, to_offset + i))
+        anvil_mir_vreg_t byte = anvil_agg_load(mir, ANVIL_MIR_REG_GPR, 8, from, from_offset + i);
+        if (byte == ANVIL_MIR_NO_VREG || !anvil_agg_store(mir, byte, to, to_offset + i))
             return false;
     }
     return true;
@@ -77,11 +76,11 @@ anvil_mir_vreg_t anvil_agg_load_part(anvil_mir_func_t *mir, const anvil_agg_part
                                      anvil_mir_vreg_t base, anvil_agg_target_t target)
 {
     if (part->fp)
-        return load(mir, ANVIL_MIR_REG_FPR, part->size <= 4 ? 32 : 64, base, part->offset);
+        return anvil_agg_load(mir, ANVIL_MIR_REG_FPR, part->size <= 4 ? 32 : 64, base, part->offset);
 
     uint16_t bits = (uint16_t)(target.word * 8);
     if (direct(part, target)) {
-        anvil_mir_vreg_t value = load(mir, ANVIL_MIR_REG_GPR, (uint16_t)(part->size * 8), base, part->offset);
+        anvil_mir_vreg_t value = anvil_agg_load(mir, ANVIL_MIR_REG_GPR, (uint16_t)(part->size * 8), base, part->offset);
         return value != ANVIL_MIR_NO_VREG && part->size < target.word ? unary(mir, ANVIL_MIR_OP_ZEXT, bits, value) : value;
     }
 
@@ -89,24 +88,24 @@ anvil_mir_vreg_t anvil_agg_load_part(anvil_mir_func_t *mir, const anvil_agg_part
     anvil_mir_vreg_t bounce = anvil_agg_frame_object(mir, target.word, target.word, target);
     anvil_mir_vreg_t zero = anvil_mir_add_vreg_typed(mir, ANVIL_MIR_REG_GPR, bits, false);
     if (bounce == ANVIL_MIR_NO_VREG || zero == ANVIL_MIR_NO_VREG || !anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, zero, 0) ||
-        !store(mir, zero, bounce, 0) || !byte_copy(mir, base, part->offset, bounce, part->pad, part->size))
+        !anvil_agg_store(mir, zero, bounce, 0) || !byte_copy(mir, base, part->offset, bounce, part->pad, part->size))
         return ANVIL_MIR_NO_VREG;
-    return load(mir, ANVIL_MIR_REG_GPR, bits, bounce, 0);
+    return anvil_agg_load(mir, ANVIL_MIR_REG_GPR, bits, bounce, 0);
 }
 
 bool anvil_agg_store_part(anvil_mir_func_t *mir, const anvil_agg_part_t *part,
                           anvil_mir_vreg_t value, anvil_mir_vreg_t base, anvil_agg_target_t target)
 {
     if (part->fp)
-        return store(mir, value, base, part->offset);
+        return anvil_agg_store(mir, value, base, part->offset);
 
     if (direct(part, target)) {
         anvil_mir_vreg_t narrow = part->size < target.word ? unary(mir, ANVIL_MIR_OP_TRUNC, (uint16_t)(part->size * 8), value) : value;
-        return narrow != ANVIL_MIR_NO_VREG && store(mir, narrow, base, part->offset);
+        return narrow != ANVIL_MIR_NO_VREG && anvil_agg_store(mir, narrow, base, part->offset);
     }
 
     anvil_mir_vreg_t bounce = anvil_agg_frame_object(mir, target.word, target.word, target);
-    return bounce != ANVIL_MIR_NO_VREG && store(mir, value, bounce, 0) &&
+    return bounce != ANVIL_MIR_NO_VREG && anvil_agg_store(mir, value, bounce, 0) &&
            byte_copy(mir, bounce, part->pad, base, part->offset, part->size);
 }
 
@@ -141,8 +140,8 @@ bool anvil_agg_copy_aligned(anvil_mir_func_t *mir, anvil_mir_vreg_t from, anvil_
         size_t piece = target.word;
         while (piece > 1 && (piece > size - offset || piece > align))
             piece /= 2;
-        anvil_mir_vreg_t value = load(mir, ANVIL_MIR_REG_GPR, (uint16_t)(piece * 8), from, (int64_t)offset);
-        if (value == ANVIL_MIR_NO_VREG || !store(mir, value, to, (int64_t)offset))
+        anvil_mir_vreg_t value = anvil_agg_load(mir, ANVIL_MIR_REG_GPR, (uint16_t)(piece * 8), from, (int64_t)offset);
+        if (value == ANVIL_MIR_NO_VREG || !anvil_agg_store(mir, value, to, (int64_t)offset))
             return false;
         offset += piece;
     }

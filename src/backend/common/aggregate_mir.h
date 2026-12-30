@@ -39,6 +39,11 @@ anvil_mir_vreg_t anvil_agg_frame_object(anvil_mir_func_t *mir, size_t size, size
  * when `slot` is negative (a failed allocation) or on allocation failure. */
 anvil_mir_vreg_t anvil_agg_slot_address(anvil_mir_func_t *mir, int slot, anvil_agg_target_t target);
 
+/* A load of `bits` into a new register of class `cls` from base+offset, and
+ * a store of `value` there. */
+anvil_mir_vreg_t anvil_agg_load(anvil_mir_func_t *mir, anvil_mir_reg_class_t cls, uint16_t bits, anvil_mir_vreg_t base, int64_t offset);
+bool anvil_agg_store(anvil_mir_func_t *mir, anvil_mir_vreg_t value, anvil_mir_vreg_t base, int64_t offset);
+
 /* Register width in bits for a part: 32/64 for floating parts, the word
  * width for integer parts. */
 uint16_t anvil_agg_part_bits(const anvil_agg_part_t *part, anvil_agg_target_t target);

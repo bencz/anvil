@@ -5,6 +5,7 @@
  * pools, reserved only for a function whose reloads cannot be placed
  * otherwise (the emitter never writes them as temporaries). */
 const int systemz_alloc_gprs[] = {2, 3, 4, 5, 6, 7, 8, 9, 10};
+const int systemz_os_alloc_gprs[] = {2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
 /* Three: an indexed store reloads its value, base and index. */
 const int systemz_scratch_gprs[] = {10, 9, 8};
 /* FPRs by CPU facility: F0, F2, F4 and F6 on every model; F1-F15 (the
@@ -30,8 +31,10 @@ const anvil_regalloc_alias_t systemz_vector_fprs[] = {
     {11, ANVIL_MIR_REG_FPR, 11}, {12, ANVIL_MIR_REG_FPR, 12}, {13, ANVIL_MIR_REG_FPR, 13},
 };
 
-static const anvil_mainframe_target_desc_t *const targets[] = {&s370_target_desc, &s370_xa_target_desc, &s390_target_desc, &zarch_target_desc,
-                                                                &zarch_linux_target_desc};
+/* Indexed by anvil_mainframe_variant_t. */
+static const anvil_mainframe_target_desc_t *const targets[] = {&s370_target_desc,    &s370_xa_target_desc,    &s390_target_desc,
+                                                                &zarch_target_desc,   &zarch_linux_target_desc, &s370_os_target_desc,
+                                                                &s370_xa_os_target_desc, &s390_os_target_desc,  &zarch_os_target_desc};
 
 const anvil_mainframe_target_desc_t *anvil_mainframe_get_target_desc(anvil_mainframe_variant_t variant)
 {

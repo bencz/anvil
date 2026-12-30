@@ -37,7 +37,9 @@ static const char *cc_name(anvil_cc_t cc)
         [ANVIL_CC_FASTCALL] = "fastcall",
         [ANVIL_CC_SYSV] = "sysv",
         [ANVIL_CC_WIN64] = "win64",
-        [ANVIL_CC_MVS] = "mvs"
+        [ANVIL_CC_MVS] = "mvs",
+        [ANVIL_CC_MVS_OS] = "mvs_os",
+        [ANVIL_CC_MVS_OS_REF] = "mvs_os_ref"
     };
     return (unsigned)cc < sizeof(names) / sizeof(names[0]) && names[cc]
                ? names[cc] : "invalid";

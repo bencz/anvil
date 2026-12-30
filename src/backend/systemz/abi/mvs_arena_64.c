@@ -20,10 +20,7 @@ static void emit_prologue(systemz_emit_t *emit)
 
 static void emit_epilogue(systemz_emit_t *emit)
 {
-    systemz_op(emit, "LG", "%s,8(%s%s)", systemz_gpr(emit, 13), systemz_no_index(emit), systemz_gpr(emit, 13));
-    systemz_op(emit, "LG", "%s,24(%s%s)", systemz_temp(emit, 14), systemz_no_index(emit), systemz_gpr(emit, 13));
-    systemz_op(emit, "LMG", "%s,%s,40(%s)", systemz_temp(emit, 0), systemz_gpr(emit, 12), systemz_gpr(emit, 13));
-    systemz_op(emit, "BR", "%s", systemz_gpr(emit, 14));
+    systemz_mvs_emit_return(emit, 8, 24, 40);
 }
 
 const systemz_abi_ops_t systemz_mvs_arena_64_abi_ops = {

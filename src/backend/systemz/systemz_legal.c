@@ -118,7 +118,7 @@ bool anvil_mainframe_verify_mir_legal(const anvil_mir_func_t *mir, anvil_mainfra
         .pointer_bits = (uint16_t)(desc->ptr_size * 8),
         /* Stack-argument immediates number the parameter-list entries, or
          * are byte offsets aligned to the value's size. */
-        .stack_arg_align = desc->abi_ops->parameter_list ? 1 : 0,
+        .stack_arg_align = desc->abi_ops->stack_arg_align,
         .select_classes = ANVIL_IR_SELECT_EVERY_CLASS,
         .hook = systemz_legal_hook,
         .user = desc,

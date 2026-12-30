@@ -134,3 +134,86 @@ void systemz_emit_external(anvil_strbuf_t *out, const char *directive, const cha
         done += chunk;
     }
 }
+
+/* HLASM's spelling with '@' for '_', which Assembler XF lacks: a plain
+ * name reads as GCCMVS spells it (PDPCLIB's PRINTF, @@CRT0). */
+bool systemz_xf_symbol_name(char *dest, size_t max_len, const char *src)
+{
+    if (!systemz_symbol_name(dest, max_len, src))
+        return false;
+    for (char *c = dest; *c; c++)
+        if (*c == '_')
+            *c = '@';
+    return true;
+}
+
+/* A statement ends in column 71; a remark starts in column 31 and stops
+ * there. */
+enum { SYSTEMZ_REMARK_COLUMN = 31, SYSTEMZ_LAST_COLUMN = 71 };
+
+void systemz_hlasm_remark(anvil_strbuf_t *out, size_t start, const char *remark)
+{
+    size_t column = out->len - start;
+    if (remark && column + 1 < SYSTEMZ_LAST_COLUMN) {
+        size_t at = column < SYSTEMZ_REMARK_COLUMN - 1 ? SYSTEMZ_REMARK_COLUMN - 1 : column + 1;
+        anvil_strbuf_appendf(out, "%*s%.*s", (int)(at - column), "", (int)(SYSTEMZ_LAST_COLUMN - at), remark);
+    }
+    anvil_strbuf_append(out, "\n");
+}
+
+/* Without ALIAS, a renamed symbol's source name is a remark beside it. */
+void systemz_xf_emit_external(anvil_strbuf_t *out, const char *directive, const char *src)
+{
+    char name[SYSTEMZ_SHORT_SYMBOL + 1];
+    systemz_xf_symbol_name(name, sizeof(name), src);
+    size_t start = out->len;
+    anvil_strbuf_appendf(out, "         %-5s %s", directive, name);
+    systemz_hlasm_remark(out, start, src && (systemz_symbol_is_renamed(src) || strchr(src, '_')) ? src : NULL);
+}
+
+typedef struct {
+    char name[SYSTEMZ_SHORT_SYMBOL + 1];
+    const char *source;
+} systemz_xf_spelling_t;
+
+static int systemz_xf_spelling_order(const void *a, const void *b)
+{
+    const systemz_xf_spelling_t *left = a, *right = b;
+    int order = strcmp(left->name, right->name);
+    return order ? order : strcmp(left->source, right->source);
+}
+
+/* The module's name, functions and globals spelled and sorted: two
+ * neighbours alike under different source names collide. */
+bool systemz_xf_names_distinct(anvil_module_t *mod)
+{
+    size_t count = 1;
+    for (const anvil_func_t *func = mod->funcs; func; func = func->next)
+        count++;
+    for (const anvil_global_t *g = mod->globals; g; g = g->next)
+        count++;
+    systemz_xf_spelling_t *names = malloc(count * sizeof(*names));
+    if (!names) {
+        anvil_set_error(mod->ctx, ANVIL_ERR_NOMEM, "out of memory checking the module's Assembler XF names");
+        return false;
+    }
+    size_t n = 0;
+    names[n++].source = mod->name && mod->name[0] ? mod->name : "anvil";
+    for (const anvil_func_t *func = mod->funcs; func; func = func->next)
+        names[n++].source = func->name ? func->name : "";
+    for (const anvil_global_t *g = mod->globals; g; g = g->next)
+        names[n++].source = g->value && g->value->name ? g->value->name : "";
+    for (size_t i = 0; i < n; i++)
+        systemz_xf_symbol_name(names[i].name, sizeof(names[i].name), names[i].source);
+    qsort(names, n, sizeof(*names), systemz_xf_spelling_order);
+    bool distinct = true;
+    for (size_t i = 1; i < n && distinct; i++) {
+        if (strcmp(names[i - 1].name, names[i].name) == 0 && strcmp(names[i - 1].source, names[i].source) != 0) {
+            anvil_set_error(mod->ctx, ANVIL_ERR_CODEGEN, "symbols '%s' and '%s' both spell %s in Assembler XF's 8 characters", names[i - 1].source,
+                            names[i].source, names[i].name);
+            distinct = false;
+        }
+    }
+    free(names);
+    return distinct;
+}

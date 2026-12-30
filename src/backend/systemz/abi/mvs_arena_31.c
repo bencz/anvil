@@ -18,15 +18,10 @@ static void emit_prologue(systemz_emit_t *emit)
     systemz_op(emit, "LR", "%s,%s", systemz_gpr(emit, 13), systemz_temp(emit, 2));
 }
 
+/* R13 back from the save area's back chain, R14 and R0-R12 from it. */
 static void emit_epilogue(systemz_emit_t *emit)
 {
-    systemz_op(emit, "L", "%s,4(%s%s)", systemz_gpr(emit, 13), systemz_no_index(emit), systemz_gpr(emit, 13));
-    systemz_op(emit, "L", "%s,12(%s%s)", systemz_temp(emit, 14), systemz_no_index(emit), systemz_gpr(emit, 13));
-    /* R0 carries the low word of a pair result: the restore starts past
-     * it, at R1's slot (R<n> at 20 + 4 * n). */
-    bool pair = emit->ret_low_word != ANVIL_MIR_NO_VREG;
-    systemz_op(emit, "LM", "%s,%s,%d(%s)", systemz_temp(emit, pair ? 1 : 0), systemz_gpr(emit, 12), pair ? 24 : 20, systemz_gpr(emit, 13));
-    systemz_op(emit, "BR", "%s", systemz_gpr(emit, 14));
+    systemz_mvs_emit_return(emit, 4, 12, 20);
 }
 
 const systemz_abi_ops_t systemz_mvs_arena_31_abi_ops = {

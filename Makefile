@@ -101,6 +101,7 @@ BACKEND_SRCS = \
 	$(SRC_DIR)/backend/systemz/systemz_codegen.c \
 	$(SRC_DIR)/backend/systemz/abi/mvs_arena_31.c \
 	$(SRC_DIR)/backend/systemz/abi/mvs_arena_64.c \
+	$(SRC_DIR)/backend/systemz/abi/mvs_os.c \
 	$(SRC_DIR)/backend/systemz/abi/elf64.c \
 	$(SRC_DIR)/backend/systemz/asm/atomic.c \
 	$(SRC_DIR)/backend/systemz/asm/hlasm.c \
@@ -323,6 +324,8 @@ TESTS = \
 	$(BUILD_DIR)/tests/backend_dispatch_regression \
 	$(BUILD_DIR)/tests/mainframe_mir_lowering_regression \
 	$(BUILD_DIR)/tests/systemz_elf_regression \
+	$(BUILD_DIR)/tests/mvs_os_linkage_regression \
+	$(BUILD_DIR)/tests/systemz_xf_regression \
 	$(BUILD_DIR)/tests/systemz_length_regression \
 	$(BUILD_DIR)/tests/systemz_vector_regression \
 	$(BUILD_DIR)/tests/fcmp_backend_regression \

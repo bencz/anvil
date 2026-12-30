@@ -143,7 +143,13 @@ int main(void)
         {ANVIL_ARCH_PPC32, ANVIL_ABI_SYSV, ANVIL_ABI_MVS, ANVIL_SYNTAX_GAS, "probe:", "\t.text"},
         {ANVIL_ARCH_PPC64, ANVIL_ABI_SYSV, ANVIL_ABI_MVS, ANVIL_SYNTAX_GAS, ".quad .L.probe,.TOC.@tocbase,0", ".abiversion 1"},
         {ANVIL_ARCH_PPC64LE, ANVIL_ABI_SYSV, ANVIL_ABI_MVS, ANVIL_SYNTAX_GAS, "probe:", ".abiversion 2"},
-        {ANVIL_ARCH_S370, ANVIL_ABI_MVS, ANVIL_ABI_SYSV, ANVIL_SYNTAX_HLASM, "STM   R14,R12,12(R13)", "AMODE 24"},
+        /* Assembler XF names no addressing modes. */
+        {ANVIL_ARCH_S370, ANVIL_ABI_MVS, ANVIL_ABI_SYSV, ANVIL_SYNTAX_HLASM, "STM   R14,R12,12(R13)", " CSECT"},
+        /* The OS linkage: the frame at the caller's NAB (76, or the F4SA's 136). */
+        {ANVIL_ARCH_S370, ANVIL_ABI_MVS_OS, ANVIL_ABI_SYSV, ANVIL_SYNTAX_HLASM, "L     R15,76(,R13)", " CSECT"},
+        {ANVIL_ARCH_S370_XA, ANVIL_ABI_MVS_OS, ANVIL_ABI_SYSV, ANVIL_SYNTAX_HLASM, "L     R15,76(,R13)", "AMODE 31"},
+        {ANVIL_ARCH_S390, ANVIL_ABI_MVS_OS, ANVIL_ABI_SYSV, ANVIL_SYNTAX_HLASM, "L     R15,76(,R13)", "AMODE 31"},
+        {ANVIL_ARCH_ZARCH, ANVIL_ABI_MVS_OS, ANVIL_ABI_WIN64, ANVIL_SYNTAX_HLASM, "LG    R15,136(,R13)", "AMODE 64"},
         {ANVIL_ARCH_S370_XA, ANVIL_ABI_MVS, ANVIL_ABI_SYSV, ANVIL_SYNTAX_HLASM, "STM   R14,R12,12(R13)", "AMODE 31"},
         {ANVIL_ARCH_S390, ANVIL_ABI_MVS, ANVIL_ABI_SYSV, ANVIL_SYNTAX_HLASM, "STM   R14,R12,12(R13)", "AMODE 31"},
         {ANVIL_ARCH_ZARCH, ANVIL_ABI_MVS, ANVIL_ABI_WIN64, ANVIL_SYNTAX_HLASM, "STMG  R14,R12,24(R13)", "AMODE 64"},
@@ -160,6 +166,6 @@ int main(void)
     if (failures)
         return 1;
 
-    puts("Backend dispatch: 8 targets, 3 configurations, 4 entry cases passed");
+    puts("Backend dispatch: 12 targets, 3 configurations, 4 entry cases passed");
     return 0;
 }

@@ -217,7 +217,8 @@ printed (z/Architecture's Linux form after `ANVIL_SYNTAX_HLASM`) is refused.
 
 **Parameters:**
 - `ctx`: Context
-- `abi`: ABI variant (`ANVIL_ABI_DEFAULT`, `ANVIL_ABI_SYSV`, `ANVIL_ABI_DARWIN`, `ANVIL_ABI_WIN64`, `ANVIL_ABI_MVS`)
+- `abi`: ABI variant (`ANVIL_ABI_DEFAULT`, `ANVIL_ABI_SYSV`, `ANVIL_ABI_DARWIN`, `ANVIL_ABI_WIN64`, `ANVIL_ABI_MVS`,
+  `ANVIL_ABI_MVS_OS`)
 
 **Returns:** `ANVIL_OK` on success, error code on failure.
 
@@ -2477,12 +2478,21 @@ typedef enum {
     ANVIL_ABI_SYSV,         // System V ABI (Linux, BSD)
     ANVIL_ABI_DARWIN,       // Darwin/macOS (Mach-O, underscore prefix)
     ANVIL_ABI_WIN64,        // Windows x64 ABI
-    ANVIL_ABI_MVS           // IBM MVS/z/OS
+    ANVIL_ABI_MVS,          // IBM MVS and z/OS: ANVIL's arena linkage
+    ANVIL_ABI_MVS_OS        // IBM MVS and z/OS: the standard OS linkage
 } anvil_abi_t;
 ```
 
 Set with `anvil_ctx_set_abi`. On x86_64 the SysV, Darwin, and Win64 variants are
-all honored by the backend.
+all honored by the backend. The SystemZ HLASM targets (S/370, S/370-XA, S/390,
+z/Architecture) take two linkages. `ANVIL_ABI_MVS`, the default, is ANVIL's
+arena linkage, for calls among ANVIL code. `ANVIL_ABI_MVS_OS` is the standard
+linkage of MVS and z/OS that GCCMVS, PDPCLIB, JCC, Metal C, COBOL, PL/I and
+assembler programs use: R13 the save area (72 bytes, or the F4SA on
+z/Architecture), frames taken at the next available byte the caller keeps,
+R1 the argument list, results in R15 (and R0) or F0
+(doc/MAINFRAME.md, "The OS linkage of MVS and z/OS"). XPLINK is not
+supported.
 
 ### anvil_cc_t
 
@@ -2494,7 +2504,9 @@ typedef enum {
     ANVIL_CC_FASTCALL,      // Fastcall
     ANVIL_CC_SYSV,          // System V AMD64 ABI
     ANVIL_CC_WIN64,         // Windows x64
-    ANVIL_CC_MVS            // MVS linkage (mainframe)
+    ANVIL_CC_MVS,           // MVS linkage (mainframe)
+    ANVIL_CC_MVS_OS,        // OS linkage: R1 addresses the arguments' values
+    ANVIL_CC_MVS_OS_REF     // OS linkage: R1 addresses the arguments' addresses, the last flagged
 } anvil_cc_t;
 ```
 
@@ -2502,7 +2514,12 @@ Stored immutably in `ANVIL_TYPE_FUNC` through `anvil_type_func_cc`. The
 constructor canonicalizes DEFAULT/C aliases and rejects target-incompatible
 values: x86 supports cdecl/stdcall/fastcall, x86-64 selects SysV or Win64 from
 the target ABI, ARM/PPC use their SysV ABI class, and the mainframes use MVS
-(z/Architecture under `ANVIL_ABI_SYSV`: SysV, the s390x ELF ABI).
+(z/Architecture under `ANVIL_ABI_SYSV`: SysV, the s390x ELF ABI). Under
+`ANVIL_ABI_MVS_OS` the default is `ANVIL_CC_MVS_OS` (a list of values, as C
+compilers pass), and a function type may take `ANVIL_CC_MVS_OS_REF` (a list
+of addresses, the last one's high-order bit set in AMODE 24 and 31, as
+`CALL ...,VL`, COBOL and PL/I pass); a definition of that convention cannot
+be variadic.
 
 ### anvil_syntax_t
 
@@ -2515,7 +2532,8 @@ typedef enum {
 ```
 
 Set with `anvil_ctx_set_syntax`. HLASM is accepted only for mainframe targets
-under their MVS linkage; GAS is accepted only for x86, ARM64, PowerPC and
+under their MVS linkages (on S/370 the printer keeps to Assembler XF's subset
+of it: doc/MAINFRAME.md, "Assembler XF"); GAS is accepted only for x86, ARM64, PowerPC and
 z/Architecture under `ANVIL_ABI_SYSV` (the backend's `abi_syntax` hook names
 the syntax an ABI prints). Unsupported
 target/syntax pairs are rejected without mutating the context or backend.

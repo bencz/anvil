@@ -1016,7 +1016,7 @@ src/backend/systemz/
     systemz_lower.c, systemz_legal.c, systemz_codegen.c
     systemz_target.c, systemz_internal.h
     targets/s370.c, targets/s370_xa.c, targets/s390.c, targets/zarch.c
-    abi/mvs_arena_31.c, abi/mvs_arena_64.c, abi/elf64.c
+    abi/mvs_arena_31.c, abi/mvs_arena_64.c, abi/mvs_os.c, abi/elf64.c
     asm/hlasm.c, asm/statement.c, asm/hlasm_data.c, asm/hlasm_names.c, asm/hlasm_dispatch.c, asm/hlasm_decimal.c, asm/gas.c
 ```
 
@@ -1302,17 +1302,18 @@ should follow ARM64's MachineIR structure.
 | PPC32 | `ANVIL_ARCH_PPC32` | MachineIR | System V (ELF) | GAS | Lowering/emission regressions; native ABI coverage incomplete |
 | PPC64 (ELFv1) | `ANVIL_ARCH_PPC64` | MachineIR | ELFv1 (BE) | GAS | Lowering/emission regressions; native ABI coverage incomplete |
 | PPC64LE (ELFv2) | `ANVIL_ARCH_PPC64LE` | MachineIR | ELFv2 (LE) | GAS | Lowering/emission regressions; native ABI coverage incomplete |
-| S/370 | `ANVIL_ARCH_S370` | MachineIR | ANVIL MVS-oriented arena | HLASM | Lowering/text regressions; native linkage incomplete |
-| S/370-XA | `ANVIL_ARCH_S370_XA` | MachineIR | ANVIL MVS-oriented arena | HLASM | Lowering/text regressions; native linkage incomplete |
-| S/390 | `ANVIL_ARCH_S390` | MachineIR | ANVIL MVS-oriented arena | HLASM | Lowering/text regressions; native linkage incomplete |
-| z/Architecture | `ANVIL_ARCH_ZARCH` | MachineIR | ANVIL MVS-oriented arena | HLASM | Lowering/text regressions; native linkage incomplete |
+| S/370 | `ANVIL_ARCH_S370` | MachineIR | ANVIL's arena (default); the OS linkage of MVS (`ANVIL_ABI_MVS_OS`) | Assembler XF (HLASM's subset) | Assembled by Assembler XF and the OS linkage run under MVS 3.8 with GCCMVS's code and PDPCLIB (`tests/run_tk5.py`) |
+| S/370-XA | `ANVIL_ARCH_S370_XA` | MachineIR | ANVIL's arena (default); the OS linkage of MVS | HLASM | Lowering/text regressions (MVS 3.8 cannot run 31-bit code) |
+| S/390 | `ANVIL_ARCH_S390` | MachineIR | ANVIL's arena (default); the OS linkage of MVS | HLASM | Lowering/text regressions |
+| z/Architecture | `ANVIL_ARCH_ZARCH` | MachineIR | ANVIL's arena (default); the OS linkage of z/OS (F4SA); no XPLINK | HLASM | Lowering/text regressions |
 | z/Architecture (`ANVIL_ABI_SYSV`) | `ANVIL_ARCH_ZARCH` | MachineIR | Linux s390x ELF | GAS | Executed under qemu against clang (aggregates and variadic calls without over-aligned members, kernels, MCC corpus) |
 | m68k | `ANVIL_ARCH_M68K` | MachineIR | Linux m68k SysV (ELF) | GAS (Motorola syntax) | Linux execution-tested under qemu-user on every CPU model (see "m68k Backend Implementation Notes") |
 
 > **Output syntax:** The x86 backends emit **GAS / AT&T syntax only**.
 > Intel/NASM/MASM output is not exposed until an emitter implements it
 > completely. ARM64 and PowerPC emit their GAS syntax, m68k GAS's Motorola
-> syntax with `%`-prefixed registers; mainframe backends emit IBM HLASM, and
+> syntax with `%`-prefixed registers; mainframe backends emit IBM HLASM (S/370
+> Assembler XF's subset of it), and
 > z/Architecture under the Linux s390x ABI the GNU assembler's syntax.
 
 All six MachineIR emitter families implement `i1` as a normalized 0/1 value

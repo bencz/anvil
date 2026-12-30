@@ -5,8 +5,9 @@
  * allocation, and emission pipeline. Target descriptors hold the
  * architectural and ABI facts that differ between variants. Implementation
  * components live under src/backend/systemz; these public names are retained
- * for source compatibility. HLASM and the current arena linkage are separate
- * policies, not universal properties of the instruction set.
+ * for source compatibility. HLASM and the linkages (ANVIL's arena, the OS
+ * linkage, the Linux ELF ABI) are separate policies, not universal
+ * properties of the instruction set.
  */
 
 #ifndef ANVIL_MAINFRAME_MIR_H
@@ -27,7 +28,14 @@ typedef enum {
     ANVIL_MAINFRAME_VARIANT_ZARCH,
     /* z/Architecture under the Linux s390x ELF ABI, printed for the GNU
      * assembler (ANVIL_ARCH_ZARCH with ANVIL_ABI_SYSV). */
-    ANVIL_MAINFRAME_VARIANT_ZARCH_LINUX
+    ANVIL_MAINFRAME_VARIANT_ZARCH_LINUX,
+    /* The standard OS linkage of MVS and z/OS (ANVIL_ABI_MVS_OS) on each
+     * architecture: 72-byte save areas under 24 and 31 bits, F4SA under
+     * 64. */
+    ANVIL_MAINFRAME_VARIANT_S370_OS,
+    ANVIL_MAINFRAME_VARIANT_S370_XA_OS,
+    ANVIL_MAINFRAME_VARIANT_S390_OS,
+    ANVIL_MAINFRAME_VARIANT_ZARCH_OS
 } anvil_mainframe_variant_t;
 
 typedef struct {
@@ -44,6 +52,8 @@ typedef struct {
     /* Alignment of the frame's storage (bytes): the most a frame object
      * can rely on. */
     unsigned stack_alignment;
+    /* The AMODE and RMODE the module declares (NULL: none, as Assembler XF
+     * on S/370 has no such statements). */
     const char *amode;
     const char *rmode;
     anvil_fp_format_t fp_format;

@@ -1419,7 +1419,8 @@ static void test_long_counted_loops(void)
         {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z10, true, 6700, ",1\n         JLNH  STEPS#B", "         BRCTG "},
         {ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z900, true, 6700, ",R0\n         JLNH  STEPS#B", "         BRCTG "},
         {ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT, ANVIL_CPU_S390_G5, false, 6700, "         L     R15,=A(STEPS#B1)\n         BCTR  R", "         BRCT  "},
-        {ANVIL_ARCH_S370, ANVIL_ABI_DEFAULT, ANVIL_CPU_S370_BASE, false, 400, "         L     R15,=A(STEPS#B1)\n         BCTR  R", "         BCT   "},
+        /* Assembler XF numbers the label. */
+        {ANVIL_ARCH_S370, ANVIL_ABI_DEFAULT, ANVIL_CPU_S370_BASE, false, 400, "         L     R15,=A(#", "         BCT   "},
     };
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
         int before = failures;

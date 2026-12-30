@@ -6,6 +6,8 @@
 
 #include <ctype.h>
 #include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
 
 /* The extended mnemonics' conditions (BE/JE, BNH/JNH, ...) by
  * condition-code mask; another mask takes BC/BRC with the mask. */
@@ -181,18 +183,94 @@ void systemz_op_to_label(systemz_emit_t *emit, const char *mnemonic, const char 
 
 void systemz_label(systemz_emit_t *emit, const char *label)
 {
-    emit->syntax->label(&emit->code, label);
+    emit->syntax->label(&emit->code, label, systemz_local_label_text(emit, label));
+}
+
+/* A short local label: '#', the function's ordinal in SYSTEMZ_SHORT_ORDINAL
+ * base-36 digits and the label's number in SYSTEMZ_SHORT_LABEL digits,
+ * the number being the label text's place among the function's. */
+enum { SYSTEMZ_SHORT_ORDINAL = 3, SYSTEMZ_SHORT_LABEL = 4, SYSTEMZ_SHORT_RADIX = 36 };
+
+static const char systemz_short_alphabet[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+static bool systemz_short_digits(char *dest, size_t value, size_t digits)
+{
+    const char *alphabet = systemz_short_alphabet;
+    for (size_t i = digits; i-- > 0;) {
+        dest[i] = alphabet[value % SYSTEMZ_SHORT_RADIX];
+        value /= SYSTEMZ_SHORT_RADIX;
+    }
+    return value == 0;
+}
+
+static bool systemz_short_label(systemz_emit_t *emit, const char *text, char *dest, size_t len)
+{
+    size_t index = 0;
+    while (index < emit->num_local_labels && strcmp(emit->local_labels[index], text) != 0)
+        index++;
+    if (index == emit->num_local_labels) {
+        if (emit->num_local_labels == emit->local_label_capacity) {
+            size_t capacity = emit->local_label_capacity ? emit->local_label_capacity * 2 : 16;
+            char **labels = realloc(emit->local_labels, capacity * sizeof(*labels));
+            if (!labels)
+                return false;
+            emit->local_labels = labels;
+            emit->local_label_capacity = capacity;
+        }
+        size_t length = strlen(text) + 1;
+        char *copy = malloc(length);
+        if (!copy)
+            return false;
+        memcpy(copy, text, length);
+        emit->local_labels[emit->num_local_labels++] = copy;
+    }
+    if (len < 1 + SYSTEMZ_SHORT_ORDINAL + SYSTEMZ_SHORT_LABEL + 1)
+        return false;
+    dest[0] = '#';
+    dest[1 + SYSTEMZ_SHORT_ORDINAL + SYSTEMZ_SHORT_LABEL] = '\0';
+    return systemz_short_digits(dest + 1, emit->ordinal, SYSTEMZ_SHORT_ORDINAL) &&
+           systemz_short_digits(dest + 1 + SYSTEMZ_SHORT_ORDINAL, index, SYSTEMZ_SHORT_LABEL);
+}
+
+const char *systemz_local_label_text(const systemz_emit_t *emit, const char *label)
+{
+    if (!emit->syntax->short_local_labels || label[0] != '#' || strlen(label) != 1 + SYSTEMZ_SHORT_ORDINAL + SYSTEMZ_SHORT_LABEL)
+        return NULL;
+    size_t index = 0;
+    for (const char *digit = label + 1 + SYSTEMZ_SHORT_ORDINAL; *digit; digit++) {
+        const char *at = strchr(systemz_short_alphabet, *digit);
+        if (!at)
+            return NULL;
+        index = index * SYSTEMZ_SHORT_RADIX + (size_t)(at - systemz_short_alphabet);
+    }
+    return index < emit->num_local_labels ? emit->local_labels[index] : NULL;
+}
+
+void systemz_local_labels_clear(systemz_emit_t *emit)
+{
+    for (size_t i = 0; i < emit->num_local_labels; i++)
+        free(emit->local_labels[i]);
+    emit->num_local_labels = 0;
 }
 
 void systemz_local_label(systemz_emit_t *emit, char *dest, size_t len, const char *format, ...)
 {
-    int prefix = snprintf(dest, len, "%s", emit->local_prefix);
+    char text[SYSTEMZ_INTERNAL_LABEL_CAP];
+    int prefix = snprintf(text, sizeof(text), "%s", emit->local_prefix);
     va_list args;
     va_start(args, format);
-    int suffix = prefix < 0 || (size_t)prefix >= len ? -1 : vsnprintf(dest + prefix, len - (size_t)prefix, format, args);
+    int suffix = prefix < 0 || (size_t)prefix >= sizeof(text) ? -1 : vsnprintf(text + prefix, sizeof(text) - (size_t)prefix, format, args);
     va_end(args);
-    if (suffix < 0 || (size_t)(prefix + suffix) >= len)
+    bool ok = suffix >= 0 && (size_t)(prefix + suffix) < sizeof(text);
+    if (ok && emit->syntax->short_local_labels)
+        ok = systemz_short_label(emit, text, dest, len);
+    else if (ok)
+        ok = (size_t)snprintf(dest, len, "%s", text) < len;
+    if (!ok) {
+        if (len)
+            dest[0] = '\0';
         emit->code.failed = true;
+    }
 }
 
 /* BRC, BC or BRCL under `mask`, spelled by its extended mnemonic where one

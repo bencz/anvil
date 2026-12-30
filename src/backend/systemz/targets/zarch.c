@@ -2,47 +2,63 @@
  * ANVIL - IBM z/Architecture backend wrapper.
  *
  * The implementation lives in the SystemZ family MachineIR pipeline.
- * This target binds HLASM to ANVIL's MVS-oriented arena linkage (the
- * default ABI); under ANVIL_ABI_SYSV the backend takes the Linux s390x
- * descriptor below. Native z/OS interoperability is not
- * established by this binding.
+ * This target binds HLASM to ANVIL's arena linkage (the default ABI),
+ * to the OS linkage of z/OS under ANVIL_ABI_MVS_OS (the F4SA chained at
+ * the caller's next available byte, a list of 8-byte argument slots: see
+ * abi/mvs_os.c), and under ANVIL_ABI_SYSV to the Linux s390x descriptor
+ * below.  XPLINK is not supported.
  */
 
 #include "../systemz_internal.h"
 
+#define ZARCH_FACTS \
+    .arch = ANVIL_ARCH_ZARCH, \
+    .ptr_size = 8, \
+    .addr_bits = 64, \
+    .word_size = 8, \
+    .num_fpr = 16, \
+    .save_area_size = 144, \
+    .stack_alignment = 8, \
+    .amode = "64", \
+    .rmode = "ANY", \
+    .fp_format = ANVIL_FP_HFP_IEEE, \
+    .big_endian = true, \
+    .has_64bit_gprs = true, \
+    .param_list_reg = 1, \
+    .return_addr_reg = 14, \
+    .return_gpr = 15, \
+    .return_fpr = 0, \
+    .base_reg = 12, \
+    .save_area_reg = 13, \
+    .alloc_fpr_regs = systemz_s390_fprs, \
+    .num_alloc_fpr_regs = sizeof(systemz_s390_fprs) / sizeof(systemz_s390_fprs[0]), \
+    .scratch_gpr_regs = systemz_scratch_gprs, \
+    .num_scratch_gpr_regs = sizeof(systemz_scratch_gprs) / sizeof(systemz_scratch_gprs[0]), \
+    .scratch_fpr_regs = systemz_s390_scratch_fprs, \
+    .num_scratch_fpr_regs = sizeof(systemz_s390_scratch_fprs) / sizeof(systemz_s390_scratch_fprs[0]), \
+    .asm_ops = &systemz_hlasm_ops
+
 const anvil_mainframe_target_desc_t zarch_target_desc = {
     .variant = ANVIL_MAINFRAME_VARIANT_ZARCH,
-    .arch = ANVIL_ARCH_ZARCH,
     .name = "IBM Z/ARCHITECTURE",
-    .ptr_size = 8,
-    .addr_bits = 64,
-    .word_size = 8,
-    .num_fpr = 16,
-    .save_area_size = 144,
+    ZARCH_FACTS,
     .fp_temp_offset = 144,
-    .stack_alignment = 8,
     .local_area_offset = 160,
-    .amode = "64",
-    .rmode = "ANY",
-    .fp_format = ANVIL_FP_HFP_IEEE,
-    .big_endian = true,
-    .has_64bit_gprs = true,
-    .param_list_reg = 1,
-    .return_addr_reg = 14,
-    .return_gpr = 15,
-    .return_fpr = 0,
-    .base_reg = 12,
-    .save_area_reg = 13,
     .alloc_gpr_regs = systemz_alloc_gprs,
     .num_alloc_gpr_regs = sizeof(systemz_alloc_gprs) / sizeof(systemz_alloc_gprs[0]),
-    .alloc_fpr_regs = systemz_s390_fprs,
-    .num_alloc_fpr_regs = sizeof(systemz_s390_fprs) / sizeof(systemz_s390_fprs[0]),
-    .scratch_gpr_regs = systemz_scratch_gprs,
-    .num_scratch_gpr_regs = sizeof(systemz_scratch_gprs) / sizeof(systemz_scratch_gprs[0]),
-    .scratch_fpr_regs = systemz_s390_scratch_fprs,
-    .num_scratch_fpr_regs = sizeof(systemz_s390_scratch_fprs) / sizeof(systemz_s390_scratch_fprs[0]),
-    .abi_ops = &systemz_mvs_arena_64_abi_ops,
-    .asm_ops = &systemz_hlasm_ops
+    .abi_ops = &systemz_mvs_arena_64_abi_ops
+};
+
+/* The OS linkage of 64-bit z/OS: F4SA save areas (Metal C's). */
+const anvil_mainframe_target_desc_t zarch_os_target_desc = {
+    .variant = ANVIL_MAINFRAME_VARIANT_ZARCH_OS,
+    .name = "IBM Z/ARCHITECTURE OS LINKAGE",
+    ZARCH_FACTS,
+    .fp_temp_offset = SYSTEMZ_OS_FP_TEMP_64,
+    .local_area_offset = SYSTEMZ_OS_LOCAL_AREA_64,
+    .alloc_gpr_regs = systemz_os_alloc_gprs,
+    .num_alloc_gpr_regs = sizeof(systemz_os_alloc_gprs) / sizeof(systemz_os_alloc_gprs[0]),
+    .abi_ops = &systemz_mvs_os_64_abi_ops
 };
 
 /* The Linux s390x ELF ABI (the zSeries ELF ABI supplement): arguments in
@@ -91,5 +107,5 @@ const anvil_backend_ops_t anvil_backend_zarch = {
     .name = "z/Architecture",
     .arch = ANVIL_ARCH_ZARCH,
     ANVIL_SYSTEMZ_BACKEND_OPS,
-    .abi_support = ANVIL_ABI_BIT(ANVIL_ABI_MVS) | ANVIL_ABI_BIT(ANVIL_ABI_SYSV),
+    .abi_support = ANVIL_ABI_BIT(ANVIL_ABI_MVS) | ANVIL_ABI_BIT(ANVIL_ABI_MVS_OS) | ANVIL_ABI_BIT(ANVIL_ABI_SYSV),
 };

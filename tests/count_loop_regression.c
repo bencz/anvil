@@ -1394,6 +1394,25 @@ static anvil_module_t *build_lockstep_copy(anvil_ctx_t *ctx, enum lockstep_shape
  * lines holding `add` (and ending in `amount` when given).  The MVS
  * linkage may leave the fixed-point-overflow interrupt on, so its adds are
  * LA (z/Architecture), BCTR or BCTGR for a decrement, else ALR. */
+
+/* The second block's label line (block 1): HLASM's <function>#B1, or under
+ * Assembler XF (S/370), whose local labels are numbered names starting
+ * with '#', the second such label the function defines. */
+static const char *hlasm_second_block(const char *assembly)
+{
+    const char *label = strstr(assembly, "#B1 ");
+    if (label)
+        return label;
+    unsigned seen = 0;
+    for (const char *line = assembly; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL) {
+        const char *end = strchr(line, '\n');
+        const char *defined = strstr(line, " DS    0H");
+        if (line[0] == '#' && defined && (!end || defined < end) && ++seen == 2)
+            return line;
+    }
+    return NULL;
+}
+
 static void test_lockstep_pointers(void)
 {
     static const struct {
@@ -1451,7 +1470,7 @@ static void test_lockstep_pointers(void)
         bool built = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
         const char *loop = NULL, *end = NULL;
         if (built && rows[r].hlasm) {
-            const char *label = strstr(assembly, "#B1 ");
+            const char *label = hlasm_second_block(assembly);
             loop = label ? strchr(label, '\n') : NULL;
             end = loop ? strstr(loop, " DS    0H") : NULL;
         } else if (built) {

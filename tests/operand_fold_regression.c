@@ -3650,7 +3650,8 @@ static const storage_compare_case_t storage_compare_cases[] = {
     {ANVIL_ARCH_ZARCH, false, true, false, "CL    R", "L    BELOW"},
     {ANVIL_ARCH_ZARCH, true, false, false, "CG    R", "L    BELOW"},
     {ANVIL_ARCH_ZARCH, true, true, true, "CLG   R", "H    BELOW"},
-    {ANVIL_ARCH_S370, false, true, true, "CL    R", "H    BELOW"},
+    /* Assembler XF numbers the local labels (#...). */
+    {ANVIL_ARCH_S370, false, true, true, "CL    R", "H    #"},
 };
 
 /* SystemZ reads an incoming argument with a single reader in place: the

@@ -216,6 +216,10 @@ static void test_systemz(anvil_arch_t arch, const char *name)
 {
     gen_t g = generator(arch);
     bool z = arch == ANVIL_ARCH_ZARCH;
+    /* Assembler XF (S/370) has no ALIAS: a routine's renamed external
+     * stands alone ('@' and a hash). */
+    const char *routine_add = arch == ANVIL_ARCH_S370 ? "         EXTRN @" : "ALIAS C'__anvil_decimal_add'";
+    const char *routine_from_int = arch == ANVIL_ARCH_S370 ? "         EXTRN @" : "ALIAS C'__anvil_decimal_from_int'";
     anvil_type_t *packed_7_2 = anvil_type_decimal_packed(g.ctx, 7, 2);
     anvil_type_t *packed_8_0 = anvil_type_decimal_packed(g.ctx, 8, 0);
     anvil_type_t *packed_5_3 = anvil_type_decimal_packed(g.ctx, 5, 3);
@@ -258,11 +262,11 @@ static void test_systemz(anvil_arch_t arch, const char *name)
     snprintf(message, sizeof message, "%s: a comparison in CP", name);
     CHECK(assembly && strstr(assembly, "CP    0(16,R14),16(16,R14)"), message);
     snprintf(message, sizeof message, "%s: operands of 31 digits and ASCII zoned ones call the routines", name);
-    CHECK(assembly && strstr(assembly, "ALIAS C'__anvil_decimal_add'"), message);
+    CHECK(assembly && strstr(assembly, routine_add), message);
     snprintf(message, sizeof message, "%s: an 8-digit decimal to an integer by %s", name, z ? "CVBG" : "CVB");
     CHECK(assembly && strstr(assembly, z ? "CVBG  R0,0(,R14)" : "CVB   R0,8(,R14)") != NULL, message);
     snprintf(message, sizeof message, "%s: from an integer by %s", name, z ? "CVDG" : "the routine (a register pair)");
-    CHECK(assembly && (z ? strstr(assembly, "CVDG  R") != NULL : strstr(assembly, "ALIAS C'__anvil_decimal_from_int'") != NULL), message);
+    CHECK(assembly && (z ? strstr(assembly, "CVDG  R") != NULL : strstr(assembly, routine_from_int) != NULL), message);
     if (failures)
         fprintf(stderr, "%s\n", assembly ? assembly : anvil_ctx_get_error(g.ctx));
     free(assembly);
@@ -397,7 +401,7 @@ static void test_systemz_shapes(void)
     anvil_ctx_destroy(g.ctx);
     /* S/370 has no relative branches: a function past one base register's reach branches through R15
      * (L R15,=A(label); BCR), so the operation's result is gathered in R0.  The function f0 is spelled
-     * F0@BFA4K: F0 is a register equate. */
+     * F0@BFA4K: F0 is a register equate; Assembler XF numbers the label, its text beside it. */
     g = generator(ANVIL_ARCH_S370);
     anvil_type_t *packed = anvil_type_decimal_packed(g.ctx, 7, 2);
     anvil_type_t *table = anvil_type_array(g.ctx, g.i32, 4096);
@@ -411,7 +415,8 @@ static void test_systemz_shapes(void)
     }
     anvil_build_ret(g.ctx, anvil_build_decimal_compare(g.ctx, anvil_func_get_param(func, 0), packed, anvil_func_get_param(func, 1), packed, "c"));
     assembly = codegen(g.module);
-    CHECK(assembly && strstr(assembly, "L     R15,=A(F0@BFA4K#DEC0_L0)") && strstr(assembly, "CP    0(16,R14),16(16,R14)") && strstr(assembly, ",R0\n"),
+    CHECK(assembly && strstr(assembly, "L     R15,=A(#") && strstr(assembly, " F0@BFA4K#DEC0_L0\n") && strstr(assembly, "CP    0(16,R14),16(16,R14)") &&
+              strstr(assembly, ",R0\n"),
           "S/370: a long function's decimal comparison branches through R15, its result in R0");
     if (failures)
         fprintf(stderr, "%s\n", assembly ? assembly : anvil_ctx_get_error(g.ctx));

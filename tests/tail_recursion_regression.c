@@ -310,10 +310,12 @@ static int64_t identity_of(int op)
     return op == OP_MUL ? 1 : op == OP_AND ? -1 : 0;
 }
 
+/* Assembler XF (S/370) spells '_' as '@'. */
 static bool same_name(const char *text, const char *name, size_t length)
 {
     for (size_t at = 0; at < length; at++) {
-        if (tolower((unsigned char)text[at]) != tolower((unsigned char)name[at]))
+        bool underscore = name[at] == '_' && text[at] == '@';
+        if (!underscore && tolower((unsigned char)text[at]) != tolower((unsigned char)name[at]))
             return false;
     }
     return true;
@@ -321,7 +323,7 @@ static bool same_name(const char *text, const char *name, size_t length)
 
 static bool symbol_char(char c)
 {
-    return isalnum((unsigned char)c) || c == '_';
+    return isalnum((unsigned char)c) || c == '_' || c == '@';
 }
 
 /* Whether a line of `assembly` that calls (or loads the address to call)

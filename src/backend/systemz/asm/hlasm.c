@@ -2132,8 +2132,9 @@ static void systemz_emit_fp_to_signed_int(systemz_emit_t *emit, const char *dst,
         systemz_label(emit, zero);
         systemz_op(emit, "XR", "%s,%s", dst, dst);
         systemz_label(emit, apply_sign);
-        /* TM of the sign bit: condition code 3 when it is one. */
-        systemz_op(emit, "TM", "%d(%s%s),%u", off, index, base, SYSTEMZ_BYTE_SIGN);
+        /* TM of the sign bit, condition code 3 when it is one; an SI
+         * operand is D(B), with no index field. */
+        systemz_op(emit, "TM", "%d(%s),%u", off, base, SYSTEMZ_BYTE_SIGN);
         systemz_branch(emit, SYSTEMZ_CC_ANY ^ SYSTEMZ_CC_THREE, end);
         systemz_negate(emit, dst, NULL, false);
         systemz_label(emit, end);
@@ -2940,6 +2941,15 @@ void systemz_mvs_emit_call_stack_arg(systemz_emit_t *emit, anvil_mir_instr_info_
     systemz_op(emit, systemz_register_form(emit, SYSTEMZ_STORE), "%s,%s", systemz_temp(emit, 0), list_mem);
 }
 
+/* Whether `symbol` names an internal function `module` defines. */
+static bool systemz_internal_function(const anvil_module_t *module, const char *symbol)
+{
+    for (const anvil_func_t *func = module ? module->funcs : NULL; func; func = func->next)
+        if (!func->is_declaration && func->linkage == ANVIL_LINK_INTERNAL && func->name && strcmp(func->name, symbol) == 0)
+            return true;
+    return false;
+}
+
 void systemz_mvs_emit_call(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index)
 {
     if (emit->outgoing_param_list_offset >= 0 && emit->call_arg_counts && emit->call_arg_counts[index] > 0) {
@@ -2956,7 +2966,11 @@ void systemz_mvs_emit_call(systemz_emit_t *emit, anvil_mir_instr_info_t instr, s
         if (systemz_zarch_mode(emit)) {
             systemz_op(emit, "LARL", "%s,%s", systemz_gpr(emit, 15), upper);
         } else {
-            systemz_op(emit, "L", "%s,%s", systemz_gpr(emit, 15), systemz_literal(emit, SYSTEMZ_LITERAL_EXTERNAL, 4, 0, upper));
+            /* The linkage editor resolves a V-type constant only against
+             * an entry point: an internal function, which has none, is
+             * addressed by an A-type constant. */
+            systemz_literal_kind_t kind = systemz_internal_function(emit->module, instr.symbol) ? SYSTEMZ_LITERAL_ADDRESS : SYSTEMZ_LITERAL_EXTERNAL;
+            systemz_op(emit, "L", "%s,%s", systemz_gpr(emit, 15), systemz_literal(emit, kind, 4, 0, upper));
         }
     } else if (instr.num_uses > 0) {
         anvil_mir_vreg_t callee = anvil_mir_get_instr_use(emit->mir, index, 0);
@@ -2982,6 +2996,20 @@ static void systemz_emit_ret(systemz_emit_t *emit, anvil_mir_instr_info_t instr,
         }
     }
     emit->desc->abi_ops->emit_epilogue(emit);
+}
+
+void systemz_mvs_emit_return(systemz_emit_t *emit, int back, int r14, int r0)
+{
+    bool wide = emit->desc->has_64bit_gprs;
+    const char *load = wide ? "LG" : "L";
+    systemz_op(emit, load, "%s,%d(%s%s)", systemz_gpr(emit, 13), back, systemz_no_index(emit), systemz_gpr(emit, 13));
+    systemz_op(emit, load, "%s,%d(%s%s)", systemz_temp(emit, 14), r14, systemz_no_index(emit), systemz_gpr(emit, 13));
+    /* R0 carries the low word of a pair result: the restore starts past
+     * it, at R1's slot. */
+    bool pair = emit->ret_low_word != ANVIL_MIR_NO_VREG;
+    int r1 = r0 + (int)emit->desc->ptr_size;
+    systemz_op(emit, wide ? "LMG" : "LM", "%s,%s,%d(%s)", systemz_temp(emit, pair ? 1 : 0), systemz_gpr(emit, 12), pair ? r1 : r0, systemz_gpr(emit, 13));
+    systemz_op(emit, "BR", "%s", systemz_gpr(emit, 14));
 }
 
 void systemz_mvs_emit_chain(systemz_emit_t *emit, int frame, int area, bool back)
@@ -3662,14 +3690,37 @@ static void hlasm_instruction(anvil_strbuf_t *out, const char *mnemonic, const c
         anvil_strbuf_appendf(out, "         %s\n", mnemonic);
 }
 
-static void hlasm_label(anvil_strbuf_t *out, const char *label)
+/* Assembler XF knows the S/370 rounding loads by their first names: LRER
+ * and LRDR, which HLASM also spells LEDR and LDXR. */
+static void xf_instruction(anvil_strbuf_t *out, const char *mnemonic, const char *operands)
 {
-    anvil_strbuf_appendf(out, "%-8s DS    0H\n", label);
+    static const char *const renamed[][2] = {{"LEDR", "LRER"}, {"LDXR", "LRDR"}};
+    for (size_t i = 0; i < sizeof(renamed) / sizeof(renamed[0]); i++)
+        if (strcmp(mnemonic, renamed[i][0]) == 0)
+            mnemonic = renamed[i][1];
+    hlasm_instruction(out, mnemonic, operands);
+}
+
+static void hlasm_label(anvil_strbuf_t *out, const char *label, const char *remark)
+{
+    size_t start = out->len;
+    anvil_strbuf_appendf(out, "%-8s DS    0H", label);
+    systemz_hlasm_remark(out, start, remark);
 }
 
 static bool hlasm_literal_operand(const systemz_emit_t *emit, size_t index, char *dest, size_t len)
 {
     return systemz_hlasm_literal_text(&emit->literals[index], dest, len);
+}
+
+/* Assembler XF takes an F or H constant within its signed range alone: an
+ * integer past it is spelled as the signed value of the same bits. */
+static bool xf_literal_operand(const systemz_emit_t *emit, size_t index, char *dest, size_t len)
+{
+    systemz_literal_t literal = emit->literals[index];
+    if (literal.kind == SYSTEMZ_LITERAL_INTEGER && literal.bytes < sizeof(literal.value))
+        literal.value = anvil_opt_sign_extend(literal.value, literal.bytes * 8);
+    return systemz_hlasm_literal_text(&literal, dest, len);
 }
 
 static void hlasm_base_register(systemz_emit_t *emit, const char *label, int reg)
@@ -3721,32 +3772,44 @@ static void hlasm_string_literals(systemz_emit_t *emit)
  * R12 addresses the pool alone.  The frame's size follows as an equate. */
 static void hlasm_function_end(systemz_emit_t *emit)
 {
-    if ((emit->features & ANVIL_FEATURE_ZARCH_IMMREL) || emit->far_branches)
-        anvil_strbuf_appendf(&emit->code, "%sLIT LTORG\n", emit->local_prefix);
-    else
+    char label[SYSTEMZ_INTERNAL_LABEL_CAP];
+    size_t start = emit->code.len;
+    if ((emit->features & ANVIL_FEATURE_ZARCH_IMMREL) || emit->far_branches) {
+        systemz_local_label(emit, label, sizeof(label), "LIT");
+        anvil_strbuf_appendf(&emit->code, "%s LTORG", label);
+        systemz_hlasm_remark(&emit->code, start, systemz_local_label_text(emit, label));
+    } else {
         anvil_strbuf_append(&emit->code, "         LTORG\n");
+    }
     hlasm_string_literals(emit);
-    anvil_strbuf_appendf(&emit->code, "%sDYN EQU   %d\n", emit->local_prefix, emit->frame_size);
+    systemz_local_label(emit, label, sizeof(label), "DYN");
+    start = emit->code.len;
+    anvil_strbuf_appendf(&emit->code, "%s EQU   %d", label, emit->frame_size);
+    systemz_hlasm_remark(&emit->code, start, systemz_local_label_text(emit, label));
 }
 
-const systemz_syntax_t systemz_hlasm_syntax = {
-    .gpr_names = {"R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15"},
-    .fpr_names = {"F0", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "F13", "F14", "F15"},
-    .vr_names = {"V0",  "V1",  "V2",  "V3",  "V4",  "V5",  "V6",  "V7",  "V8",  "V9",  "V10", "V11", "V12", "V13", "V14", "V15",
-                 "V16", "V17", "V18", "V19", "V20", "V21", "V22", "V23", "V24", "V25", "V26", "V27", "V28", "V29", "V30", "V31"},
-    .no_index = ",",
-    .lowercase_mnemonics = false,
-    .long_branch_prefix = "JL",
-    .long_branch = "JLU",
-    .local_prefix = hlasm_local_prefix,
-    .instruction = hlasm_instruction,
-    .label = hlasm_label,
-    .literal_operand = hlasm_literal_operand,
-    .base_register = hlasm_base_register,
-    .address_constant = hlasm_address_constant,
-    .function_begin = hlasm_function_begin,
-    .function_end = hlasm_function_end,
-};
+/* HLASM's statements; Assembler XF reads the same with every symbol of at
+ * most 8 characters. */
+#define SYSTEMZ_HLASM_STATEMENTS \
+    .gpr_names = {"R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15"}, \
+    .fpr_names = {"F0", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "F13", "F14", "F15"}, \
+    .vr_names = {"V0",  "V1",  "V2",  "V3",  "V4",  "V5",  "V6",  "V7",  "V8",  "V9",  "V10", "V11", "V12", "V13", "V14", "V15", \
+    "V16", "V17", "V18", "V19", "V20", "V21", "V22", "V23", "V24", "V25", "V26", "V27", "V28", "V29", "V30", "V31"}, \
+    .no_index = ",", \
+    .lowercase_mnemonics = false, \
+    .long_branch_prefix = "JL", \
+    .long_branch = "JLU", \
+    .local_prefix = hlasm_local_prefix, \
+    .label = hlasm_label, \
+    .base_register = hlasm_base_register, \
+    .address_constant = hlasm_address_constant, \
+    .function_begin = hlasm_function_begin, \
+    .function_end = hlasm_function_end
+
+const systemz_syntax_t systemz_hlasm_syntax = {SYSTEMZ_HLASM_STATEMENTS, .instruction = hlasm_instruction, .literal_operand = hlasm_literal_operand};
+
+const systemz_syntax_t systemz_xf_syntax = {SYSTEMZ_HLASM_STATEMENTS, .instruction = xf_instruction, .literal_operand = xf_literal_operand,
+                                            .short_local_labels = true};
 
 /* The state one printing of the body sets, cleared for another. */
 static void systemz_pass_reset(systemz_emit_t *emit)
@@ -3757,6 +3820,7 @@ static void systemz_pass_reset(systemz_emit_t *emit)
     emit->code_bytes = 0;
     emit->clobbered_gprs = 0;
     emit->label_counter = 0;
+    systemz_local_labels_clear(emit);
     emit->ret_low_word = ANVIL_MIR_NO_VREG;
     emit->fused = false;
     emit->fused_compare = NULL;
@@ -3848,7 +3912,7 @@ static bool systemz_layout_fits(systemz_emit_t *emit, const char **error)
 }
 
 bool systemz_emit_mir(anvil_ctx_t *ctx, const anvil_mir_func_t *mir, anvil_mainframe_variant_t variant, anvil_fp_format_t fp_format,
-                      anvil_cpu_features_t features, char **output, size_t *len)
+                      anvil_cpu_features_t features, const anvil_module_t *module, unsigned ordinal, char **output, size_t *len)
 {
     const anvil_mainframe_target_desc_t *desc = anvil_mainframe_get_target_desc(variant);
     if (!desc || !mir || !output)
@@ -3867,6 +3931,8 @@ bool systemz_emit_mir(anvil_ctx_t *ctx, const anvil_mir_func_t *mir, anvil_mainf
     emit.mir = mir;
     emit.fp_format = fp_format;
     emit.features = features;
+    emit.ordinal = ordinal;
+    emit.module = module;
     anvil_strbuf_init(&emit.code);
     const char *mir_name = anvil_mir_func_name(mir);
     const char *error = NULL;
@@ -3898,6 +3964,8 @@ bool systemz_emit_mir(anvil_ctx_t *ctx, const anvil_mir_func_t *mir, anvil_mainf
     free(emit.call_arg_value_offsets);
     free(emit.call_arg_is_last);
     free(emit.call_arg_counts);
+    systemz_local_labels_clear(&emit);
+    free(emit.local_labels);
     if (!ok || !settled || emit.code.failed) {
         if (error && ctx)
             anvil_set_error(ctx, ANVIL_ERR_CODEGEN, "%s: %s", error, mir_name ? mir_name : "");

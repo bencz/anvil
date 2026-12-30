@@ -660,7 +660,8 @@ static void test_target_layout_relocations(void)
                       "HLASM typed GEP relocation must retain its addend");
                 const char *cast_word = cases[c].pointer_size == 8 ? "EQU   *\n         DC    AD(MTARGET)\n"
                                                                    : "EQU   *\n         DC    A(MTARGET)\n";
-                const char *cast_label = strstr(text, "ALIAS C'cast_slot'");
+                /* Assembler XF (S/370) has no ALIAS: the source name is a remark. */
+                const char *cast_label = strstr(text, cases[c].arch == ANVIL_ARCH_S370 ? " cast_slot\n" : "ALIAS C'cast_slot'");
                 const char *cast_data = cast_label ? strstr(cast_label, "EQU   *\n") : NULL;
                 CHECK(cast_data && strncmp(cast_data, cast_word, strlen(cast_word)) == 0,
                       "HLASM function address cast must relocate to the function");

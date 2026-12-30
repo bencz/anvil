@@ -1257,7 +1257,8 @@ static void test_mainframe_numeric_conversions_use_target_isa(void)
         const char *neg_inf;
         const char *nan;
     } cases[] = {
-        { ANVIL_MAINFRAME_VARIANT_S370, 32, "=X'4E000000'", "=F'312'", "SDR ", "LEDR",
+        /* Assembler XF spells LEDR by its S/370 name. */
+        { ANVIL_MAINFRAME_VARIANT_S370, 32, "=X'4E000000'", "=F'312'", "SDR ", "LRER",
           "=X'7FFFFFFF'\n", "=X'FFFFFFFF'\n", "=X'7FFFFFFFFFFFFFFF'\n" },
         { ANVIL_MAINFRAME_VARIANT_S370_XA, 32, "=X'4E000000'", "=F'312'", "SDR ", "LEDR",
           "=X'7FFFFFFF'\n", "=X'FFFFFFFF'\n", "=X'7FFFFFFFFFFFFFFF'\n" },
@@ -1785,9 +1786,10 @@ static void test_s370_long_functions_branch_through_the_pool(void)
     char *large = s370_chain_text(250);
     CHECK(large != NULL, "a long S/370 function should generate");
     if (large) {
-        check_contains(large, "BAL   R12,12(,R15)\n         DC    AL4(CHAIN#LIT)\n         L     R12,0(,R12)\n         USING CHAIN#LIT,R12",
-                       "a long S/370 function bases R12 on its literal pool");
-        check_contains(large, "CHAIN#LIT LTORG", "the pool carries the base label");
+        /* Assembler XF numbers the pool's label, its text beside its LTORG. */
+        check_contains(large, "BAL   R12,12(,R15)\n         DC    AL4(#", "a long S/370 function bases R12 on its literal pool");
+        check_contains(large, "\n         L     R12,0(,R12)\n         USING #", "a long S/370 function bases R12 on its literal pool");
+        check_contains(large, " LTORG                CHAIN#LIT\n", "the pool carries the base label");
         check_contains(large, "BCR   8,R15", "conditional branches go through a loaded address");
         bool based = false;
         for (const char *line = large; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL) {

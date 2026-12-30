@@ -113,7 +113,8 @@ typedef enum {
     ANVIL_ABI_SYSV,          /* System V ABI (Linux, BSD) */
     ANVIL_ABI_DARWIN,        /* Darwin/macOS (Mach-O, underscore prefix) */
     ANVIL_ABI_WIN64,         /* Windows x64 ABI */
-    ANVIL_ABI_MVS            /* IBM MVS/z/OS */
+    ANVIL_ABI_MVS,           /* IBM MVS and z/OS: ANVIL's arena linkage (calls among ANVIL code alone) */
+    ANVIL_ABI_MVS_OS         /* IBM MVS and z/OS: the standard OS linkage (save areas through R13, R1's parameter list) */
 } anvil_abi_t;
 
 /* How generated code reaches symbols.  STATIC: absolute or PC-relative
@@ -373,7 +374,9 @@ typedef enum {
     ANVIL_CC_FASTCALL,       /* Fastcall */
     ANVIL_CC_SYSV,           /* System V AMD64 ABI */
     ANVIL_CC_WIN64,          /* Windows x64 */
-    ANVIL_CC_MVS             /* MVS linkage (mainframe) */
+    ANVIL_CC_MVS,            /* MVS linkage (mainframe) */
+    ANVIL_CC_MVS_OS,         /* OS linkage, R1 addressing the arguments' values (GCCMVS, PDPCLIB, JCC, Metal C) */
+    ANVIL_CC_MVS_OS_REF      /* OS linkage, R1 addressing the arguments' addresses, the last flagged (CALL ...,VL; COBOL; PL/I) */
 } anvil_cc_t;
 
 /* Linkage types */
@@ -474,7 +477,7 @@ typedef struct {
         anvil_cc_t cc;
         unsigned synonyms;
         unsigned own;
-    } cc_rules[2];
+    } cc_rules[3];
 } anvil_arch_info_t;
 
 #define ANVIL_ABI_BIT(abi) (1u << (abi))

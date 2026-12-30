@@ -26,15 +26,16 @@ src/backend/systemz/
     abi/
         mvs_arena_31.c       ANVIL 32-bit save-area prologue and epilogue
         mvs_arena_64.c       ANVIL 64-bit save-area prologue and epilogue
+        mvs_os.c             The OS linkage of MVS and z/OS: argument lists, save areas, frames at the next available byte
         elf64.c              Linux s390x ELF ABI: arguments, frames, prologue and epilogue, va_list
     asm/
-        hlasm.c             Allocated MIR instructions, the function's printing passes, the HLASM syntax
+        hlasm.c             Allocated MIR instructions, the function's printing passes, the HLASM and Assembler XF syntaxes
         statement.c         Statements in a syntax: instructions and their lengths, labels, branches, the literal table
         vector.c            The vector facility's operations (MIR VECTOR instructions)
         atomic.c            Atomic operations (MIR ATOMIC instructions): CS, CSG, the interlocked-access forms
         hlasm_data.c        Global storage and initializer encoding
-        hlasm_names.c       Symbol spelling
-        hlasm_dispatch.c    HLASM printer vtable and module terminator
+        hlasm_names.c       Symbol spelling (HLASM's and Assembler XF's), ENTRY and EXTRN
+        hlasm_dispatch.c    HLASM and Assembler XF printer vtables and module terminator
         gas.c               The GNU assembler syntax, ELF data
 ```
 
@@ -46,9 +47,14 @@ clobbers and its `va_arg`. `systemz_asm_ops_t` selects the function's syntax
 (`spelling`, a `systemz_syntax_t`), data printing, module framing and symbol
 spelling. Descriptors bind one of each: S/370,
 S/370-XA, S/390 and z/Architecture's default bind the MVS arena linkage
-(`SYSTEMZ_MVS_LINKAGE`) to HLASM; z/Architecture under `ANVIL_ABI_SYSV`
-binds the Linux s390x ELF linkage to the GNU assembler
-(`zarch_linux_target_desc`, `ANVIL_MAINFRAME_VARIANT_ZARCH_LINUX`). The
+(`SYSTEMZ_MVS_LINKAGE`) to HLASM (S/370 to Assembler XF's subset of it,
+`systemz_xf_ops`: "Assembler XF" below); under `ANVIL_ABI_MVS_OS` the four
+bind the OS linkage of MVS and z/OS (`systemz_mvs_os_31_abi_ops`,
+`systemz_mvs_os_64_abi_ops`; the `*_os_target_desc` descriptors, variants
+`ANVIL_MAINFRAME_VARIANT_S370_OS` to `ZARCH_OS`) to the same printers;
+z/Architecture under `ANVIL_ABI_SYSV` binds the Linux s390x ELF linkage to
+the GNU assembler (`zarch_linux_target_desc`,
+`ANVIL_MAINFRAME_VARIANT_ZARCH_LINUX`). The
 backend picks the descriptor from the context's ABI (`systemz_backend_desc`),
 and `anvil_backend_ops_t.abi_syntax` tells `anvil_ctx_set_syntax` which syntax
 an ABI prints.
@@ -64,7 +70,7 @@ in each family implements all of the profile's facilities.
 
 | Target | Pointer storage | Address bits | GPR width | FPR profile | Default FP | AMODE / RMODE |
 |---|---:|---:|---:|---|---|---|
-| S/370 | 4 bytes | 24 | 32 | F0, F2, F4, F6 | HFP | 24 / 24 |
+| S/370 | 4 bytes | 24 | 32 | F0, F2, F4, F6 | HFP | none (Assembler XF has neither) |
 | S/370-XA | 4 bytes | 31 | 32 | F0, F2, F4, F6 | HFP | 31 / ANY |
 | S/390 | 4 bytes | 31 | 32 | 16 registers | HFP | 31 / ANY |
 | z/Architecture | 8 bytes | 64 | 64 | 16 registers | HFP / IEEE | 64 / ANY |
@@ -99,11 +105,13 @@ packed-decimal enhancement 3 and miscellaneous extensions 4. GCC's level names
 models.
 
 All five have real lowering, legality checking, allocation, spilling and text
-emission. The Linux form runs under qemu-user (see "Validation boundary");
-the HLASM forms are checked by reading their output. Atomics are `CS`/`CSG`
-and the interlocked-access forms where the model has them (BACKENDS.md,
-"Atomics"; doublewords on the 31-bit forms are refused); variadic functions
-read their arguments through the MVS parameter list or the Linux `va_list`. CPU model/facility gating
+emission. The Linux form runs under qemu-user and the S/370 form under MVS 3.8
+on Hercules (see "Validation boundary"); the S/370-XA, S/390 and
+z/Architecture HLASM forms, which MVS 3.8 cannot run, are checked by unit
+tests and by reading their output. Atomics are `CS`/`CSG` and the
+interlocked-access forms where the model has them (BACKENDS.md, "Atomics";
+doublewords on the 31-bit forms are refused); variadic functions read their
+arguments through the MVS parameter list or the Linux `va_list`. CPU model/facility gating
 still needs a systematic audit.
 
 ## Architecture, linkage and assembler are separate contracts
@@ -118,9 +126,10 @@ unrestricted 64-bit residence. See the [HLASM AMODE/RMODE reference](https://www
 
 HLASM itself can produce ELF32 and ELF64 through ASMAXT2E. Therefore HLASM does
 not imply the MVS ABI, and GAS does not by itself implement the Linux s390x ABI.
-ANVIL supplies HLASM with its MVS-oriented arena convention and the GNU
-assembler with the Linux s390x ELF ABI (below). z/OS Language Environment and
-other linkage environments need separate implementations. See
+ANVIL supplies HLASM with its MVS-oriented arena convention or the OS linkage
+of MVS and z/OS (below), and the GNU assembler with the Linux s390x ELF ABI
+(below). XPLINK is not supported; z/OS Language Environment's own stack
+management (its NAB checks and extension) needs a run-time of its own. See
 [IBM APAR PH15557](https://www.ibm.com/support/pages/apar/PH15557).
 
 Function and module codegen reject unsupported ABI/syntax combinations before
@@ -226,7 +235,121 @@ bytes, quotes included) is refused rather than cut. qemu-user executes neither H
 packed-decimal arithmetic (`AP`, `ZAP`, `CP`), so the decimal kernel and
 tests that use those instructions cannot run there.
 
-## Current linkage and known incompatibilities
+## The OS linkage of MVS and z/OS
+
+`ANVIL_ABI_MVS_OS` (`abi/mvs_os.c`) is the standard linkage of MVS and z/OS
+as the C compilers of MVS without Language Environment use it (GCCMVS with
+PDPCLIB, JCC, Metal C) and as COBOL, PL/I and assembler programs call
+through it. Its calling convention is `ANVIL_CC_MVS_OS` (the default of the
+ABI), the list holding the arguments' values, and `ANVIL_CC_MVS_OS_REF`, the
+list holding their addresses (a function type may name either).
+
+| Rule | S/370, S/370-XA, S/390 (AMODE 24 and 31) | z/Architecture (AMODE 64) |
+|---|---|---|
+| Registers at the call | R13 the caller's save area, R14 the return address, R15 the entry point, R1 the argument list; R0 an aggregate result's address | the same, 64-bit |
+| Kept by the callee | R0 to R14 but for the result registers (callers keep nothing in R0, R1, R14 and R15 across a call); F8 to F15 where the model has 16 FPRs | the same |
+| Caller's save area | 72 bytes: back chain at 4, forward chain at 8, R14 at 12, R15 at 16, R0 to R12 from 20 | F4SA, 144 bytes: `C'F4SA'` at 4, R14 at 8, R15 at 16, R0 to R12 from 24, back chain at 128, forward chain at 136 |
+| The callee's frame | at the next available byte (NAB) the caller keeps at 76 of its frame; the callee stores the back and forward chains and its own NAB (frame + frame size) at 76 of its frame | at the NAB in the caller's F4SA forward-chain word (136); the callee marks its area F4SA, chains it back (128) and keeps its own NAB at its 136 |
+| Value list (`ANVIL_CC_MVS_OS`) | 4-byte words: an integer widened to a word, a 64-bit integer in two (high first), a double in 8 bytes at a word boundary, an aggregate copied in place (whole words); no high-order bit | 8-byte slots: an integer widened to 64 bits, a word right-justified in its slot, an aggregate copied in place |
+| Address list (`ANVIL_CC_MVS_OS_REF`) | each argument's address, the last one's high-order bit set; the callee clears it before use | 8-byte addresses, no high-order bit |
+| Results | R15 (an integer, a pointer); a 64-bit integer in R15 (high) and R0 (low); F0 (float, double); an aggregate at the address the caller passed in R0, which the callee returns in R15 | R15; F0; an aggregate as on the 31-bit forms |
+| Variadic functions | the unnamed arguments follow in the value list; `va_list` is a pointer into it, advanced by each argument's slot | the same, 8-byte slots |
+| Dynamic allocation | at the frame's NAB, which then moves past it (so a later call's frame lies beyond it) | the same |
+
+Floating point follows the CPU model (HFP on S/370 and S/370-XA, HFP or BFP on
+S/390 G5 and z/Architecture). A 64-bit multiplication is inline; 64-bit
+division, variable shifts and conversions call the libgcc-named helpers as
+under the arena, so their run-time library must supply them in this linkage
+(PDPCLIB has none: GCCMVS compiles no `long long`). A definition under
+`ANVIL_CC_MVS_OS_REF` cannot be variadic (its list holds no type to walk
+by).
+
+The contract, from these sources:
+
+- z/OS MVS Assembler Services Guide, linkage conventions (the 72-byte save
+  area, the F4SA and F5SA, the parameter list's high-order bit in AMODE 24
+  and 31 and its absence in AMODE 64):
+  [save areas](https://www.ibm.com/docs/en/zos/2.5.0?topic=area-if-starting-in-amode-64),
+  [the guide, z/OS 3.1](https://www.ibm.com/docs/en/SSLTBW_3.1.0/com.ibm.zos.v3r1.ieaa600/).
+- [Metal C and MVS linkage conventions](https://www.ibm.com/docs/en/SSLTBW_3.1.0/com.ibm.zos.v3r1.ccrug00/mvslnkcnv.htm):
+  value lists, 64-bit results in R15 and R0 in AMODE 31, the F4SA in AMODE
+  64 with its NAB in the forward-chain word.
+- GCCMVS 3.2.3 (`config/i370`, the PDPCLIB target) and PDPCLIB's
+  `pdpprlg.mac`, `pdpepil.mac` and `mvsstart.asm`
+  ([PDOS](https://git.code.sf.net/p/pdos/gitcode),
+  [GCCMVS](https://sourceforge.net/projects/gccmvs/files/GCCMVS/GCC%203.2.3%20MVS%209.0/)):
+  the NAB at 76, value lists without the high-order bit, results in R15 and
+  F0, an aggregate result's address in R0, `@@CRT0` obtaining the stack.
+- [JCC](https://github.com/mvslovers/jcc): value lists, 64-bit results in
+  R15 and R0.
+- [Language Environment's DSA](https://www.ibm.com/docs/SSLTBW_2.2.0/com.ibm.zos.v2r2.ceev100/alcudsa.htm):
+  the NAB at X'4C' (76).
+- The CALL macro's `VL` and COBOL's BY REFERENCE lists
+  ([CALL](https://www.ibm.com/support/knowledgecenter/en/SSB27H_6.2.0/fa2mr_call.html),
+  [Language Environment](https://www.ibm.com/support/knowledgecenter/SSLTBW_2.2.0/com.ibm.zos.v2r2.ceea400/sdtpt.htm)):
+  address lists, the last address flagged.
+
+Each partner differs from the others somewhere, and ANVIL follows one rule
+per point:
+
+| Partner | Agrees | Differs |
+|---|---|---|
+| GCCMVS and PDPCLIB | NAB at 76, value lists, R15, F0, aggregate result through R0 | GCCMVS returns a 64-bit integer in memory (it compiles none on MVS); its names are truncated to 8 characters (below) |
+| JCC | value lists, R15, R15 and R0 | JCC keeps no NAB at 76 (its stack is its own): its frames do not chain with ANVIL's |
+| Metal C, AMODE 64 | F4SA, NAB at 136, 8-byte value slots | Metal C returns non-integral results (floating point too) through a buffer |
+| Metal C, AMODE 31 | value lists, R15 and R0 | Metal C keeps the NAB at 8 (the forward-chain word), ANVIL and GCCMVS at 76; it flags the last entry of a variadic call's list when that entry is a pointer |
+| LE non-XPLINK | NAB at 76 | LE's prologue checks the NAB against its stack's end and extends it (through the CAA in R12), which ANVIL's does not |
+| COBOL, PL/I, assembler (CALL ...,VL) | address lists with the flagged last entry (`ANVIL_CC_MVS_OS_REF`) | such a caller provides a 72-byte save area and no NAB: ANVIL code entered from one needs a run-time to have set up its stack |
+
+The F5SA (an AMODE 31 caller whose callee changes the high halves) and the
+F7SA (AR mode) are not used: the 31-bit forms keep 32-bit registers, and no
+form uses access registers.
+
+Neither linkage sets up a stack: the code assumes its caller's frame holds a
+NAB with room beyond it. Under MVS 3.8 PDPCLIB's start-up (`@@CRT0`, which a
+C `main` reaches) obtains 256 KiB and calls `MAIN` with it. Programs entered
+straight from the system (`EXEC PGM=`, whose save area has no NAB) need such
+a routine.
+
+The arena stays the default ABI: it is the linkage every existing output
+uses, and changing the default would change every HLASM target's output.
+The OS linkage is the one that interoperates (MVS 3.8 runs it with GCCMVS's
+code and PDPCLIB, "Validation boundary"); a front end that targets MVS or
+z/OS programs selects it.
+
+## Assembler XF (S/370)
+
+The S/370 target prints for Assembler XF (IFOX00, MVS 3.8's and VM/370's
+assembler; GC33-4010, "OS/VS-DOS/VSE-VM/370 Assembler Language"), whose
+language is a subset of HLASM's: `systemz_xf_ops` keeps the HLASM printer
+and changes these facts (`systemz_xf_syntax`, `hlasm_names.c`):
+
+- Symbols have at most 8 characters of `A` to `Z`, `0` to `9`, `$`, `#` and
+  `@`. A source name spells as under HLASM ("Names", below) with `_` written
+  `@` (GCCMVS's spelling of a name of at most 8 characters); there is no
+  `ALIAS`, so a renamed symbol's `ENTRY` or `EXTRN` carries the source name
+  as a remark. Two source names of the module that spell alike are an error
+  (`systemz_xf_names_distinct`).
+- Local labels are numbered: `#`, three base-36 digits of the function's
+  ordinal in the module and four of the label's, each followed by its HLASM
+  text as a remark (`systemz_local_label`, `short_local_labels`).
+- No `AMODE` or `RMODE` statements (the descriptor's `amode` and `rmode` are
+  `NULL`).
+- An `F` literal lies in the signed range (`=F'-2147483648'`, where HLASM
+  takes the unsigned spelling too: `xf_literal_operand`).
+- The rounding loads are spelled `LRER` and `LRDR` (HLASM also knows them as
+  `LEDR` and `LDXR`: `xf_instruction`).
+
+An SI operand is `D(B)` on every form (`TM`): HLASM also takes no index there.
+Assembler XF limits a module to 399 external symbols (`ENTRY` and `EXTRN`
+included), which ANVIL does not check.
+
+GCCMVS truncates a longer name to 8 characters, where ANVIL keeps its hashed
+spelling (a truncation would make two names of a module alike, such as
+`kfactors16` and `kfactors32`): a name the two compilers share must have at
+most 8 characters.
+
+## The arena linkage and known incompatibilities
 
 The arena linkage saves no FP register, so every call clobbers all of them and
 all the vector registers (`SYSTEMZ_MVS_LINKAGE`). z/OS XPLINK-64 keeps F8-F15
@@ -326,20 +449,26 @@ Further open items found during source review:
   keeps up to three leading
   characters, then `@` and a hash (8 characters in all, as OBJ externals
   require). `ENTRY`/`EXTRN` of a renamed symbol add `ALIAS C'source-name'`
-  (continued in column 16 when it passes column 71), except for a name a
-  `C''` constant cannot spell: one holding a quote, an ampersand or a UTF-8
-  character of U+0080 and above (an extended identifier, which no EBCDIC code
-  page holds), linked by its HLASM name alone, between ANVIL's modules, and
-  printed nowhere else in the source (the characters it keeps skip the
-  bytes of such characters: `f\303\251e` keeps `FE`). Internal labels use `#`
+  (continued in column 16 when it passes column 71; Assembler XF: above),
+  except for a name a `C''` constant cannot spell: one holding a quote, an
+  ampersand or a UTF-8 character of U+0080 and above (an extended identifier,
+  which no EBCDIC code page holds), linked by its HLASM name alone, between
+  ANVIL's modules, and printed nowhere else in the source (the characters it
+  keeps skip the bytes of such characters: `f\303\251e` keeps `FE`). Internal labels use `#`
   (`NAME#B3`, `NAME#LIT`), which no mapped name contains: the HLASM syntax's
   local prefix (`systemz_local_label`).
-- External relocations and the selected character encoding still need
-  assembler and binder validation; no HLASM-compatible assembler is part of
-  the test suite.
-- The 64-bit terminal-bit parameter-list convention, aggregate arguments,
-  register returns and cross-language calls have not been certified against a
-  chosen native compiler/runtime contract.
+- Calls: on the 31-bit forms a call loads its target from an address
+  constant, `=V(NAME)` for a symbol of another module or an external
+  function, `=A(NAME)` for an internal function of the module (the linkage
+  editor resolves a V-type constant only against an entry point, which an
+  internal function has not).
+- External relocations and the character encoding: Assembler XF and the MVS
+  3.8 linkage editor take the S/370 form's ("Validation boundary"); IBM
+  HLASM and the z/OS binder are not part of the test suite. The strings are
+  the bytes of the source (ASCII from MCC), not EBCDIC.
+- The arena's 64-bit terminal-bit parameter-list convention, aggregate
+  arguments and register returns are ANVIL's own: code that calls or is
+  called by other compilers' code takes the OS linkage.
 
 These limitations remain visible rather than being hidden by the directory
 reorganization. ISA validation should use the applicable edition of the
@@ -801,8 +930,24 @@ entries, `.cfi_*` records): the corpus's text assembled by GNU as 2.47 and
 by clang is the same bytes but for alignment fill. `systemz_length_regression`
 holds `systemz_instruction_bytes` (the lengths branch reach is measured by)
 to the length GNU as encodes for every mnemonic the printers emit. qemu's TCG models CPUs up
-to the z15; newer models are checked by unit tests alone. The HLASM tests run on Windows and Linux hosts. They do not
-assemble with IBM HLASM or execute under MVS/z/OS. QEMU's Linux s390x user
-mode cannot validate MVS linkage or a GOFF load module. Native readiness requires a selected OS/runtime,
-the matching assembler and binder, and bidirectional call tests covering
-register preservation, argument lists, frame storage and floating point.
+to the z15; newer models are checked by unit tests alone.
+
+`tests/mvs_os_linkage_regression.c` checks the OS linkage's statements on
+the four HLASM forms (entry and return, value and address lists, 64-bit
+integers and doubles, aggregates, variadic definitions, dynamic allocation,
+kept FPRs). The S/370 form runs under MVS 3.8 (TK5 on Hercules) through
+`tests/run_tk5.py` (doc/HACKING.md, "Testing"): Assembler XF assembles the
+bench/ir kernels and the MCC execution corpus (`-O0` and `-O2`) at return
+code 0; `tests/tk5/os_linkage.c`, compiled by MCC (`--target=s370-mvs`),
+called by `tests/tk5/os_linkage_driver.c`, compiled by GCCMVS, calls back
+into it and into PDPCLIB (value lists, `char` and `short` arguments,
+doubles and floats, aggregate results and arguments, variadic calls,
+64-bit integers, dynamic allocation, recursion: the driver prints each
+result); `tests/tk5/os_main.c`, an MCC `main` linked with PDPCLIB alone,
+returns its checks' result as the step's condition code. The MCC execution
+corpus does not run there: its programs print, and MCC writes strings in
+ASCII where PDPCLIB reads EBCDIC. MVS 3.8 has neither 31-bit nor 64-bit
+addressing: the S/370-XA, S/390 and z/Architecture HLASM forms are checked
+by unit tests and by reading their output, and nothing here assembles with
+IBM HLASM or binds with the z/OS binder. QEMU's Linux s390x user mode
+cannot validate MVS linkage or a GOFF load module.

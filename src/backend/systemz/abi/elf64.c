@@ -35,7 +35,6 @@ enum {
     ELF_SLOT = 8,
     ELF_FPR_SAVE = 128,
     ELF_FIRST_SAVED_GPR = 6,
-    ELF_FIRST_SAVED_FPR = 8,
     /* An indirect sibling call's target: not an argument, not restored. */
     ELF_SIBLING_TARGET = 1,
     /* va_list's doublewords, in order. */
@@ -46,13 +45,9 @@ enum {
     ELF_VA_FIELDS
 };
 
-/* A call clobbers R0-R5 and R14 (the return address), F0-F7, and of the
- * vector registers V0-V7 and V16-V31; V8-V15 keep only their leftmost
- * doublewords, which are F8-F15. */
+/* A call clobbers R0-R5 and R14 (the return address), and the FPRs and
+ * vector registers SYSTEMZ_CALL_FPR_CLOBBERS names. */
 #define ELF_CALL_GPR_CLOBBERS (((UINT64_C(1) << ELF_FIRST_SAVED_GPR) - 1) | (UINT64_C(1) << SYSTEMZ_ELF_RETURN_ADDRESS))
-#define ELF_CALL_FPR_CLOBBERS ((UINT64_C(1) << ELF_FIRST_SAVED_FPR) - 1)
-#define ELF_CALL_VECTOR_PARTIAL (((UINT64_C(1) << (SYSTEMZ_LAST_REG + 1)) - 1) & ~ELF_CALL_FPR_CLOBBERS)
-#define ELF_CALL_VECTOR_CLOBBERS (((UINT64_C(1) << SYSTEMZ_VECTOR_REGS) - 1) & ~ELF_CALL_VECTOR_PARTIAL)
 /* What a function restores of what it writes: R6-R14 (the return address
  * included); R15 returns with the frame. */
 #define ELF_KEPT_GPRS (((UINT32_C(1) << SYSTEMZ_ELF_STACK_POINTER) - 1) & ~((UINT32_C(1) << ELF_FIRST_SAVED_GPR) - 1))
@@ -449,7 +444,7 @@ static void elf_save_fprs(systemz_emit_t *emit, const char *op, int temp, bool r
     int cfa = emit->entry_reg >= 0 ? save_area : save_area + emit->frame_size;
     if (emit->entry_reg >= 0)
         base = emit->entry_reg;
-    for (int reg = ELF_FIRST_SAVED_FPR; reg <= SYSTEMZ_LAST_REG; reg++) {
+    for (int reg = SYSTEMZ_FIRST_KEPT_FPR; reg <= SYSTEMZ_LAST_REG; reg++) {
         if (!(emit->saved_fprs & (1u << reg)))
             continue;
         char operand[SYSTEMZ_OPERAND_CAP];
@@ -745,15 +740,16 @@ const systemz_abi_ops_t systemz_elf64_abi_ops = {
     .name = "Linux s390x ELF",
     .abi = ANVIL_ABI_SYSV,
     .cc = ANVIL_CC_SYSV,
+    .stack_arg_align = 0,
     .parameter_list = false,
     .incoming_args_reloadable = true,
     .dynamic_frame_reg = SYSTEMZ_ELF_FRAME_POINTER,
     .realign_entry_reg = SYSTEMZ_ELF_ENTRY_POINTER,
     .required_features = ANVIL_FEATURE_ZARCH_IMMREL,
     .call_gpr_clobbers = ELF_CALL_GPR_CLOBBERS,
-    .call_fpr_clobbers = ELF_CALL_FPR_CLOBBERS,
-    .call_vector_clobbers = ELF_CALL_VECTOR_CLOBBERS,
-    .call_vector_partial = ELF_CALL_VECTOR_PARTIAL,
+    .call_fpr_clobbers = SYSTEMZ_CALL_FPR_CLOBBERS,
+    .call_vector_clobbers = SYSTEMZ_CALL_VECTOR_CLOBBERS,
+    .call_vector_partial = SYSTEMZ_CALL_VECTOR_PARTIAL,
     .overflow_masked = true,
     .sret_returns_address = false,
     .pair_low_gpr = -1,

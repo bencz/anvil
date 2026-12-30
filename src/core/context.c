@@ -14,6 +14,10 @@
  * the System V one there. */
 #define UNIX_ABIS (ANVIL_ABI_BIT(ANVIL_ABI_DEFAULT) | ANVIL_ABI_BIT(ANVIL_ABI_SYSV) | ANVIL_ABI_BIT(ANVIL_ABI_DARWIN))
 #define SYSV_SYNONYMS (ANVIL_CC_BIT(ANVIL_CC_CDECL) | ANVIL_CC_BIT(ANVIL_CC_SYSV))
+/* The OS linkage of MVS and z/OS: the value lists by default (MVS naming
+ * it too), the address lists on request. */
+#define MVS_OS_CC_RULE                                                                                                                \
+    {ANVIL_ABI_BIT(ANVIL_ABI_MVS_OS), ANVIL_CC_MVS_OS, ANVIL_CC_BIT(ANVIL_CC_MVS) | ANVIL_CC_BIT(ANVIL_CC_MVS_OS), ANVIL_CC_BIT(ANVIL_CC_MVS_OS_REF)}
 
 static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
     [ANVIL_ARCH_X86] = {
@@ -108,7 +112,8 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .syntax = ANVIL_SYNTAX_HLASM,
         .loop_align = 1,
         .wide_scalar_align = 8,
-        .cc_rules = {{ANVIL_ABI_BIT(ANVIL_ABI_DEFAULT) | ANVIL_ABI_BIT(ANVIL_ABI_MVS), ANVIL_CC_MVS, ANVIL_CC_BIT(ANVIL_CC_MVS), 0}}
+        .cc_rules = {{ANVIL_ABI_BIT(ANVIL_ABI_DEFAULT) | ANVIL_ABI_BIT(ANVIL_ABI_MVS), ANVIL_CC_MVS, ANVIL_CC_BIT(ANVIL_CC_MVS), 0},
+                     MVS_OS_CC_RULE}
     },
     [ANVIL_ARCH_S370_XA] = {
         .arch = ANVIL_ARCH_S370_XA,
@@ -138,7 +143,8 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .syntax = ANVIL_SYNTAX_HLASM,
         .loop_align = 1,
         .wide_scalar_align = 8,
-        .cc_rules = {{ANVIL_ABI_BIT(ANVIL_ABI_DEFAULT) | ANVIL_ABI_BIT(ANVIL_ABI_MVS), ANVIL_CC_MVS, ANVIL_CC_BIT(ANVIL_CC_MVS), 0}}
+        .cc_rules = {{ANVIL_ABI_BIT(ANVIL_ABI_DEFAULT) | ANVIL_ABI_BIT(ANVIL_ABI_MVS), ANVIL_CC_MVS, ANVIL_CC_BIT(ANVIL_CC_MVS), 0},
+                     MVS_OS_CC_RULE}
     },
     [ANVIL_ARCH_S390] = {
         .arch = ANVIL_ARCH_S390,
@@ -168,7 +174,8 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .syntax = ANVIL_SYNTAX_HLASM,
         .loop_align = 1,
         .wide_scalar_align = 8,
-        .cc_rules = {{ANVIL_ABI_BIT(ANVIL_ABI_DEFAULT) | ANVIL_ABI_BIT(ANVIL_ABI_MVS), ANVIL_CC_MVS, ANVIL_CC_BIT(ANVIL_CC_MVS), 0}}
+        .cc_rules = {{ANVIL_ABI_BIT(ANVIL_ABI_DEFAULT) | ANVIL_ABI_BIT(ANVIL_ABI_MVS), ANVIL_CC_MVS, ANVIL_CC_BIT(ANVIL_CC_MVS), 0},
+                     MVS_OS_CC_RULE}
     },
     [ANVIL_ARCH_ZARCH] = {
         .arch = ANVIL_ARCH_ZARCH,
@@ -200,6 +207,7 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .wide_scalar_align = 8,
         /* SYSV: the Linux s390x ELF ABI (GNU assembler syntax). */
         .cc_rules = {{ANVIL_ABI_BIT(ANVIL_ABI_DEFAULT) | ANVIL_ABI_BIT(ANVIL_ABI_MVS), ANVIL_CC_MVS, ANVIL_CC_BIT(ANVIL_CC_MVS), 0},
+                     MVS_OS_CC_RULE,
                      {ANVIL_ABI_BIT(ANVIL_ABI_SYSV), ANVIL_CC_SYSV, SYSV_SYNONYMS, 0}}
     },
     [ANVIL_ARCH_PPC32] = {
@@ -724,7 +732,7 @@ static anvil_cpu_model_t ctx_default_cpu(anvil_ctx_t *ctx)
 anvil_error_t anvil_ctx_set_abi(anvil_ctx_t *ctx, anvil_abi_t abi)
 {
     if (!ctx) return ANVIL_ERR_INVALID_ARG;
-    if ((unsigned)abi > (unsigned)ANVIL_ABI_MVS) {
+    if ((unsigned)abi > (unsigned)ANVIL_ABI_MVS_OS) {
         return ANVIL_ERR_INVALID_ARG;
     }
     if (!ctx->target_configured) {

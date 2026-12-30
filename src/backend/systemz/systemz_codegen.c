@@ -36,7 +36,7 @@ static bool systemz_validate_config(anvil_backend_t *be, const anvil_mainframe_t
 
 /* `lines`: the module's file table is printed, so the function prints its
  * line rows (doc/BACKENDS.md, "Debug Information"). */
-static anvil_error_t systemz_codegen_function(anvil_backend_t *be, anvil_func_t *func, anvil_mainframe_variant_t variant, bool lines, char **output,
+static anvil_error_t systemz_codegen_function(anvil_backend_t *be, anvil_func_t *func, anvil_mainframe_variant_t variant, bool lines, unsigned ordinal, char **output,
                                               size_t *len)
 {
     if (!be || !func || !output)
@@ -83,7 +83,7 @@ static anvil_error_t systemz_codegen_function(anvil_backend_t *be, anvil_func_t 
         anvil_fp_format_t fp_format = be->ctx ? be->ctx->fp_format : anvil_mainframe_get_target_desc(variant)->fp_format;
         anvil_cpu_features_t features = be->ctx ? be->ctx->cpu_features
                                                 : anvil_cpu_model_features(anvil_arch_default_cpu(desc->arch));
-        ok = systemz_emit_mir(be->ctx, mir, variant, fp_format, features, output, len);
+        ok = systemz_emit_mir(be->ctx, mir, variant, fp_format, features, func->parent, ordinal, output, len);
         if (!ok && be->ctx) {
             anvil_set_error_with_cause(be->ctx, ANVIL_ERR_CODEGEN, "SystemZ assembly emission failed for function %s", func->name ? func->name : "<anon>");
         }
@@ -94,7 +94,7 @@ static anvil_error_t systemz_codegen_function(anvil_backend_t *be, anvil_func_t 
 
 anvil_error_t anvil_mainframe_codegen_func(anvil_backend_t *be, anvil_func_t *func, anvil_mainframe_variant_t variant, char **output, size_t *len)
 {
-    return systemz_codegen_function(be, func, variant, false, output, len);
+    return systemz_codegen_function(be, func, variant, false, 0, output, len);
 }
 
 anvil_error_t anvil_mainframe_codegen_module(anvil_backend_t *be, anvil_module_t *mod, anvil_mainframe_variant_t variant, char **output, size_t *len)
@@ -116,15 +116,19 @@ anvil_error_t anvil_mainframe_codegen_module(anvil_backend_t *be, anvil_module_t
     anvil_strbuf_t out;
     anvil_strbuf_init(&out);
 
-    bool ok = true;
     anvil_dwarf_unit_t unit;
-    desc->asm_ops->emit_module_begin(&out, mod, desc, &unit);
+    if (!desc->asm_ops->emit_module_begin(&out, mod, desc, &unit)) {
+        anvil_strbuf_destroy(&out);
+        return ANVIL_ERR_CODEGEN;
+    }
+    bool ok = true;
+    unsigned ordinal = 0;
     for (anvil_func_t *func = mod->funcs; ok && func; func = func->next) {
         if (func->is_declaration)
             continue;
         char *func_text = NULL;
         size_t func_len = 0;
-        anvil_error_t err = systemz_codegen_function(be, func, variant, true, &func_text, &func_len);
+        anvil_error_t err = systemz_codegen_function(be, func, variant, true, ordinal++, &func_text, &func_len);
         if (err != ANVIL_OK) {
             ok = false;
             break;
@@ -133,7 +137,7 @@ anvil_error_t anvil_mainframe_codegen_module(anvil_backend_t *be, anvil_module_t
         free(func_text);
     }
     if (ok)
-        ok = desc->asm_ops->emit_globals(&out, mod, fp_format, (size_t)desc->ptr_size);
+        ok = desc->asm_ops->emit_globals(desc->asm_ops, &out, mod, fp_format, (size_t)desc->ptr_size);
     if (ok)
         desc->asm_ops->emit_module_end(&out, &unit);
     else
@@ -155,7 +159,7 @@ bool anvil_mainframe_emit_mir(const anvil_mir_func_t *mir, anvil_mainframe_varia
     const anvil_mainframe_target_desc_t *desc = anvil_mainframe_get_target_desc(variant);
     if (!desc)
         return false;
-    return systemz_emit_mir(NULL, mir, variant, desc->fp_format, anvil_cpu_model_features(anvil_arch_default_cpu(desc->arch)), output, len);
+    return systemz_emit_mir(NULL, mir, variant, desc->fp_format, anvil_cpu_model_features(anvil_arch_default_cpu(desc->arch)), NULL, 0, output, len);
 }
 
 bool anvil_mainframe_emit_mir_features(const anvil_mir_func_t *mir, anvil_mainframe_variant_t variant,
@@ -164,7 +168,7 @@ bool anvil_mainframe_emit_mir_features(const anvil_mir_func_t *mir, anvil_mainfr
     const anvil_mainframe_target_desc_t *desc = anvil_mainframe_get_target_desc(variant);
     if (!desc)
         return false;
-    return systemz_emit_mir(NULL, mir, variant, desc->fp_format, features, output, len);
+    return systemz_emit_mir(NULL, mir, variant, desc->fp_format, features, NULL, 0, output, len);
 }
 
 /* MVS parameter lists: va_list is a cursor over the list of argument
