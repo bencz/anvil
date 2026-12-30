@@ -1,7 +1,7 @@
 /* Test: floating literals in registers keep their exact bits (signed zeros,
  * denormals, the largest magnitude, values an instruction encodes and
- * values it does not), next to scalar globals of every width read and
- * written in place. */
+ * values it does not, hexadecimal ones with and without a period), next to
+ * scalar globals of every width read and written in place. */
 #include <float.h>
 #include <stdio.h>
 #include <string.h>
@@ -74,5 +74,7 @@ int main(void)
     for (int i = 1; i <= 5; i++)
         touch(i);
     printf("%d %d %llx %u %d %d %lld\n", counter, half_word, wide_word, flag, record.first, record.second, record.third);
+    /* Hexadecimal floating constants without a period (C99 6.4.4.2). */
+    printf("%016llx %016llx %08x\n", bits64(0x1p-3), bits64(0X10P+2), bits32(0x3p1f));
     return 0;
 }

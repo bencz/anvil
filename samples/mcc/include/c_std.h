@@ -270,9 +270,11 @@ typedef enum {
     MCC_FEAT_LONG_LONG_LIT,         /* LL/ULL suffixes */
     MCC_FEAT_INIT_STRUCT_ANON,      /* Anonymous struct/union init */
     MCC_FEAT_SNPRINTF,              /* snprintf (library, not language) */
-    MCC_FEAT_RESERVED_167,
-    MCC_FEAT_RESERVED_168,
-    MCC_FEAT_RESERVED_169,
+    /* Extended identifier characters: a standard has those of its own and
+     * its predecessors' features; the newest applies (lex_ident_rules). */
+    MCC_FEAT_IDENT_C99,             /* Extended identifier characters of C99 Annex D */
+    MCC_FEAT_IDENT_C11,             /* Extended identifier characters of C11 Annex D */
+    MCC_FEAT_IDENT_XID,             /* Extended identifier characters XID_Start/XID_Continue (C23) */
     MCC_FEAT_RESERVED_170,
     MCC_FEAT_RESERVED_171,
     MCC_FEAT_RESERVED_172,

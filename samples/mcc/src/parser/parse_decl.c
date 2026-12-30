@@ -22,7 +22,7 @@ mcc_ast_node_t *parse_initializer(mcc_parser_t *p)
     
     if (parse_match(p, TOK_LBRACE)) {
         /* Initializer list { ... } */
-        int errors = p->ctx->error_count;
+        int errors = mcc_reported_error_count(p->ctx);
         mcc_ast_node_t **exprs = NULL;
         size_t num_exprs = 0;
         size_t cap_exprs = 0;

@@ -34,9 +34,19 @@ void mcc_lexer_init_string(mcc_lexer_t *lex, const char *source, const char *fil
     lex->filename = filename;
     lex->line = 1;
     lex->column = 1;
-    lex->current = source[0];
+    /* A UTF-8 byte order mark opens the text, not a token. */
+    if (strncmp(source, "\xEF\xBB\xBF", 3) == 0)
+        lex->pos = 3;
+    lex->current = lex_peek(lex);
     lex->at_bol = true;
     lex->has_space = false;
+    lex->utf8_pending = 0;
+    lex->stray_constant = NULL;
+    lex->quiet = false;
+    lex->quiet_error = false;
+    lex->quoted_until = 0;
+    lex->quoted_by = NULL;
+    lex->pending = NULL;
     lex->peek_token = NULL;
 }
 
@@ -82,51 +92,16 @@ void mcc_lexer_init_file(mcc_lexer_t *lex, const char *filename)
  * Token scanning - main loop without goto
  * ============================================================ */
 
-/* Skip line continuation (backslash-newline) sequences */
-static void lex_skip_line_continuation(mcc_lexer_t *lex)
-{
-    while (lex->current == '\\') {
-        /* Check if next char is newline */
-        if (lex->pos + 1 < lex->source_len) {
-            char next = lex->source[lex->pos + 1];
-            if (next == '\n') {
-                /* Skip backslash */
-                lex->pos++;
-                /* Skip newline */
-                lex->pos++;
-                lex->line++;
-                lex->column = 1;
-                /* Don't set at_bol - we're continuing a logical line */
-                lex->current = lex_peek(lex);
-            } else if (next == '\r' && lex->pos + 2 < lex->source_len &&
-                       lex->source[lex->pos + 2] == '\n') {
-                /* Handle \r\n (Windows line endings) */
-                lex->pos += 3;
-                lex->line++;
-                lex->column = 1;
-                lex->current = lex_peek(lex);
-            } else {
-                break;
-            }
-        } else {
-            break;
-        }
-    }
-}
-
 static mcc_token_t *lex_scan_token(mcc_lexer_t *lex)
 {
-    /* Loop to handle whitespace and comments without goto */
+    lex->has_space = false;
+    /* Whitespace and comments are skipped; the loop ends at a token (or
+     * past a character whose token could not be allocated). */
     while (1) {
-        lex->has_space = false;
-        
-        /* Handle line continuation at start of scan */
-        lex_skip_line_continuation(lex);
+        /* Line splices at the start of the source (lex_advance passes the others). */
+        lex_skip_splices(lex);
         
         lex_skip_whitespace(lex);
-        
-        /* Handle line continuation after whitespace */
-        lex_skip_line_continuation(lex);
         
         /* Handle newlines (for preprocessor) */
         if (lex->current == '\n') {
@@ -140,38 +115,41 @@ static mcc_token_t *lex_scan_token(mcc_lexer_t *lex)
             return lex_make_token(lex, TOK_EOF);
         }
         
-        /* Try to skip comments - if successful, continue loop */
-        lex_comment_result_t comment_result = lex_try_skip_comment(lex);
-        if (comment_result != LEX_COMMENT_NONE) {
-            continue;  /* Comment was skipped, try again */
+        if (lex_try_skip_comment(lex) != LEX_COMMENT_NONE) {
+            continue;
         }
         
-        /* Not whitespace, newline, EOF, or comment - break to process token */
-        break;
+        lex->token_pos = lex->pos;
+
+        /* Identifiers and keywords; a universal character name is
+         * identifier syntax wherever it stands (C11 6.4.2.1p1). */
+        uint32_t point;
+        size_t length;
+        if (isalpha(lex->current) || lex->current == '_' || lex_extended_ident_char(lex, true, &point, &length) || lex_ucn_follows(lex)) {
+            return lex_identifier(lex);
+        }
+        
+        /* Numbers, a floating constant starting at its period included */
+        if (isdigit(lex->current) || (lex->current == '.' && isdigit(lex_peek_next(lex)))) {
+            return lex_number(lex);
+        }
+        
+        /* Character literal */
+        if (lex->current == '\'') {
+            return lex_char_literal(lex, 0);
+        }
+        
+        /* String literal */
+        if (lex->current == '"') {
+            return lex_string_literal(lex);
+        }
+        
+        /* Operators and punctuation */
+        mcc_token_t *tok = lex_operator(lex);
+        if (tok) {
+            return tok;
+        }
     }
-    
-    /* Identifiers and keywords */
-    if (isalpha(lex->current) || lex->current == '_') {
-        return lex_identifier(lex);
-    }
-    
-    /* Numbers */
-    if (isdigit(lex->current)) {
-        return lex_number(lex);
-    }
-    
-    /* Character literal */
-    if (lex->current == '\'') {
-        return lex_char_literal(lex);
-    }
-    
-    /* String literal */
-    if (lex->current == '"') {
-        return lex_string_literal(lex);
-    }
-    
-    /* Operators and punctuation */
-    return lex_operator(lex);
 }
 
 mcc_token_t *mcc_lexer_next(mcc_lexer_t *lex)
@@ -216,7 +194,7 @@ mcc_token_t *mcc_lexer_expect(mcc_lexer_t *lex, mcc_token_type_t type, const cha
 {
     mcc_token_t *tok = mcc_lexer_next(lex);
     if (tok->type != type) {
-        mcc_error_at(lex->ctx, tok->location, "Expected %s, got '%s'",
+        lex_error_at(lex, tok->location, "Expected %s, got '%s'",
                      msg ? msg : mcc_token_type_name(type),
                      mcc_token_to_string(tok));
     }

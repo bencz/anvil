@@ -388,18 +388,8 @@ static int64_t resolve_has_c_attribute(mcc_preprocessor_t *pp, mcc_token_t **at)
 
 int64_t pp_eval_expr(mcc_preprocessor_t *pp)
 {
-    /* The directive's tokens, to the end of its line. */
-    mcc_token_t *head = NULL, *tail = NULL;
     mcc_location_t location = mcc_lexer_peek(pp->lexer)->location;
-    while (mcc_lexer_peek(pp->lexer)->type != TOK_NEWLINE && mcc_lexer_peek(pp->lexer)->type != TOK_EOF) {
-        mcc_token_t *tok = mcc_token_copy(pp->ctx, mcc_lexer_next(pp->lexer));
-        tok->next = NULL;
-        if (tail)
-            tail->next = tok;
-        else
-            head = tok;
-        tail = tok;
-    }
+    mcc_token_t *head = pp_read_line(pp);
 
     /* The operators on macro names, resolved before expansion. */
     mcc_token_t *resolved = NULL, *last = NULL;
@@ -432,6 +422,11 @@ int64_t pp_eval_expr(mcc_preprocessor_t *pp)
         mcc_error(pp->ctx, "#if with no expression");
         return 0;
     }
+    bool carried = false;
+    for (mcc_token_t *tok = c.tok; tok; tok = tok->next)
+        carried |= mcc_lexer_report_diagnostic(pp->ctx, tok);
+    if (carried)
+        return 0;
     pp_value_t value = pp_eval_ternary(&c);
     if (c.tok)
         mcc_error_at(pp->ctx, c.tok->location, "Unexpected token in preprocessor expression: %s", mcc_token_to_string(c.tok));

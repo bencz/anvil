@@ -12,7 +12,7 @@ static void lex_skip_line_comment(mcc_lexer_t *lex)
     }
 }
 
-static void lex_skip_block_comment(mcc_lexer_t *lex)
+static void lex_skip_block_comment(mcc_lexer_t *lex, mcc_location_t start)
 {
     lex_advance(lex); /* Skip * after / */
     while (lex->current) {
@@ -23,7 +23,7 @@ static void lex_skip_block_comment(mcc_lexer_t *lex)
         }
         lex_advance(lex);
     }
-    mcc_error(lex->ctx, "Unterminated block comment");
+    lex_error_at(lex, start, "Unterminated block comment");
 }
 
 lex_comment_result_t lex_try_skip_comment(mcc_lexer_t *lex)
@@ -45,7 +45,7 @@ lex_comment_result_t lex_try_skip_comment(mcc_lexer_t *lex)
             return LEX_COMMENT_LINE;
         } else {
             /* C89 strict mode - warn but still skip to avoid errors */
-            mcc_warning(lex->ctx, "// comments are not allowed in C89 mode (use -std=c99 or -std=gnu89)");
+            lex_warning_at(lex, lex_here(lex), "// comments are not allowed in C89 mode (use -std=c99 or -std=gnu89)");
             lex_advance(lex);
             lex_advance(lex);
             lex_skip_line_comment(lex);
@@ -56,8 +56,9 @@ lex_comment_result_t lex_try_skip_comment(mcc_lexer_t *lex)
     
     /* Check for a block comment opener. */
     if (next == '*') {
+        mcc_location_t start = lex_here(lex);
         lex_advance(lex);
-        lex_skip_block_comment(lex);
+        lex_skip_block_comment(lex, start);
         lex->has_space = true;
         return LEX_COMMENT_BLOCK;
     }

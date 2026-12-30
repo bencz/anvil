@@ -286,7 +286,7 @@ static void mcc_add_diagnostic(mcc_context_t *ctx, mcc_severity_t sev,
     diag->location = loc;
     
     /* Format message */
-    char buf[1024];
+    char buf[MCC_MAX_DIAGNOSTIC_LEN];
     vsnprintf(buf, sizeof(buf), fmt, args);
     diag->message = strdup(buf);
     if (!diag->message) {
@@ -367,6 +367,14 @@ void mcc_note(mcc_context_t *ctx, const char *fmt, ...)
     va_end(args);
 }
 
+void mcc_note_at(mcc_context_t *ctx, mcc_location_t loc, const char *fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    mcc_add_diagnostic(ctx, MCC_SEV_NOTE, loc, fmt, args);
+    va_end(args);
+}
+
 void mcc_fatal(mcc_context_t *ctx, const char *fmt, ...)
 {
     mcc_location_t loc = {ctx->current_file, ctx->current_line, ctx->current_column};
@@ -379,6 +387,11 @@ void mcc_fatal(mcc_context_t *ctx, const char *fmt, ...)
 bool mcc_has_errors(mcc_context_t *ctx)
 {
     return ctx->error_count > 0;
+}
+
+int mcc_reported_error_count(const mcc_context_t *ctx)
+{
+    return ctx->error_count - (ctx->options.warn_error ? ctx->warning_count : 0);
 }
 
 /* Utilities */

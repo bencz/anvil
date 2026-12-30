@@ -5,12 +5,28 @@
 
 #include "lex_internal.h"
 
-int lex_escape_char(mcc_lexer_t *lex)
+int lex_escape_char(mcc_lexer_t *lex, bool *code_point)
 {
+    mcc_location_t at = lex_here(lex);
+    *code_point = false;
     lex_advance(lex); /* Skip backslash */
     int c = lex->current;
+    uint32_t point;
+    if ((c == 'u' || c == 'U') && lex_has_universal_char(lex)) {
+        *code_point = true;
+        return lex_read_ucn(lex, at, true, &point) ? (int)point : -1;
+    }
+    size_t length;
+    if (c >= 0x80 && lex_decode_current(lex, &point, &length) == LEX_UTF8_OK) {
+        char what[LEX_DESCRIPTION_MAX];
+        lex_describe_char(what, point);
+        lex_warning_at(lex, at, "Unknown escape sequence: a backslash before %s", what);
+        lex_advance_bytes(lex, length);
+        *code_point = true;
+        return (int)point;
+    }
     lex_advance(lex);
-    
+
     switch (c) {
         case 'a':  return '\a';
         case 'b':  return '\b';
@@ -37,51 +53,20 @@ int lex_escape_char(mcc_lexer_t *lex)
             /* Hex escape */
             int val = 0;
             while (isxdigit(lex->current)) {
-                int d = lex->current;
-                if (d >= '0' && d <= '9') d -= '0';
-                else if (d >= 'a' && d <= 'f') d = d - 'a' + 10;
-                else d = d - 'A' + 10;
-                val = val * 16 + d;
+                val = val * 16 + lex_hex_value(lex->current);
                 lex_advance(lex);
             }
             return val;
         }
         case 'u':
-            /* Universal character name \uXXXX (C99) */
-            if (lex_has_universal_char(lex)) {
-                int val = 0;
-                for (int i = 0; i < 4 && isxdigit(lex->current); i++) {
-                    int d = lex->current;
-                    if (d >= '0' && d <= '9') d -= '0';
-                    else if (d >= 'a' && d <= 'f') d = d - 'a' + 10;
-                    else d = d - 'A' + 10;
-                    val = val * 16 + d;
-                    lex_advance(lex);
-                }
-                return val;
-            } else {
-                mcc_warning(lex->ctx, "\\u escape sequence requires C99 or later");
-                return 'u';
-            }
         case 'U':
-            /* Universal character name \UXXXXXXXX (C99) */
-            if (lex_has_universal_char(lex)) {
-                int val = 0;
-                for (int i = 0; i < 8 && isxdigit(lex->current); i++) {
-                    int d = lex->current;
-                    if (d >= '0' && d <= '9') d -= '0';
-                    else if (d >= 'a' && d <= 'f') d = d - 'a' + 10;
-                    else d = d - 'A' + 10;
-                    val = val * 16 + d;
-                    lex_advance(lex);
-                }
-                return val;
-            } else {
-                mcc_warning(lex->ctx, "\\U escape sequence requires C99 or later");
-                return 'U';
-            }
+            lex_warning_at(lex, at, "\\%c escape sequence requires C99 or later", c);
+            return c;
         default:
-            mcc_warning(lex->ctx, "Unknown escape sequence '\\%c'", c);
+            if (c > 0x20 && c < 0x7F)
+                lex_warning_at(lex, at, "Unknown escape sequence '\\%c'", c);
+            else
+                lex_warning_at(lex, at, "Unknown escape sequence: a backslash before the byte %02X", (unsigned)c);
             return c;
     }
 }
@@ -94,38 +79,83 @@ int mcc_char_constant_value(const mcc_token_t *tok, bool char_is_unsigned)
     return char_is_unsigned ? (int)(unsigned char)code : (int)(signed char)code;
 }
 
-mcc_token_t *lex_char_literal(mcc_lexer_t *lex)
+/* A character of U+0080 or above in a literal, consumed (`*length` its
+ * bytes): true with its code point, or false after the warning naming the
+ * bytes of an ill-formed sequence (kept as they are: `*point` is their
+ * first byte). */
+static bool lex_literal_extended_char(mcc_lexer_t *lex, uint32_t *point, size_t *length)
+{
+    mcc_location_t at = lex_here(lex);
+    lex_utf8_status_t status = lex_decode_current(lex, point, length);
+    if (status != LEX_UTF8_OK) {
+        char what[LEX_DESCRIPTION_MAX];
+        lex_describe_ill_formed(what, status, lex->source + lex->pos, *length);
+        lex_warning_at(lex, at, "invalid UTF-8 in a literal: %s", what);
+        *point = (unsigned char)lex->source[lex->pos];
+    }
+    lex_advance_bytes(lex, *length);
+    return status == LEX_UTF8_OK;
+}
+
+/* The largest code point a character constant with `prefix` holds as one
+ * code unit (C23 6.4.4.5): a plain or u8 one one UTF-8 byte below U+0080,
+ * a u one a UTF-16 unit. */
+static uint32_t lex_char_constant_limit(int prefix)
+{
+    if (prefix == 0 || prefix == '8')
+        return 0x7F;
+    if (prefix == 'u')
+        return 0xFFFF;
+    return LEX_UNICODE_MAX;
+}
+
+mcc_token_t *lex_char_literal(mcc_lexer_t *lex, int prefix)
 {
     int start_col = lex->column;
     size_t start_pos = lex->pos; /* Position of opening quote */
-    
+
     lex_advance(lex); /* Skip opening quote */
-    
+
+    mcc_location_t at = lex_here(lex);
     int value;
+    uint32_t point = 0;
+    bool code_point = false;
     if (lex->current == '\\') {
-        value = lex_escape_char(lex);
+        value = lex_escape_char(lex, &code_point);
+        if (value < 0) {
+            value = 0;
+            code_point = false;
+        }
+        point = (uint32_t)value;
+    } else if (lex->current >= 0x80) {
+        size_t length;
+        code_point = lex_literal_extended_char(lex, &point, &length);
+        value = (int)point;
     } else {
         value = lex->current;
         lex_advance(lex);
     }
-    
+    if (code_point && point > lex_char_constant_limit(prefix)) {
+        char what[LEX_DESCRIPTION_MAX];
+        lex_describe_char(what, point);
+        lex_error_at(lex, at, "%s does not fit in one code unit of a %s character constant", what,
+                     prefix == 0 ? "plain" : prefix == '8' ? "u8" : "u");
+    }
+
     if (lex->current != '\'') {
-        mcc_error(lex->ctx, "Unterminated character literal");
+        lex_error_at(lex, lex_here(lex), "Unterminated character literal");
     } else {
         lex_advance(lex);
     }
-    
+
     mcc_token_t *tok = lex_make_token(lex, TOK_CHAR_LIT);
     tok->location.column = start_col;
     tok->literal.char_val.value = value;
-    
+
     /* Store raw text with quotes for preprocessor output */
-    size_t raw_len = lex->pos - start_pos;
-    char *raw = mcc_alloc(lex->ctx, raw_len + 1);
-    memcpy(raw, lex->source + start_pos, raw_len);
-    raw[raw_len] = '\0';
-    tok->raw_text = raw;
-    
+    size_t raw_len;
+    tok->raw_text = lex_source_copy(lex, start_pos, &raw_len);
+
     return tok;
 }
 
@@ -133,45 +163,58 @@ mcc_token_t *lex_string_literal(mcc_lexer_t *lex)
 {
     int start_col = lex->column;
     size_t start_pos = lex->pos; /* Position of opening quote */
-    
+
     lex_advance(lex); /* Skip opening quote */
-    
+
     char buf[LEX_MAX_STRING_LEN];
     size_t len = 0;
-    
+
     while (lex->current && lex->current != '"' && lex->current != '\n') {
-        int c;
+        char bytes[LEX_UTF8_MAX];
+        size_t count = 1;
         if (lex->current == '\\') {
-            c = lex_escape_char(lex);
+            bool code_point;
+            int c = lex_escape_char(lex, &code_point);
+            if (c < 0)
+                count = 0;
+            else if (code_point)
+                count = lex_utf8_encode((uint32_t)c, bytes);
+            else
+                bytes[0] = (char)c;
+        } else if (lex->current >= 0x80) {
+            size_t source_pos = lex->pos;
+            uint32_t point;
+            lex_literal_extended_char(lex, &point, &count);
+            memcpy(bytes, lex->source + source_pos, count);
         } else {
-            c = lex->current;
-            lex_advance(lex);
+            bytes[0] = (char)lex_advance(lex);
         }
-        if (len < LEX_MAX_STRING_LEN - 1) {
-            buf[len++] = (char)c;
+        if (len + count < LEX_MAX_STRING_LEN) {
+            memcpy(buf + len, bytes, count);
+            len += count;
         }
     }
     buf[len] = '\0';
-    
+
     if (lex->current != '"') {
-        mcc_error(lex->ctx, "Unterminated string literal");
+        lex_error_at(lex, lex_here(lex), "Unterminated string literal");
     } else {
         lex_advance(lex);
     }
-    
+
     mcc_token_t *tok = lex_make_token(lex, TOK_STRING_LIT);
     tok->location.column = start_col;
-    tok->literal.string_val.value = mcc_strdup(lex->ctx, buf);
+    char *value = mcc_alloc(lex->ctx, len + 1);
+    if (value)
+        memcpy(value, buf, len + 1);
+    tok->literal.string_val.value = value;
     tok->literal.string_val.length = len;
     tok->text = tok->literal.string_val.value;
     tok->text_len = len;
-    
+
     /* Store raw text with quotes for preprocessor output */
-    size_t raw_len = lex->pos - start_pos;
-    char *raw = mcc_alloc(lex->ctx, raw_len + 1);
-    memcpy(raw, lex->source + start_pos, raw_len);
-    raw[raw_len] = '\0';
-    tok->raw_text = raw;
-    
+    size_t raw_len;
+    tok->raw_text = lex_source_copy(lex, start_pos, &raw_len);
+
     return tok;
 }

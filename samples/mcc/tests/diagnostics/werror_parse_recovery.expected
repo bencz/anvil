@@ -1,0 +1,2 @@
+werror_parse_recovery.c:4:14: warning: designated initializers are a C99 extension
+werror_parse_recovery.c:4:22: error: expected }, got ';'

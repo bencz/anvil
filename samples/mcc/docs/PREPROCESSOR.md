@@ -140,7 +140,17 @@ location: in the source text (`pp_process_token`), in `#if` (through
 `pp_expand_tokens`) and in a macro's replacement or argument (`expand_token_list`), where they name
 the line of the outermost invocation (`expansion_location`; for an invocation
 spanning lines the standard leaves the line unspecified, and GCC takes an
-argument's own). `#line N` makes the next line N.
+argument's own). `#line N` and `#line N "name"` make the next line N (and the
+file name `name`); N is a digit sequence (with digit separators, a warning
+before C23 as in constants) read in decimal (`010` is ten) from 1 to
+2147483647 (C11 6.10.4p3), otherwise an error (0 included, which the
+standard leaves undefined), and `name` a character string literal without an
+encoding prefix. The operands are macro-replaced first (6.10.4p5: `#line L`
+with `L` defined as `20`; an error the operands or their replacement report,
+such as `#line 5 "a` unterminated, ends the directive, a warning that
+`-Werror` counts as an error does not); a token after them is a warning. The
+line count stays at 2147483647 past the last line `#line` can name.
+`pp_read_line` collects a directive's tokens for `#line` and `#if`.
 
 ## Conditional Compilation
 
@@ -384,8 +394,12 @@ mcc_macro_t *pp_lookup_macro(mcc_preprocessor_t *pp, const char *name)
 ```
 
 `#undef` removes the matching entry from its bucket chain; an identical
-`#define` redefinition is silent, while a conflicting one warns (`Macro '%s'
-redefined`).
+`#define` redefinition (the same parameters, the same tokens by spelling, a
+digraph's or a literal's prefix included, and white space between the same
+tokens, its amount aside) is silent (an identifier compares by its name, a
+universal character name as the character it names, as clang does; gcc
+compares the two spellings), while a conflicting one warns at its
+name (`Macro '%s' redefined`).
 
 ### Conditional Compilation Stack
 
@@ -476,6 +490,12 @@ evaluate is still parsed (a syntax error there is reported) with its semantic
 errors silenced (a division by zero), and a token left after the expression is
 an error. A group inside a skipped group takes none of its
 branches, its `#elif` never evaluated (`any_true` set when it is pushed).
+The lexer reports nothing while a group is skipped (`lexer->quiet` follows
+`skip_mode`); an `#elif` (or `#elifdef`, `#elifndef`) that decides reads its
+operands with the lexer reporting again. `#line` reports the errors its
+operands carry. An expression holding a token that carries a lexer error (a
+stray character, `1\u00e9`: docs/LEXER.md, "Error Recovery") reports it and
+is false, unevaluated.
 
 ## Macro Expansion Algorithm
 
@@ -602,10 +622,16 @@ prints the resulting token stream instead of compiling. It is driven by
 
 - A `/* File: <name> */` header is emitted, followed by the preprocessed tokens
   (using `mcc_token_to_string`, with a leading space when `tok->has_space` is
-  set), then a trailing newline.
+  set and a line break before a token that starts a source line,
+  `tok->at_bol`), then a trailing newline. What replaces a token that started
+  a line (a macro's expansion, `__LINE__`, `__FILE__`) follows the previous
+  line after a space (`pp_space_before`), so no two tokens glue.
 - Output goes to stdout, or to the file given with `-o` (opened in append mode
   so multiple inputs accumulate).
-- In this mode the parser, semantic analysis, and code generation are skipped.
+- In this mode the parser, semantic analysis, and code generation are skipped,
+  and so is phase 7: the errors stray characters carry (reported by
+  `pp_emit_token` otherwise) are not reported, as the tokens print as they
+  were spelled.
 
 ## Error Handling
 
@@ -731,6 +757,9 @@ DEBUG_VAR(count);  /* printf("count" " = %d\n", count); */
 2. Internal whitespace is preserved as single spaces
 3. String literals and character constants are escaped
 4. The result is always a valid string literal
+5. Each token keeps its spelling: an identifier written with a universal
+   character name gives `"\u00e1gua"` (whose value is the UTF-8 characters),
+   a stray character (`TOK_OTHER`) its bytes, with no error
 
 ## Variadic Macros (C99+)
 
@@ -792,10 +821,13 @@ int x = CONCAT_NUM(12, 34); /* int x = 1234; */
 ### Token Pasting Rules
 
 1. The `##` operator cannot appear at the beginning or end of a macro body
-2. Both operands are converted to their text representation before concatenation
-3. The result is re-lexed to produce a valid token
-4. If the result is not a valid token, a warning is issued
-5. Whitespace around `##` is ignored
+2. Both operands are converted to their spelling before concatenation
+3. The result is re-lexed at the left operand's place, quietly (its characters had
+   their warnings), and must be one preprocessing token the lexer reports no error
+   for (a universal character name the paste forms, `\ ## u0041`): otherwise it is
+   the error `pasting "x" and "@" does not give a valid preprocessing token`. A token
+   it makes carries its own lexer error (a stray character) to phase 7
+4. Whitespace around `##` is ignored
 
 ### Common Use Cases
 

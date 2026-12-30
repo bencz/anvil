@@ -281,7 +281,7 @@ static void init_c99_features(mcc_c_features_t *f)
     /* C99 Other */
     static const mcc_feature_id_t c99_other[] = {
         MCC_FEAT_LINE_COMMENT, MCC_FEAT_FUNC_NAME, MCC_FEAT_UNIVERSAL_CHAR,
-        MCC_FEAT_HEX_FLOAT, MCC_FEAT_LONG_LONG_LIT
+        MCC_FEAT_HEX_FLOAT, MCC_FEAT_LONG_LONG_LIT, MCC_FEAT_IDENT_C99
     };
     set_features(f, c99_other, sizeof(c99_other)/sizeof(c99_other[0]));
 }
@@ -300,7 +300,7 @@ static void init_c11_features(mcc_c_features_t *f)
      * the path to a call of such a function is cold. */
     static const mcc_feature_id_t c11_features[] = {
         MCC_FEAT_ALIGNAS, MCC_FEAT_ALIGNOF, MCC_FEAT_STATIC_ASSERT, MCC_FEAT_GENERIC,
-        MCC_FEAT_ANONYMOUS_STRUCT, MCC_FEAT_NORETURN
+        MCC_FEAT_ANONYMOUS_STRUCT, MCC_FEAT_NORETURN, MCC_FEAT_IDENT_C11
     };
     set_features(f, c11_features, sizeof(c11_features)/sizeof(c11_features[0]));
 }
@@ -327,7 +327,7 @@ static void init_c23_features(mcc_c_features_t *f)
         MCC_FEAT_NULLPTR, MCC_FEAT_TYPEOF, MCC_FEAT_TYPEOF_UNQUAL,
         MCC_FEAT_BOOL_KEYWORD, MCC_FEAT_TRUE_FALSE, MCC_FEAT_KEYWORD_SPELLINGS, MCC_FEAT_STATIC_ASSERT_MSG,
         MCC_FEAT_BINARY_LIT, MCC_FEAT_DIGIT_SEP, MCC_FEAT_EMPTY_PARAMS_VOID,
-        MCC_FEAT_PP_VA_OPT, MCC_FEAT_PP_ELIFDEF, MCC_FEAT_PP_ELIFNDEF
+        MCC_FEAT_PP_VA_OPT, MCC_FEAT_PP_ELIFDEF, MCC_FEAT_PP_ELIFNDEF, MCC_FEAT_IDENT_XID
     };
     set_features(f, c23_features, sizeof(c23_features)/sizeof(c23_features[0]));
 }

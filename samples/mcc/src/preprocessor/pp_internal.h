@@ -61,6 +61,12 @@ void pp_expand_and_emit(mcc_preprocessor_t *pp, mcc_token_t *tokens);
 
 /* Emit a token to output */
 void pp_emit_token(mcc_preprocessor_t *pp, mcc_token_t *tok);
+/* Whether white space precedes `tok`, a line break counting as a space: what
+ * replaces it is separated so (-E would otherwise glue "int\nFOO"). */
+static inline bool pp_space_before(const mcc_token_t *tok)
+{
+    return tok->has_space || tok->at_bol;
+}
 /* __FILE__ or __LINE__ as `tok` names, standing at `at`: its string or
  * integer token (NULL for any other token). */
 mcc_token_t *pp_predefined_token(mcc_preprocessor_t *pp, const mcc_token_t *tok, mcc_location_t at);
@@ -110,6 +116,8 @@ void pp_process_directive(mcc_preprocessor_t *pp);
 
 /* Skip to end of line */
 void pp_skip_line(mcc_preprocessor_t *pp);
+/* The directive's tokens (copies) to the end of its line, which stays. */
+mcc_token_t *pp_read_line(mcc_preprocessor_t *pp);
 
 /* ---- Builtin Macros ---- */
 

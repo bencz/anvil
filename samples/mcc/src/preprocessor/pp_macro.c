@@ -50,6 +50,17 @@ static const char *stringify_get_token_text(mcc_token_t *t)
     return mcc_token_type_name(t->type);
 }
 
+/* What a token's spelling denotes in the string a # makes of it: a
+ * literal's spelling, any other token's text, where a universal character
+ * name is the character it names (as the string literal "\u00e1" denotes
+ * U+00E1).  A redefinition compares the replacement lists by it (C11
+ * 6.10.3p2: a literal's encoding prefix counts). */
+static const char *stringify_get_token_value(mcc_token_t *t)
+{
+    bool literal = t->type == TOK_STRING_LIT || t->type == TOK_CHAR_LIT;
+    return !literal && t->text ? t->text : stringify_get_token_text(t);
+}
+
 /* Stringify a token list (for # operator) */
 mcc_token_t *pp_stringify_tokens(mcc_preprocessor_t *pp, mcc_token_t *tokens)
 {
@@ -58,23 +69,21 @@ mcc_token_t *pp_stringify_tokens(mcc_preprocessor_t *pp, mcc_token_t *tokens)
     for (mcc_token_t *t = tokens; t; t = t->next) {
         if (t != tokens && t->has_space) len++; /* Space between tokens */
         const char *text = stringify_get_token_text(t);
-        if (text) {
-            if (t->type == TOK_STRING_LIT || t->type == TOK_CHAR_LIT) {
-                /* Need to escape quotes and backslashes in the content */
-                for (const char *p = text; *p; p++) {
-                    if (*p == '"' || *p == '\\') len++;
-                    len++;
-                }
-            } else {
-                len += strlen(text);
+        size_t value_len = strlen(stringify_get_token_value(t));
+        size_t spelled_len = strlen(text);
+        if (t->type == TOK_STRING_LIT || t->type == TOK_CHAR_LIT) {
+            /* Need to escape quotes and backslashes in the content */
+            for (const char *p = text; *p; p++) {
+                if (*p == '"' || *p == '\\') spelled_len++;
             }
         }
+        len += spelled_len > value_len ? spelled_len : value_len;
     }
     len++; /* Null terminator */
 
     /* `buf` is the literal as written (quoted, with \ before each " and \
-     * of a string or character literal); `value` is what it denotes: the
-     * tokens' own spelling. */
+     * of a string or character literal); `value` is what it denotes
+     * (stringify_get_token_value). */
     char *buf = mcc_alloc(pp->ctx, len);
     char *value = mcc_alloc(pp->ctx, len);
     if (!buf || !value) return NULL;
@@ -83,14 +92,13 @@ mcc_token_t *pp_stringify_tokens(mcc_preprocessor_t *pp, mcc_token_t *tokens)
 
     for (mcc_token_t *t = tokens; t; t = t->next) {
         if (t != tokens && t->has_space) *p++ = *v++ = ' ';
-        const char *text = stringify_get_token_text(t);
-        if (text) {
-            bool literal = t->type == TOK_STRING_LIT || t->type == TOK_CHAR_LIT;
-            for (const char *s = text; *s; s++) {
-                if (literal && (*s == '"' || *s == '\\')) *p++ = '\\';
-                *p++ = *v++ = *s;
-            }
+        bool literal = t->type == TOK_STRING_LIT || t->type == TOK_CHAR_LIT;
+        for (const char *s = stringify_get_token_text(t); *s; s++) {
+            if (literal && (*s == '"' || *s == '\\')) *p++ = '\\';
+            *p++ = *s;
         }
+        for (const char *s = stringify_get_token_value(t); *s; s++)
+            *v++ = *s;
     }
     *p++ = '"';
     *p = '\0';
@@ -195,7 +203,10 @@ void pp_process_define(mcc_preprocessor_t *pp)
     macro->body = body_head;
 
     /* Check for redefinition. C99 §6.10.3 requires that a redefinition be
-     * "identical" (same parameters and body tokens) or it's a warning.
+     * "identical" (same parameters, body tokens by spelling and white space
+     * between them, C11 6.10.3p1 and p2) or it's a warning; an identifier
+     * compares by its name, a universal character name as the character it
+     * names (stringify_get_token_value).
      * Repeating an identical #define across headers is extremely common
      * (include guards etc.) so we stay quiet in that case. */
     mcc_macro_t *existing = pp_lookup_macro(pp, name);
@@ -222,9 +233,11 @@ void pp_process_define(mcc_preprocessor_t *pp)
             mcc_token_t *a = existing->body;
             mcc_token_t *b = macro->body;
             while (a && b) {
-                const char *ta = a->text ? a->text : mcc_token_to_string(a);
-                const char *tb = b->text ? b->text : mcc_token_to_string(b);
-                if (!ta || !tb || strcmp(ta, tb) != 0) {
+                const char *ta = stringify_get_token_value(a);
+                const char *tb = stringify_get_token_value(b);
+                /* White space between the tokens counts too, its amount not. */
+                bool spacing = a == existing->body || a->has_space == b->has_space;
+                if (!ta || !tb || strcmp(ta, tb) != 0 || !spacing) {
                     identical = false;
                     break;
                 }
@@ -234,7 +247,7 @@ void pp_process_define(mcc_preprocessor_t *pp)
             if (a != b) identical = false; /* one ended early */
         }
         if (!identical) {
-            mcc_warning(pp->ctx, "Macro '%s' redefined", name);
+            mcc_warning_at(pp->ctx, macro->def_loc, "Macro '%s' redefined", name);
         }
     }
     

@@ -167,6 +167,13 @@ typedef enum {
     
     /* C23: Attribute syntax */
     TOK_LBRACKET2,      /* [[ (an attribute ends with two TOK_RBRACKET) */
+
+    /* A character no other preprocessing token takes (C11 6.4p1: "each
+     * non-white-space character that cannot be one of the above"), or an
+     * ill-formed UTF-8 sequence: text is its bytes.  It stands in skipped
+     * groups, macro arguments, stringizing and #error; past preprocessing
+     * its diagnostic is reported, which ends the compilation. */
+    TOK_OTHER,
     
     TOK_COUNT
 } mcc_token_type_t;
@@ -187,6 +194,22 @@ typedef enum {
     FLOAT_SUFFIX_F,         /* float */
     FLOAT_SUFFIX_L          /* long double */
 } mcc_float_suffix_t;
+
+/* An error a preprocessing token carries from the lexer, reported where the
+ * token is converted to a token (C11 5.1.1.2 phase 7) or evaluated by #if:
+ * a stray character, or a preprocessing number no constant matches. */
+typedef struct mcc_token_diagnostic {
+    mcc_location_t location;
+    const char *error;
+    const char *notes[2];  /* NULL: none */
+    /* The error of the quotation mark look-alike whose seeming literal the
+     * token stands in: once that one is reported, this one is not; NULL:
+     * none. */
+    const struct mcc_token_diagnostic *quoted_by;
+    /* Reported once, however many copies of the token macro expansion
+     * makes. */
+    bool reported;
+} mcc_token_diagnostic_t;
 
 /* What a #pragma pack does to the alignment cap of record members. */
 typedef enum {
@@ -244,7 +267,10 @@ typedef struct mcc_token {
     
     /* Has whitespace before this token? */
     bool has_space;
-    
+
+    /* NULL: none. */
+    mcc_token_diagnostic_t *diagnostic;
+
     /* Next token in list (for preprocessor) */
     struct mcc_token *next;
 } mcc_token_t;

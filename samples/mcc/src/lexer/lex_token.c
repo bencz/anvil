@@ -122,6 +122,7 @@ static const char *token_names[] = {
     [TOK_LBRACKET]      = "[",
     [TOK_RBRACKET]      = "]",
     [TOK_LBRACKET2]     = "[[",
+    [TOK_OTHER]         = "character",
     [TOK_LBRACE]        = "{",
     [TOK_RBRACE]        = "}",
     [TOK_HASH]          = "#",
@@ -294,6 +295,70 @@ mcc_token_t *lex_make_token(mcc_lexer_t *lex, mcc_token_type_t type)
     lex->at_bol = false;
     lex->has_space = false;
     return tok;
+}
+
+char *lex_source_copy(mcc_lexer_t *lex, size_t start, size_t *length)
+{
+    char *copy = mcc_alloc(lex->ctx, lex->pos - start + 1);
+    size_t used = 0;
+    if (!copy) {
+        *length = 0;
+        return NULL;
+    }
+    for (size_t i = start; i < lex->pos;) {
+        size_t splice = lex_splice_length(lex, i);
+        if (splice)
+            i += splice;
+        else
+            copy[used++] = lex->source[i++];
+    }
+    copy[used] = '\0';
+    *length = used;
+    return copy;
+}
+
+mcc_token_diagnostic_t *lex_defer_error(mcc_lexer_t *lex, mcc_token_t *tok, mcc_location_t at, const char *fmt, ...)
+{
+    char text[MCC_MAX_DIAGNOSTIC_LEN];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(text, sizeof(text), fmt, args);
+    va_end(args);
+    mcc_token_diagnostic_t *diagnostic = mcc_alloc(lex->ctx, sizeof(*diagnostic));
+    char *error = mcc_strdup(lex->ctx, text);
+    if (!diagnostic || !error)
+        return NULL;
+    diagnostic->location = at;
+    diagnostic->error = error;
+    if (lex->token_pos < lex->quoted_until)
+        diagnostic->quoted_by = lex->quoted_by;
+    if (tok)
+        tok->diagnostic = diagnostic;
+    else if (!lex->pending)
+        lex->pending = diagnostic;
+    return diagnostic;
+}
+
+void lex_attach_pending(mcc_lexer_t *lex, mcc_token_t *tok)
+{
+    if (!tok->diagnostic)
+        tok->diagnostic = lex->pending;
+    lex->pending = NULL;
+}
+
+bool mcc_lexer_report_diagnostic(mcc_context_t *ctx, const mcc_token_t *tok)
+{
+    mcc_token_diagnostic_t *diagnostic = tok->diagnostic;
+    if (!diagnostic)
+        return false;
+    bool shown = diagnostic->reported || (diagnostic->quoted_by && diagnostic->quoted_by->reported);
+    diagnostic->reported = true;
+    if (shown)
+        return true;
+    mcc_error_at(ctx, diagnostic->location, "%s", diagnostic->error);
+    for (size_t i = 0; i < sizeof(diagnostic->notes) / sizeof(diagnostic->notes[0]) && diagnostic->notes[i]; i++)
+        mcc_note_at(ctx, diagnostic->location, "%s", diagnostic->notes[i]);
+    return true;
 }
 
 mcc_token_t *mcc_token_create(mcc_context_t *ctx)

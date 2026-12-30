@@ -146,6 +146,14 @@ test-diagnostics: $(TARGET)
 	echo "  Diagnostics: $$passed matched, $$failed mismatched"; \
 	test "$$failed" -eq 0
 
+# UTF-8 source, extended identifiers and their diagnostics, the sources
+# generated from escapes (tests/unicode/run_unicode_tests.py; --compare
+# also checks clang's and gcc's verdicts).
+test-unicode: $(TARGET)
+	@echo "=== Unicode source tests ==="
+	@rm -rf $(OBJDIR)/unicode
+	@python3 $(TESTDIR)/unicode/run_unicode_tests.py --mcc $(TARGET) --out $(OBJDIR)/unicode
+
 test-unit:
 	@mkdir -p $(OBJDIR)
 	@$(CC) $(CFLAGS) $(TESTDIR)/unit/context_target.c src/context.c src/c_std.c \
@@ -155,16 +163,19 @@ test-unit:
 		src/types.c src/symtab.c src/builtins.c src/sema/sema_const.c $(CODEGEN_SRCS) $(ANVIL_LIB) \
 		-o $(OBJDIR)/layout_test
 	@$(OBJDIR)/layout_test
+	@$(CC) $(CFLAGS) $(TESTDIR)/unit/unicode.c src/lexer/lex_unicode.c src/lexer/lex_unicode_data.c -o $(OBJDIR)/unicode_test
+	@$(OBJDIR)/unicode_test
 	@echo "MCC context/allocator unit tests passed"
 
-# Driver options: -E output spacing and -fdisable-pass.
+# Driver options: -E output spacing and spelling, and -fdisable-pass.
 test-driver: $(TARGET)
 	@echo "=== Driver option tests ==="
 	@mkdir -p $(OBJDIR)
-	@output=$$(./$(TARGET) -E $(TESTDIR)/driver/preprocess_line_spacing.c) || exit 1; \
-	for line in "int value;" "int [value];"; do \
+	@output=$$(./$(TARGET) -E $(TESTDIR)/driver/preprocess_line_spacing.c && ./$(TARGET) -E $(TESTDIR)/driver/preprocess_spelling.c) || exit 1; \
+	for line in "int value;" "int [value];" "int 9;" 'int "$(TESTDIR)/driver/preprocess_line_spacing.c";' \
+		'int a<:2:> = <% 1 %>;' 'const char *s = u8"y", *w = "L\"x\" <: %:%:";'; do \
 		if ! printf '%s\n' "$$output" | grep -qxF "$$line"; then echo "  -E: missing line '$$line'"; printf '%s\n' "$$output"; exit 1; fi; \
-	done; echo "  -E line spacing: OK"
+	done; echo "  -E line spacing and spelling: OK"
 	@if ./$(TARGET) -fdisable-pass=no-such-pass -O2 -o $(OBJDIR)/driver_unknown.s $(TESTDIR)/driver/disable_pass_inline.c 2>$(OBJDIR)/driver.err; then \
 		echo "  -fdisable-pass unknown name: FALSE GREEN"; exit 1; fi; \
 	grep -q "the passes are:.* inline" $(OBJDIR)/driver.err || { echo "  -fdisable-pass: no pass list"; cat $(OBJDIR)/driver.err; exit 1; }; \

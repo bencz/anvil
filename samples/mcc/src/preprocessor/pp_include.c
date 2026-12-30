@@ -52,7 +52,12 @@ bool pp_pop_include(mcc_preprocessor_t *pp)
     pp->lexer->filename = inc->filename;
     pp->lexer->line = inc->line;
     pp->lexer->column = inc->column;
-    pp->lexer->current = inc->pos[0];
+    pp->lexer->current = (unsigned char)inc->pos[0];
+    pp->lexer->stray_constant = NULL;
+    pp->lexer->utf8_pending = 0;
+    pp->lexer->quoted_until = 0;
+    pp->lexer->quoted_by = NULL;
+    pp->lexer->pending = NULL;
     pp->lexer->at_bol = true;  /* After include, we're at beginning of line */
     pp->lexer->peek_token = NULL;
     

@@ -527,7 +527,7 @@ mcc_type_t *parse_enum(mcc_parser_t *p)
             p->enum_types = entry;
         }
         /* Parse enumerators */
-        int errors = p->ctx->error_count;
+        int errors = mcc_reported_error_count(p->ctx);
         int64_t next_value = 0;
         mcc_enum_const_t *constants = NULL;
         mcc_enum_const_t *const_tail = NULL;

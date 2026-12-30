@@ -278,19 +278,31 @@ static mcc_token_t *paste_tokens(mcc_preprocessor_t *pp, mcc_token_t *left, mcc_
     if (!left) return right ? mcc_token_copy(pp->ctx, right) : NULL;
     if (!right) return mcc_token_copy(pp->ctx, left);
     
-    const char *left_text = left->text ? left->text : "";
-    const char *right_text = right->text ? right->text : "";
+    const char *left_text = mcc_token_to_string(left);
+    const char *right_text = mcc_token_to_string(right);
     
     size_t len = strlen(left_text) + strlen(right_text);
     char *pasted = mcc_alloc(pp->ctx, len + 1);
+    if (!pasted) return NULL;
     strcpy(pasted, left_text);
     strcat(pasted, right_text);
     
-    /* Re-lex to get correct token type */
+    /* Re-lex to get correct token type, at the left operand's place; the
+     * operands' characters had their warnings when they were lexed (a
+     * token's carried error is made again).  An error the text makes
+     * (a universal character name the paste forms that no identifier
+     * takes) means no valid token. */
     mcc_lexer_t *lex = mcc_lexer_create(pp->ctx);
-    mcc_lexer_init_string(lex, pasted, "<paste>");
+    if (!lex) return NULL;
+    mcc_lexer_init_string(lex, pasted, left->location.filename);
+    lex->line = left->location.line;
+    lex->column = left->location.column;
+    lex->quiet = true;
     mcc_token_t *result = mcc_lexer_next(lex);
+    if (result->type == TOK_EOF || mcc_lexer_next(lex)->type != TOK_EOF || lex->quiet_error)
+        mcc_error_at(pp->ctx, left->location, "pasting \"%s\" and \"%s\" does not give a valid preprocessing token", left_text, right_text);
     result = mcc_token_copy(pp->ctx, result);
+    if (!result) return NULL;
     result->has_space = left->has_space;
     result->next = NULL;
     
@@ -599,10 +611,9 @@ static pp_token_info_t *expand_macro_invocation(mcc_preprocessor_t *pp,
         substituted = copy_token_list(pp, macro->body);
     }
     
-    /* The expansion is separated from what precedes it as the macro name was
-     * (a line break counts as a space: -E would otherwise glue "int\nFOO"). */
+    /* The expansion is separated from what precedes it as the macro name was. */
     if (substituted) {
-        substituted->has_space = macro_token->token->has_space || macro_token->token->at_bol;
+        substituted->has_space = pp_space_before(macro_token->token);
     }
     
     /* Create new hide set: union of token's hide set with macro name */

@@ -1,0 +1,2 @@
+line_werror.c:5:8: warning: digit separators are a C23 feature
+w.c:50:9: error: unexpected character '@' (U+0040)

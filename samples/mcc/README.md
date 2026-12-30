@@ -5,6 +5,11 @@ MCC is a small C compiler sample built on ANVIL. Its main purpose in this reposi
 ## Features
 
 - **C89/ANSI C baseline** with selected C99/C11/C23/GNU extensions
+- **UTF-8 source**: extended identifiers by each standard's rules (C99 and
+  C11 Annex D, C23 XID), raw or as universal character names, carried to the
+  symbols ANVIL prints; ill-formed UTF-8 and characters that only look like
+  ASCII punctuation (`U+037E GREEK QUESTION MARK` for `;`) are reported at
+  their line and column with a note ([docs/LEXER.md](docs/LEXER.md), "Unicode")
 - **Preprocessor** with tested support for:
   - `#include` (local and system headers)
   - `#define` / `#undef` (object-like and function-like macros)
@@ -176,6 +181,11 @@ cc output.s -o program
 # Compile, assemble/link, execute, and compare against the native compiler
 make test-exec
 
+# UTF-8 source, extended identifiers and their diagnostics; --compare also
+# checks that clang and gcc accept or reject each case as the standard says
+make test-unicode
+python3 tests/unicode/run_unicode_tests.py --mcc ./mcc --compare
+
 # Kernels against a reference compiler: same output, best-of-N time, .text size
 tests/bench/run_bench.sh --cc=clang --opt=-O2 --runs=3
 ```
@@ -278,6 +288,7 @@ mcc/
 │   ├── symtab.c        # Symbol table implementation
 │   ├── sema/           # Modular semantic analysis
 │   └── codegen/        # ANVIL code generator
+├── tools/              # gen_unicode_tables.py: the lexer's Unicode tables
 ├── includes/           # C standard library headers
 │   ├── stdio.h, stdlib.h, string.h, ...
 ├── tests/              # Test programs

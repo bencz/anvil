@@ -6,6 +6,10 @@
 #ifndef MCC_LEXER_H
 #define MCC_LEXER_H
 
+/* The largest line number (C11 6.10.4p3): `#line` takes none above it,
+ * and the line count stays at it. */
+#define MCC_LEXER_LINE_MAX 2147483647
+
 /* Forward declaration */
 typedef struct mcc_lexer mcc_lexer_t;
 
@@ -34,6 +38,32 @@ struct mcc_lexer {
     
     /* Has whitespace before current token? */
     bool has_space;
+
+    /* Continuation bytes still to come of the UTF-8 sequence (or the
+     * ill-formed sequence lex_utf8_decode delimits) whose first byte counted
+     * the column. */
+    unsigned utf8_pending;
+
+    /* The constant whose pp-number the character at `pos` (a homoglyph
+     * the identifier rules would take into it) cuts short; NULL: none. */
+    const char *stray_constant;
+
+    /* In a skipped group (C11 6.10.1p6): the lexer reports nothing. */
+    bool quiet;
+
+    /* An error the lexer did not report because it was quiet. */
+    bool quiet_error;
+
+    /* Where the token being scanned starts. */
+    size_t token_pos;
+
+    /* The tokens that start before `quoted_until` stand in what a quotation
+     * mark look-alike seems to open, whose error is `quoted_by`. */
+    size_t quoted_until;
+    const struct mcc_token_diagnostic *quoted_by;
+
+    /* An error for the token being scanned, before it is made; NULL: none. */
+    struct mcc_token_diagnostic *pending;
 };
 
 /* Lexer lifecycle */
@@ -55,6 +85,15 @@ mcc_token_t *mcc_lexer_expect(mcc_lexer_t *lex, mcc_token_type_t type, const cha
 
 /* Location */
 mcc_location_t mcc_lexer_location(mcc_lexer_t *lex);
+
+/* Reports the diagnostic a token carries (mcc_token_diagnostic_t); false
+ * for a token with none. */
+bool mcc_lexer_report_diagnostic(mcc_context_t *ctx, const mcc_token_t *tok);
+/* A numeric constant's spelling without its digit separators (C23
+ * 6.4.4), in the context's arena; the spelling itself when it holds none,
+ * or when the copy cannot be made (after the arena's fatal out-of-memory
+ * error, which ends the compilation). */
+const char *mcc_lexer_without_digit_separators(mcc_context_t *ctx, const char *spelling);
 
 /* Token allocation */
 mcc_token_t *mcc_token_create(mcc_context_t *ctx);

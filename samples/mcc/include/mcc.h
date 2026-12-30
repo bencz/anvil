@@ -29,6 +29,7 @@
 /* Limits */
 #define MCC_MAX_IDENT_LEN    256
 #define MCC_MAX_STRING_LEN   4096
+#define MCC_MAX_DIAGNOSTIC_LEN 1024  /* the longest diagnostic message */
 #define MCC_MAX_INCLUDE_DEPTH 64
 #define MCC_MAX_MACRO_ARGS   127
 #define MCC_MAX_ERRORS       100
@@ -197,8 +198,11 @@ void mcc_error_at(mcc_context_t *ctx, mcc_location_t loc, const char *fmt, ...);
 void mcc_warning(mcc_context_t *ctx, const char *fmt, ...);
 void mcc_warning_at(mcc_context_t *ctx, mcc_location_t loc, const char *fmt, ...);
 void mcc_note(mcc_context_t *ctx, const char *fmt, ...);
+void mcc_note_at(mcc_context_t *ctx, mcc_location_t loc, const char *fmt, ...);
 void mcc_fatal(mcc_context_t *ctx, const char *fmt, ...);
 bool mcc_has_errors(mcc_context_t *ctx);
+/* The errors reported so far, without the warnings -Werror counts as errors. */
+int mcc_reported_error_count(const mcc_context_t *ctx);
 
 /* Memory allocation (arena-based) */
 void *mcc_alloc(mcc_context_t *ctx, size_t size);

@@ -302,20 +302,68 @@ static void pp_process_warning(mcc_preprocessor_t *pp, mcc_location_t loc)
     mcc_warning_at(pp->ctx, loc, "#warning %s", buf);
 }
 
-/* Process #line directive */
+mcc_token_t *pp_read_line(mcc_preprocessor_t *pp)
+{
+    mcc_token_t *head = NULL, *tail = NULL;
+    while (mcc_lexer_peek(pp->lexer)->type != TOK_NEWLINE && mcc_lexer_peek(pp->lexer)->type != TOK_EOF) {
+        mcc_token_t *tok = mcc_token_copy(pp->ctx, mcc_lexer_next(pp->lexer));
+        if (!tok)
+            break;
+        tok->next = NULL;
+        if (tail)
+            tail->next = tok;
+        else
+            head = tok;
+        tail = tok;
+    }
+    return head;
+}
+
+/* `#line N` and `#line N "name"`: the line after the directive is line N
+ * (C11 6.10.4p3), N a digit sequence read in decimal from 1 to
+ * 2147483647; other operands are macro-replaced first (6.10.4p5). */
 static void pp_process_line(mcc_preprocessor_t *pp)
 {
-    /* `#line N`: the line after the directive is line N (C11 6.10.4p3). */
-    mcc_token_t *tok = mcc_lexer_next(pp->lexer);
-    if (tok->type == TOK_INT_LIT) {
-        pp->lexer->line = (int)tok->literal.int_val.value - 1;
-        tok = mcc_lexer_peek(pp->lexer);
-        if (tok->type == TOK_STRING_LIT) {
-            mcc_lexer_next(pp->lexer);
-            pp->lexer->filename = tok->literal.string_val.value;
-        }
-    }
+    int errors = mcc_reported_error_count(pp->ctx);
+    mcc_location_t at = mcc_lexer_peek(pp->lexer)->location;
+    mcc_token_t *operands = pp_read_line(pp);
     pp_skip_line(pp);
+    pp->expansion_location = at;
+    mcc_token_t *tok = operands ? pp_expand_tokens(pp, operands) : NULL;
+    bool carried = false;
+    for (mcc_token_t *t = tok; t; t = t->next)
+        carried |= mcc_lexer_report_diagnostic(pp->ctx, t);
+    if (carried || mcc_reported_error_count(pp->ctx) != errors)
+        return;
+    /* C23's digit sequence takes digit separators (6.4.4.2); leading zeros count for nothing. */
+    const char *text = tok && tok->type == TOK_INT_LIT && tok->text ? tok->text : "";
+    const char *digits = mcc_lexer_without_digit_separators(pp->ctx, text);
+    while (digits[0] == '0' && digits[1] != '\0')
+        digits++;
+    size_t count = strlen(digits);
+    unsigned long long line = count && count <= 10 && strspn(digits, "0123456789") == count ? strtoull(digits, NULL, 10) : 0;
+    if (line == 0 || line > MCC_LEXER_LINE_MAX) {
+        /* At the operand as written: a macro's replacement has its definition's place. */
+        if (tok)
+            mcc_error_at(pp->ctx, at, "'#line' takes a digit sequence from 1 to %d, not '%s'", MCC_LEXER_LINE_MAX, mcc_token_to_string(tok));
+        else
+            mcc_error_at(pp->ctx, at, "'#line' takes a digit sequence from 1 to %d", MCC_LEXER_LINE_MAX);
+        return;
+    }
+    tok = tok->next;
+    const char *filename = NULL;
+    /* A character string literal, with no encoding prefix. */
+    const char *spelling = tok && tok->type == TOK_STRING_LIT ? (tok->raw_text ? tok->raw_text : tok->text) : NULL;
+    if (spelling && spelling[0] == '"') {
+        filename = tok->literal.string_val.value;
+        tok = tok->next;
+    }
+    if (tok)
+        mcc_warning_at(pp->ctx, tok->location, "extra tokens at the end of '#line'");
+    /* Past the directive's line break: the lexer is on the line numbered N. */
+    pp->lexer->line = (int)line;
+    if (filename)
+        pp->lexer->filename = filename;
 }
 
 /* #pragma pack(...), the forms GCC and Microsoft's C take: (), (n),
@@ -492,6 +540,12 @@ void pp_process_directive(mcc_preprocessor_t *pp)
         return;
     }
     
+    /* An #elif that decides reads its operands as code: the lexer, quiet
+     * while the group before it was skipped, reports again. */
+    bool elif = strcmp(directive, "elif") == 0 || strcmp(directive, "elifdef") == 0 || strcmp(directive, "elifndef") == 0;
+    if (elif && pp->cond_stack && !pp->cond_stack->any_true && !pp->cond_stack->has_else)
+        pp->lexer->quiet = false;
+
     if (strcmp(directive, "elif") == 0) {
         pp_process_elif(pp);
         return;

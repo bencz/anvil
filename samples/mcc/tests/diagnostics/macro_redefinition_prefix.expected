@@ -1,0 +1,5 @@
+macro_redefinition_prefix.c:10:9: warning: Macro 'W' redefined
+macro_redefinition_prefix.c:16:9: warning: Macro 'S' redefined
+macro_redefinition_prefix.c:20:9: warning: Macro 'B' redefined
+macro_redefinition_prefix.c:24:9: warning: Macro 'F' redefined
+macro_redefinition_prefix.c:26:9: warning: Macro 'G' redefined

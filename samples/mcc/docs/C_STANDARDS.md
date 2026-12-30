@@ -24,6 +24,13 @@ arguments, each after the default argument promotions, and `-g` describes its
 type as unprototyped. C23's rule is `MCC_FEAT_EMPTY_PARAMS_VOID`: `()` declares
 no parameters, as `(void)` does.
 
+Source files are UTF-8 (a leading byte order mark is skipped; ill-formed
+sequences are errors, warnings in literals). Extended characters in
+identifiers, raw or as universal character names, follow each standard:
+none in C89 and gnu89, C99 Annex D in C99 and gnu99, C11 Annex D in C11,
+C17 and gnu11, XID_Start and XID_Continue in C23, with C23's Normalization
+Form C rule a warning (LEXER.md, "Unicode").
+
 Accepted aliases are `c2x`, `c18`, `gnu90`, `gnu9x` and `gnu1x`.
 
 ## Explicitly unsupported

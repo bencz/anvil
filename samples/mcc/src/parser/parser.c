@@ -225,7 +225,7 @@ void parse_close_list(mcc_parser_t *p, int errors)
 {
     if (parse_match(p, TOK_RBRACE))
         return;
-    if (p->ctx->error_count == errors)
+    if (mcc_reported_error_count(p->ctx) == errors)
         parse_expect(p, TOK_RBRACE, "}");
     p->panic_mode = true;
     for (int depth = 0; !parse_check(p, TOK_EOF);) {

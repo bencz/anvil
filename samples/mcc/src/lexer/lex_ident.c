@@ -94,7 +94,7 @@ static const lex_keyword_entry_t keywords[] = {
     {NULL, 0, MCC_FEAT_COUNT}
 };
 
-mcc_token_type_t lex_lookup_keyword(mcc_lexer_t *lex, const char *name, size_t len)
+mcc_token_type_t lex_lookup_keyword(mcc_lexer_t *lex, const char *name, size_t len, mcc_location_t at)
 {
     for (int i = 0; keywords[i].name; i++) {
         if (strlen(keywords[i].name) == len &&
@@ -124,8 +124,7 @@ mcc_token_type_t lex_lookup_keyword(mcc_lexer_t *lex, const char *name, size_t l
                     std_name = "C23";
                 else if (feat == MCC_FEAT_GNU_ASM || feat == MCC_FEAT_GNU_TYPEOF || feat == MCC_FEAT_GNU_ATTR)
                     std_name = "GNU C";
-                mcc_location_t loc = {lex->filename, lex->line, lex->column};
-                mcc_warning_at(lex->ctx, loc,
+                lex_warning_at(lex, at,
                                "'%s' is a keyword in %s; treating as identifier",
                                keywords[i].name, std_name);
                 return TOK_IDENT;
@@ -137,58 +136,186 @@ mcc_token_type_t lex_lookup_keyword(mcc_lexer_t *lex, const char *name, size_t l
     return TOK_IDENT;
 }
 
+void lex_spelling_append(mcc_lexer_t *lex, lex_spelling_t *spelling, const char *bytes, size_t count)
+{
+    if (spelling->length + count + 1 > spelling->capacity) {
+        size_t capacity = spelling->capacity ? spelling->capacity * 2 : 64;
+        while (capacity < spelling->length + count + 1)
+            capacity *= 2;
+        char *data = mcc_realloc(lex->ctx, spelling->data, spelling->capacity, capacity);
+        if (!data)
+            return;
+        spelling->data = data;
+        spelling->capacity = capacity;
+    }
+    memcpy(spelling->data + spelling->length, bytes, count);
+    spelling->length += count;
+    spelling->data[spelling->length] = '\0';
+}
+
+/* An extended character spelled as a universal character name: an error
+ * when the identifier rules exclude it. */
+static void lex_check_ucn_ident_char(mcc_lexer_t *lex, mcc_location_t at, uint32_t point, bool initial)
+{
+    lex_ident_rules_t rules = lex_ident_rules(lex);
+    if (lex_unicode_ident_char(rules, point, initial))
+        return;
+    char what[LEX_DESCRIPTION_MAX];
+    lex_describe_char(what, point);
+    mcc_token_diagnostic_t *diagnostic;
+    if (initial && lex_unicode_ident_char(rules, point, false))
+        diagnostic = lex_defer_error(lex, NULL, at, "%s cannot start an identifier", what);
+    else
+        diagnostic = lex_defer_error(lex, NULL, at, "%s is not allowed in an identifier", what);
+    if (!diagnostic)
+        return;
+    diagnostic->notes[0] = lex_later_standard_note(lex, point, initial);
+    lex_add_homoglyph_note(lex, diagnostic, point);
+}
+
+/* C23 6.4.2.1p3: an identifier is in Normalization Form C (a semantic rule,
+ * no diagnostic required: MCC warns). */
+static void lex_check_nfc(mcc_lexer_t *lex, mcc_location_t at, const char *text, size_t length)
+{
+    uint32_t *points = malloc(length * sizeof(*points));
+    if (!points)
+        return;
+    size_t count = 0;
+    for (size_t i = 0; i < length;) {
+        size_t bytes;
+        lex_utf8_decode(text + i, length - i, &points[count++], &bytes);
+        i += bytes;
+    }
+    if (!lex_unicode_is_nfc(points, count))
+        lex_warning_at(lex, at, "identifier '%s' is not in Normalization Form C", text);
+    free(points);
+}
+
+void lex_spelling_append_source(mcc_lexer_t *lex, lex_spelling_t *spelling, size_t start)
+{
+    size_t length;
+    char *text = lex_source_copy(lex, start, &length);
+    if (text)
+        lex_spelling_append(lex, spelling, text, length);
+}
+
+bool lex_take_ident_char(mcc_lexer_t *lex, bool initial, lex_spelling_t *spelling, bool *ucn)
+{
+    mcc_location_t at = lex_here(lex);
+    uint32_t point;
+    size_t length;
+    if (isalnum(lex->current) || lex->current == '_') {
+        char c = (char)lex_advance(lex);
+        lex_spelling_append(lex, spelling, &c, 1);
+        return true;
+    }
+    if (lex_extended_ident_char(lex, initial, &point, &length)) {
+        lex_spelling_append(lex, spelling, lex->source + lex->pos, length);
+        lex_advance_bytes(lex, length);
+        if (lex_homoglyph_misleads(lex_unicode_homoglyph(point))) {
+            char what[LEX_DESCRIPTION_MAX];
+            lex_describe_char(what, point);
+            lex_warning_at(lex, at, "identifier contains %s", what);
+            lex_note_homoglyph(lex, at, point);
+        }
+        return true;
+    }
+    if (!lex_ucn_follows(lex))
+        return false;
+    *ucn = true;
+    lex_advance(lex);
+    if (lex_read_ucn(lex, at, false, &point)) {
+        char bytes[LEX_UTF8_MAX];
+        lex_check_ucn_ident_char(lex, at, point, initial);
+        lex_spelling_append(lex, spelling, bytes, lex_utf8_encode(point, bytes));
+    }
+    return true;
+}
+
 mcc_token_t *lex_identifier(mcc_lexer_t *lex)
 {
     size_t start = lex->pos;
-    int start_col = lex->column;
-    
-    while (isalnum(lex->current) || lex->current == '_') {
-        lex_advance(lex);
+    mcc_location_t start_loc = lex_here(lex);
+    lex_ident_rules_t rules = lex_ident_rules(lex);
+    lex_spelling_t spelling = {NULL, 0, 0};
+    bool extended = false;
+    bool ucn = false;
+
+    while (1) {
+        bool initial = lex->pos == start;
+        if (isalnum(lex->current) || lex->current == '_') {
+            char c = (char)lex_advance(lex);
+            if (extended)
+                lex_spelling_append(lex, &spelling, &c, 1);
+            continue;
+        }
+        uint32_t point;
+        size_t length;
+        if (!lex_extended_ident_char(lex, initial, &point, &length) && !lex_ucn_follows(lex))
+            break;
+        if (!extended)
+            lex_spelling_append_source(lex, &spelling, start);
+        extended = true;
+        lex_take_ident_char(lex, initial, &spelling, &ucn);
     }
-    
-    size_t len = lex->pos - start;
-    
-    /* Check for string/char literal prefixes (C11/C23) */
-    if (lex->current == '\'' || lex->current == '"') {
-        const char *prefix = lex->source + start;
+
+    size_t len = spelling.length;
+    char *text = extended ? spelling.data : lex_source_copy(lex, start, &len);
+
+    /* Check for string/char literal prefixes (C11/C23); the literal's
+     * spelling holds its prefix. */
+    if (!extended && (lex->current == '\'' || lex->current == '"')) {
+        const char *prefix = text;
         bool is_char = (lex->current == '\'');
-        
+        mcc_token_t *tok = NULL;
+
         /* u8 prefix (C11 for strings, C23 for chars) */
         if (len == 2 && prefix[0] == 'u' && prefix[1] == '8') {
             if (is_char) {
                 if (!lex_has_u8_char_literals(lex)) {
-                    mcc_warning(lex->ctx, "u8 character literals are a C23 feature");
+                    lex_warning_at(lex, start_loc, "u8 character literals are a C23 feature");
                 }
-                mcc_token_t *tok = lex_char_literal(lex);
+                tok = lex_char_literal(lex, '8');
                 tok->literal.char_val.prefixed = true;
-                return tok;
             } else {
                 /* u8 strings are C11 */
-                return lex_string_literal(lex);
+                tok = lex_string_literal(lex);
             }
         }
         /* u, U, L prefixes (C11 for u/U, C89 for L) */
         if (len == 1 && (prefix[0] == 'u' || prefix[0] == 'U' || prefix[0] == 'L')) {
             if (is_char) {
-                mcc_token_t *tok = lex_char_literal(lex);
+                tok = lex_char_literal(lex, prefix[0]);
                 tok->literal.char_val.prefixed = true;
-                return tok;
             } else {
-                mcc_token_t *tok = lex_string_literal(lex);
+                tok = lex_string_literal(lex);
                 tok->literal.string_val.wide = true;
-                return tok;
             }
         }
+        if (tok) {
+            size_t raw_length;
+            tok->location = start_loc;
+            tok->raw_text = lex_source_copy(lex, start, &raw_length);
+            return tok;
+        }
     }
-    
-    mcc_token_type_t type = lex_lookup_keyword(lex, lex->source + start, len);
-    
+
+    if (extended && rules == LEX_IDENT_XID)
+        lex_check_nfc(lex, start_loc, text, len);
+    /* No keyword holds an extended character. */
+    mcc_token_type_t type = extended ? TOK_IDENT : lex_lookup_keyword(lex, text, len, start_loc);
+
     mcc_token_t *tok = lex_make_token(lex, type);
-    tok->location.column = start_col;
-    tok->text = mcc_alloc(lex->ctx, len + 1);
-    memcpy((char*)tok->text, lex->source + start, len);
-    ((char*)tok->text)[len] = '\0';
+    tok->location = start_loc;
+    tok->text = text;
     tok->text_len = len;
-    
+    lex_attach_pending(lex, tok);
+    /* Stringizing keeps a universal character name's spelling (C11
+     * 6.10.3.2p2); the identifier is the character it names. */
+    if (ucn) {
+        size_t raw_length;
+        tok->raw_text = lex_source_copy(lex, start, &raw_length);
+    }
+
     return tok;
 }

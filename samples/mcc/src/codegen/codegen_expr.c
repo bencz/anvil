@@ -587,7 +587,7 @@ void codegen_branch_hint(mcc_codegen_t *cg, mcc_ast_node_t *cond)
  * `errors` explains it, so that no store or address is skipped silently. */
 static anvil_value_t *codegen_report_unimplemented(mcc_codegen_t *cg, int errors, mcc_ast_node_t *expr, const char *what)
 {
-    if (cg->mcc_ctx->error_count == errors)
+    if (mcc_reported_error_count(cg->mcc_ctx) == errors)
         mcc_error_at(cg->mcc_ctx, expr->location, "code generation is not implemented for this %s", what);
     return NULL;
 }
@@ -1081,7 +1081,7 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
             
             /* Handle assignment */
             if (op >= BINOP_ASSIGN && op <= BINOP_RSHIFT_ASSIGN) {
-                int errors = cg->mcc_ctx->error_count;
+                int errors = mcc_reported_error_count(cg->mcc_ctx);
                 codegen_place_t lhs_place;
                 bool lhs_ok = codegen_place(cg, expr->data.binary_expr.lhs, &lhs_place);
                 anvil_value_t *rhs = codegen_expr(cg, expr->data.binary_expr.rhs);
@@ -1869,7 +1869,7 @@ anvil_value_t *codegen_lvalue(mcc_codegen_t *cg, mcc_ast_node_t *expr)
 {
     if (!expr)
         return NULL;
-    int errors = cg->mcc_ctx->error_count;
+    int errors = mcc_reported_error_count(cg->mcc_ctx);
     anvil_value_t *address = codegen_lvalue_node(cg, expr);
     return address ? address : codegen_report_unimplemented(cg, errors, expr, "lvalue");
 }

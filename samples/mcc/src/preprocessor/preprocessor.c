@@ -39,6 +39,10 @@ void mcc_preprocessor_destroy(mcc_preprocessor_t *pp)
 void pp_emit_token(mcc_preprocessor_t *pp, mcc_token_t *tok)
 {
     if (!pp || !tok) return;
+    /* Phase 7 (C11 5.1.1.2) takes the token: the error it carries from the
+     * lexer is reported, in source order with the others; -E skips it. */
+    if (!pp->ctx->options.preprocess_only)
+        mcc_lexer_report_diagnostic(pp->ctx, tok);
     tok = mcc_token_copy(pp->ctx, tok);
     if (!tok) return;
     tok->next = NULL;
@@ -75,7 +79,7 @@ mcc_token_t *pp_predefined_token(mcc_preprocessor_t *pp, const mcc_token_t *tok,
         str_tok->literal.string_val.value = pp->lexer->filename ? pp->lexer->filename : "";
         str_tok->literal.string_val.length = strlen(str_tok->literal.string_val.value);
         str_tok->location = at;
-        str_tok->has_space = tok->has_space;
+        str_tok->has_space = pp_space_before(tok);
         return str_tok;
     }
     if (strcmp(tok->text, "__LINE__") == 0) {
@@ -87,7 +91,7 @@ mcc_token_t *pp_predefined_token(mcc_preprocessor_t *pp, const mcc_token_t *tok,
         int_tok->literal.int_val.value = at.line;
         int_tok->literal.int_val.suffix = INT_SUFFIX_NONE;
         int_tok->location = at;
-        int_tok->has_space = tok->has_space;
+        int_tok->has_space = pp_space_before(tok);
         return int_tok;
     }
     return NULL;
@@ -194,8 +198,7 @@ void pp_process_token(mcc_preprocessor_t *pp, mcc_token_t *tok)
             }
             
             /* Now expand the collected tokens */
-            /* A line break before the macro name separates its expansion as a space does. */
-            pp->next_has_space = tok->has_space || tok->at_bol;
+            pp->next_has_space = pp_space_before(tok);
             pp->use_next_has_space = true;
             pp_expand_and_emit(pp, token_list);
             return;
@@ -227,6 +230,7 @@ mcc_token_t *mcc_preprocessor_run_string(mcc_preprocessor_t *pp, const char *sou
     pp->output_tail = NULL;
     
     while (1) {
+        pp->lexer->quiet = pp->skip_mode;
         mcc_token_t *tok = mcc_lexer_next(pp->lexer);
         
         if (tok->type == TOK_EOF) {
