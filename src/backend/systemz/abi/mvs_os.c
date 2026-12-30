@@ -42,7 +42,7 @@ static const systemz_save_area_t os_f4sa = {128, 136, 8, 24, 136, true};
 
 /* The 72-byte save area of 24- and 31-bit code, with the NAB at 76 where
  * GCCMVS, PDPCLIB and LE keep it. */
-static const systemz_save_area_t os_save_area_72 = {4, 8, 12, 20, 76, false};
+static const systemz_save_area_t os_save_area_72 = SYSTEMZ_SAVE_AREA_72(76);
 
 /* R0 carries the address of an aggregate result's storage into the call. */
 enum { OS_RESULT_ADDRESS_REG = 0 };
@@ -54,11 +54,6 @@ enum { OS_F4SA_ID_OFFSET = 4 };
 static bool os_reference(const systemz_lower_t *lower, anvil_cc_t cc)
 {
     return cc == lower->desc->abi_ops->reference_cc;
-}
-
-static int64_t os_round_slot(int64_t bytes, unsigned slot)
-{
-    return anvil_align_int64(bytes, slot);
 }
 
 /* `value` with the end-of-list bit set, or cleared. */
@@ -154,7 +149,7 @@ static bool os_lower_params(systemz_lower_t *lower)
             anvil_mir_vreg_t address = systemz_offset_address(lower, list, offset + skip);
             if (address == ANVIL_MIR_NO_VREG || !anvil_lower_vreg_put(&lower->base.values, param, address))
                 return false;
-            offset += os_round_slot((int64_t)object->size, slot);
+            offset += anvil_align_int64((int64_t)object->size, slot);
             continue;
         }
         if (systemz_needs_pair(lower, param->type)) {
@@ -174,7 +169,7 @@ static bool os_lower_params(systemz_lower_t *lower)
         int64_t skip = bytes < (int64_t)slot ? (int64_t)slot - bytes : 0;
         if (!anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_INCOMING_STACK_ARG, value, offset + skip) || !anvil_lower_vreg_put(&lower->base.values, param, value))
             return false;
-        offset += os_round_slot(bytes, slot);
+        offset += anvil_align_int64(bytes, slot);
     }
     lower->base.incoming_stack_bytes = offset;
     if (variadic && (lower->va_base = systemz_offset_address(lower, list, offset)) == ANVIL_MIR_NO_VREG)
@@ -300,7 +295,7 @@ static bool os_lower_call(systemz_lower_t *lower, anvil_instr_t *instr)
         if (attr == ANVIL_PARAM_BYVAL) {
             size_t size = arg->type->data.pointee->size;
             ok = os_aggregate_arg(lower, &args, value, size, offset);
-            offset += os_round_slot((int64_t)size, slot);
+            offset += anvil_align_int64((int64_t)size, slot);
             continue;
         }
         if (pair) {
@@ -317,7 +312,7 @@ static bool os_lower_call(systemz_lower_t *lower, anvil_instr_t *instr)
             break;
         int64_t bytes = anvil_mir_size_bytes(info->size_bits);
         ok = os_add_arg(&args, value, offset + (bytes < (int64_t)slot ? (int64_t)slot - bytes : 0));
-        offset += os_round_slot(bytes, slot);
+        offset += anvil_align_int64(bytes, slot);
     }
     if (ok && reference && args.count && !desc->has_64bit_gprs)
         ok = (args.values[args.count - 1] = os_list_bit(lower, args.values[args.count - 1], true)) != ANVIL_MIR_NO_VREG;

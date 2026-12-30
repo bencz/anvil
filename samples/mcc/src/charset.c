@@ -112,7 +112,8 @@ long mcc_utf8_decode(const unsigned char *bytes, size_t length, size_t *at)
             return -1;
         code = (code << 6) | (next & 0x3F);
     }
-    if (code < least[count])
+    /* Overlong forms, UTF-16 surrogates and values past U+10FFFF are no characters. */
+    if (code < least[count] || (code >= 0xD800 && code <= 0xDFFF) || code > 0x10FFFF)
         return -1;
     *at += (size_t)count + 1;
     return code;
@@ -143,7 +144,12 @@ const char *mcc_charset_convert(mcc_context_t *ctx, mcc_charset_t charset, const
         return bytes;
     const unsigned char *in = (const unsigned char *)bytes;
     unsigned char *out = mcc_alloc(ctx, length + 1);
+    if (!out)
+        return bytes;
     size_t written = 0;
+    /* One diagnostic of each kind per literal. */
+    bool invalid_reported = false;
+    bool missing_reported = false;
     for (size_t at = 0; at < length;) {
         if (numeric && numeric[at]) {
             out[written++] = in[at++];
@@ -155,10 +161,14 @@ const char *mcc_charset_convert(mcc_context_t *ctx, mcc_charset_t charset, const
             end++;
         long code = mcc_utf8_decode(in, end, &at);
         if (code < 0) {
-            mcc_error_at(ctx, where, "a string literal holds bytes that are no UTF-8 character");
+            if (!invalid_reported)
+                mcc_error_at(ctx, where, "a string literal holds bytes that are no UTF-8 character");
+            invalid_reported = true;
             at++;
         } else if (code > 0xFF) {
-            mcc_error_at(ctx, where, "the character U+%04lX is not in the execution character set %s", code, charset_label(charset));
+            if (!missing_reported)
+                mcc_error_at(ctx, where, "the character U+%04lX is not in the execution character set %s", code, charset_label(charset));
+            missing_reported = true;
         } else {
             out[written++] = table[code];
         }

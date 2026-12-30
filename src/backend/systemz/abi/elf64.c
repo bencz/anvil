@@ -424,7 +424,6 @@ static int elf_entry_base(const systemz_emit_t *emit, int offset, int *displacem
     return emit->entry_reg >= 0 ? emit->entry_reg : emit->frame_reg;
 }
 
-
 /* Saves the registers in the caller's register save area (R<n> at 8 * n
  * from the entry's stack pointer, the canonical frame address less the
  * area), then F0/F2/F4/F6 of a variadic function, sets the literal pool's

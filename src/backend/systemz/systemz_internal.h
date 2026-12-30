@@ -506,6 +506,10 @@ typedef struct {
     bool format_4;
 } systemz_save_area_t;
 
+/* The standard 72-byte save area of 24- and 31-bit code (the back chain at
+ * 4, the forward chain at 8, R14-R12 from 12), with its NAB word. */
+#define SYSTEMZ_SAVE_AREA_72(nab) {4, 8, 12, 20, (nab), false}
+
 /* A linkage convention: how arguments, results and frames travel, in the
  * lowering (IR to MIR) and in the printer.  MVS passes an address list in
  * R1 (parameter_list) through ANVIL's caller-owned arena; the Linux s390x

@@ -4,7 +4,7 @@
 
 /* The 72-byte save area (no NAB: the arena's next frame starts at a fixed
  * distance). */
-static const systemz_save_area_t arena_save_area_31 = {4, 8, 12, 20, -1, false};
+static const systemz_save_area_t arena_save_area_31 = SYSTEMZ_SAVE_AREA_72(-1);
 
 static void emit_prologue(systemz_emit_t *emit)
 {

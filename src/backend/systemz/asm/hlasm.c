@@ -3006,7 +3006,6 @@ static void systemz_emit_ret(systemz_emit_t *emit, anvil_mir_instr_info_t instr,
     emit->desc->abi_ops->emit_epilogue(emit);
 }
 
-
 void systemz_mvs_emit_return(systemz_emit_t *emit)
 {
     const systemz_save_area_t *area = emit->desc->abi_ops->save_area;

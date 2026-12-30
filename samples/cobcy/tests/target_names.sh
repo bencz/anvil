@@ -2,8 +2,8 @@
 # The mainframe target names choose the linkage (Makefile, test-targets):
 # s370-mvs, s370xa-mvs and s390-mvs the MVS OS linkage (the next save
 # area's address at 76 in the 72-byte area), zarch-zos the z/OS one (the
-# F4SA area, marked 'F4SA'), each -arena name ANVIL's arena (no chained
-# area).
+# F4SA area, marked 'F4SA'), each -arena name ANVIL's arena (a frame
+# above the caller's, no chained area).
 #
 # Usage: target_names.sh COBCY OUTPUT_DIR
 
@@ -36,10 +36,10 @@ for target in s370-mvs s370xa-mvs s390-mvs; do
     check $target "L     R15,76(,R13)" "C6F4E2C1"
 done
 check zarch-zos "MVC   4(4,R15),=X'C6F4E2C1'" "L     R15,76(,R13)"
-for target in s370-arena s370xa-arena s390-arena zarch-arena; do
-    check $target "STM" "L     R15,76(,R13)"
-    check $target "STM" "C6F4E2C1"
+for target in s370-arena s370xa-arena s390-arena; do
+    check $target "LR    R11,R13" "L     R15,76(,R13)"
 done
+check zarch-arena "LGR   R11,R13" "C6F4E2C1"
 
 if [ $failed -ne 0 ]; then
     exit 1
