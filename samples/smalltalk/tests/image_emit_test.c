@@ -5,6 +5,8 @@
 #include <anvil/anvil.h>
 #include <anvil/anvil_internal.h>
 
+#include "host_target.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -300,7 +302,7 @@ static void test_native_object_and_link(const char *assembly, size_t length,
     CHECK(write_file(assembly_path, assembly, length));
     CHECK(write_file(harness_path, harness, (size_t)harness_length));
     snprintf(command, sizeof(command),
-             "/usr/bin/cc -c %s -o %s && /usr/bin/cc %s %s -o %s && %s",
+             "cc -c %s -o %s && cc %s %s -o %s && %s",
              assembly_path, object_path, harness_path, object_path,
              executable_path, executable_path);
     CHECK(command_succeeded("image metadata harness", command));
@@ -413,30 +415,12 @@ static void test_native_aot_object_and_link(const char *assembly, size_t length,
     CHECK(write_file(assembly_path, assembly, length));
     CHECK(write_file(harness_path, harness, (size_t)harness_length));
     snprintf(command, sizeof(command),
-             "/usr/bin/cc -c %s -o %s && /usr/bin/cc %s %s -o %s && %s",
+             "cc -c %s -o %s && cc %s %s -o %s && %s",
              assembly_path, object_path, harness_path, object_path,
              executable_path, executable_path);
     CHECK(command_succeeded("image AOT harness", command));
     unlink(executable_path);
     unlink(harness_path);
-    unlink(object_path);
-    unlink(assembly_path);
-}
-
-static void test_cross_assemble_arm64(const char *assembly, size_t length)
-{
-    char assembly_path[128], object_path[128], command[512];
-    long process = (long)getpid();
-    if (access("/usr/bin/clang", X_OK) != 0) return;
-    snprintf(assembly_path, sizeof(assembly_path),
-             "/tmp/anvil-st-image-arm64-%ld.s", process);
-    snprintf(object_path, sizeof(object_path),
-             "/tmp/anvil-st-image-arm64-%ld.o", process);
-    CHECK(write_file(assembly_path, assembly, length));
-    snprintf(command, sizeof(command),
-             "/usr/bin/clang --target=aarch64-linux-gnu -c %s -o %s",
-             assembly_path, object_path);
-    CHECK(command_succeeded("image ARM64 assembler", command));
     unlink(object_path);
     unlink(assembly_path);
 }
@@ -501,11 +485,13 @@ static void test_target(const image_fixture_t *fixture, anvil_arch_t arch)
             CHECK(strstr(assembly, "st_image_selectors") != NULL);
             CHECK(strstr(assembly, "st_image_strings+") != NULL);
         }
-        if (arch == ANVIL_ARCH_X86_64)
+        if (arch == st_test_exec_arch() && ST_TEST_HOST_RUNS)
             test_native_object_and_link(assembly, length, &result,
                                         application_class_id);
+        else if (arch == st_test_exec_arch())
+            st_test_skip_run("image metadata link");
         else if (arch == ANVIL_ARCH_ARM64)
-            test_cross_assemble_arm64(assembly, length);
+            CHECK(st_test_cross_assemble(assembly, "aarch64-linux-gnu"));
         free(assembly);
     }
     st_image_emit_result_destroy(&result);
@@ -567,12 +553,14 @@ static void test_aot_target(const image_fixture_t *fixture,
             CHECK(strstr(assembly, "st_image_root_maps") != NULL);
             CHECK(strstr(assembly, "st_image_root_bitmap_words") != NULL);
         }
-        if (arch == ANVIL_ARCH_X86_64)
+        if (arch == st_test_exec_arch() && ST_TEST_HOST_RUNS)
             test_native_aot_object_and_link(assembly, length,
                 fixture->graph.method_count,
                 fixture->graph.methods[artifacts->run_index].id);
+        else if (arch == st_test_exec_arch())
+            st_test_skip_run("image AOT link");
         else if (arch == ANVIL_ARCH_ARM64)
-            test_cross_assemble_arm64(assembly, length);
+            CHECK(st_test_cross_assemble(assembly, "aarch64-linux-gnu"));
         free(assembly);
     }
     st_image_emit_result_destroy(&result);
@@ -750,7 +738,7 @@ static void test_native_runtime_metadata(
     const st_image_aot_method_artifact_t *methods, size_t method_count,
     const st_image_global_artifact_t *globals, size_t global_count)
 {
-#if defined(__x86_64__) && !defined(_WIN32)
+#if ST_TEST_HOST_RUNS
     static const char harness[] =
         "#include \"st_image_emit.h\"\n#include <string.h>\n"
         "extern const st_image_metadata_descriptor_t st_image_descriptor;\n"
@@ -799,7 +787,7 @@ static void test_native_runtime_metadata(
         "&& d->string_literals && d->string_literals[0].literal_id==0"
         "&& d->string_literals[0].method_id!=0 && d->string_literals[0].length==4"
         "&& memcmp(d->string_literals[0].bytes,p,4)==0);}\n";
-    anvil_ctx_t *context = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
+    anvil_ctx_t *context = anvil_ctx_create_for_target(ST_TEST_HOST_ARCH, NULL);
     st_image_emit_options_t options;
     st_image_emit_result_t result;
     char *assembly = NULL;
@@ -842,7 +830,7 @@ static void test_native_runtime_metadata(
         CHECK(source_ok);
     }
     snprintf(command, sizeof(command),
-        "/usr/bin/cc -c %s -o %s && /usr/bin/cc -Iinclude -Isamples/smalltalk/include "
+        "cc -c %s -o %s && cc -Iinclude -Isamples/smalltalk/include "
         "%s %s samples/smalltalk/src/runtime/value.c samples/smalltalk/src/runtime/runtime.c samples/smalltalk/src/platform/posix/runtime.c "
         "-o %s && %s", asm_path, object_path, source_path, object_path,
         exe_path, exe_path);
@@ -854,6 +842,7 @@ static void test_native_runtime_metadata(
 #else
     (void)fixture; (void)methods; (void)method_count;
     (void)globals; (void)global_count;
+    st_test_skip_run("image runtime metadata link");
 #endif
 }
 

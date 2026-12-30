@@ -16,6 +16,7 @@
 #include "anvil/anvil_internal.h"
 #include "anvil/anvil_opt.h"
 #include "../../../tests/asm_text.h"
+#include "host_target.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -374,6 +375,7 @@ static bool first_site_has_lexical_owner(const compiled_t *compiled,
         && initializer->data.aggregate.elements[1]->data.u == owner;
 }
 
+#if ST_TEST_HOST_RUNS
 static bool write_text(const char *path, const char *text)
 {
     FILE *file = fopen(path, "wb");
@@ -381,13 +383,16 @@ static bool write_text(const char *path, const char *text)
     bool ok = fputs(text, file) >= 0;
     return fclose(file) == 0 && ok;
 }
+#endif
 
-static void execute_x86_nlr_methods(const compiled_t *branch_return,
-                                    const compiled_t *both_return);
+#if ST_TEST_HOST_RUNS
+static void execute_host_nlr_methods(const compiled_t *branch_return,
+                                     const compiled_t *both_return);
+#endif
 
-static void execute_x86_methods(compiled_t *methods, size_t count)
+static void execute_host_methods(compiled_t *methods, size_t count)
 {
-#if defined(__x86_64__) && !defined(_WIN32)
+#if ST_TEST_HOST_RUNS
     long pid = (long)getpid();
     char paths[EXECUTED_METHOD_COUNT][160];
     char harness_path[160], executable_path[160], command[1800];
@@ -442,7 +447,7 @@ static void execute_x86_methods(compiled_t *methods, size_t count)
     CHECK(ok);
     if (ok) {
         int offset = snprintf(command, sizeof(command),
-            "/usr/bin/cc -std=c11 -no-pie -Iinclude -I../../include "
+            "cc -std=c11 -no-pie -Iinclude -I../../include "
             "-Isamples/smalltalk/include ");
         for (size_t index = 0u; index < count && offset > 0
                 && (size_t)offset < sizeof(command); index++) {
@@ -468,17 +473,18 @@ static void execute_x86_methods(compiled_t *methods, size_t count)
     unlink(harness_path);
     unlink(executable_path);
     if (count > 10u)
-        execute_x86_nlr_methods(&methods[9], &methods[10]);
+        execute_host_nlr_methods(&methods[9], &methods[10]);
 #else
     (void)methods;
     (void)count;
+    st_test_skip_run("AOT lowering: methods");
 #endif
 }
 
-static void execute_x86_nlr_methods(const compiled_t *branch_return,
-                                    const compiled_t *both_return)
+#if ST_TEST_HOST_RUNS
+static void execute_host_nlr_methods(const compiled_t *branch_return,
+                                     const compiled_t *both_return)
 {
-#if defined(__x86_64__) && !defined(_WIN32)
     long pid = (long)getpid();
     char first_path[160], second_path[160], harness_path[160];
     char executable_path[160], command[1800], harness[9000];
@@ -533,7 +539,7 @@ static void execute_x86_nlr_methods(const compiled_t *branch_return,
     CHECK(ok);
     if (ok) {
         snprintf(command, sizeof(command),
-            "/usr/bin/cc -std=c11 -no-pie -Iinclude -Isamples/smalltalk/include "
+            "cc -std=c11 -no-pie -Iinclude -Isamples/smalltalk/include "
             "%s %s %s samples/smalltalk/src/runtime/value.c "
             "samples/smalltalk/src/runtime/runtime.c samples/smalltalk/src/platform/posix/runtime.c samples/smalltalk/src/runtime/lookup.c "
             "samples/smalltalk/src/runtime/send_bridge.c "
@@ -553,17 +559,14 @@ static void execute_x86_nlr_methods(const compiled_t *branch_return,
     unlink(second_path);
     unlink(harness_path);
     unlink(executable_path);
-#else
-    (void)branch_return;
-    (void)both_return;
-#endif
 }
+#endif
 
-static void execute_x86_general_send(const compiled_t *caller,
-                                     const compiled_t *nlr_callee,
-                                     st_selector_id_t selector_id)
+static void execute_host_general_send(const compiled_t *caller,
+                                      const compiled_t *nlr_callee,
+                                      st_selector_id_t selector_id)
 {
-#if defined(__x86_64__) && !defined(_WIN32)
+#if ST_TEST_HOST_RUNS
     long pid = (long)getpid();
     char caller_path[160], callee_path[160], harness_path[160];
     char executable_path[160], command[1400];
@@ -657,7 +660,7 @@ static void execute_x86_general_send(const compiled_t *caller,
     CHECK(ok);
     if (ok) {
         snprintf(command, sizeof(command),
-            "/usr/bin/cc -std=c11 -no-pie -Iinclude -Isamples/smalltalk/include "
+            "cc -std=c11 -no-pie -Iinclude -Isamples/smalltalk/include "
             "%s %s %s samples/smalltalk/src/runtime/value.c "
             "samples/smalltalk/src/runtime/runtime.c samples/smalltalk/src/platform/posix/runtime.c samples/smalltalk/src/runtime/lookup.c "
             "samples/smalltalk/src/runtime/send_bridge.c "
@@ -675,9 +678,11 @@ static void execute_x86_general_send(const compiled_t *caller,
     (void)caller;
     (void)nlr_callee;
     (void)selector_id;
+    st_test_skip_run("AOT lowering: general send");
 #endif
 }
 
+#if ST_TEST_HOST_RUNS
 static bool write_closure_block_metadata(
     FILE *file, const st_lower_block_artifact_t *block, size_t ordinal)
 {
@@ -753,7 +758,9 @@ static bool write_closure_block_metadata(
             block->method_descriptor_symbol.bytes) > 0;
     return ok;
 }
+#endif
 
+#if ST_TEST_HOST_RUNS
 static bool write_closure_harness(const char *path,
                                   const compiled_t methods[CLOSURE_METHOD_COUNT],
                                   const compiled_t *while_true_method,
@@ -969,14 +976,15 @@ static bool write_closure_harness(const char *path,
         CLOSURE_BLOCK_COUNT) > 0;
     return fclose(file) == 0 && ok;
 }
+#endif
 
-static void execute_x86_closures(
+static void execute_host_closures(
     const compiled_t methods[CLOSURE_METHOD_COUNT],
     const compiled_t *while_true_method,
     st_selector_id_t yourself_selector,
     st_selector_id_t while_true_selector)
 {
-#if defined(__x86_64__) && !defined(_WIN32)
+#if ST_TEST_HOST_RUNS
     long pid = (long)getpid();
     char paths[CLOSURE_METHOD_COUNT][160];
     char while_true_path[160];
@@ -1000,7 +1008,7 @@ static void execute_x86_closures(
     CHECK(ok);
     if (ok) {
         int length = snprintf(command, sizeof(command),
-            "/usr/bin/cc -std=c11 -no-pie -Iinclude "
+            "cc -std=c11 -no-pie -Iinclude "
             "-Isamples/smalltalk/include ");
         for (size_t index = 0u; length > 0
                 && (size_t)length < sizeof(command)
@@ -1046,12 +1054,13 @@ static void execute_x86_closures(
     (void)while_true_method;
     (void)yourself_selector;
     (void)while_true_selector;
+    st_test_skip_run("AOT lowering: closures");
 #endif
 }
 
-static void execute_x86_primitives(const compiled_t methods[5])
+static void execute_host_primitives(const compiled_t methods[5])
 {
-#if defined(__x86_64__) && !defined(_WIN32)
+#if ST_TEST_HOST_RUNS
     long pid = (long)getpid();
     char paths[5][160], harness_path[160], executable_path[160];
     char command[2200];
@@ -1119,7 +1128,7 @@ static void execute_x86_primitives(const compiled_t methods[5])
     CHECK(ok);
     if (ok) {
         snprintf(command, sizeof(command),
-            "/usr/bin/cc -std=c11 -no-pie -Iinclude -Isamples/smalltalk/include "
+            "cc -std=c11 -no-pie -Iinclude -Isamples/smalltalk/include "
             "%s %s %s %s %s %s samples/smalltalk/src/runtime/value.c "
             "samples/smalltalk/src/runtime/primitives/core_primitives.c "
             "samples/smalltalk/src/runtime/runtime.c samples/smalltalk/src/platform/posix/runtime.c samples/smalltalk/src/runtime/lookup.c "
@@ -1143,12 +1152,13 @@ static void execute_x86_primitives(const compiled_t methods[5])
     unlink(executable_path);
 #else
     (void)methods;
+    st_test_skip_run("AOT lowering: primitives");
 #endif
 }
 
-static void execute_x86_block_primitives(const compiled_t methods[3])
+static void execute_host_block_primitives(const compiled_t methods[3])
 {
-#if defined(__x86_64__) && !defined(_WIN32)
+#if ST_TEST_HOST_RUNS
     long pid = (long)getpid();
     char assembly_paths[3][160];
     char executable_path[160];
@@ -1167,7 +1177,7 @@ static void execute_x86_block_primitives(const compiled_t methods[3])
     if (ok) {
         snprintf(
             command, sizeof(command),
-            "/usr/bin/cc -std=c11 -no-pie -Iinclude "
+            "cc -std=c11 -no-pie -Iinclude "
             "-Isamples/smalltalk/include %s %s %s "
             "samples/smalltalk/tests/block_primitives_aot_harness.c "
             "samples/smalltalk/src/compiler/primitive.c "
@@ -1201,12 +1211,13 @@ static void execute_x86_block_primitives(const compiled_t methods[3])
     unlink(executable_path);
 #else
     (void)methods;
+    st_test_skip_run("AOT lowering: block primitives");
 #endif
 }
 
-static void execute_x86_heap_primitives(const compiled_t methods[11])
+static void execute_host_heap_primitives(const compiled_t methods[11])
 {
-#if defined(__x86_64__) && !defined(_WIN32)
+#if ST_TEST_HOST_RUNS
     long pid = (long)getpid();
     char paths[11][160], harness_path[160], executable_path[160];
     char command[3000];
@@ -1294,7 +1305,7 @@ static void execute_x86_heap_primitives(const compiled_t methods[11])
     CHECK(ok);
     if (ok) {
         int n = snprintf(command, sizeof(command),
-            "/usr/bin/cc -std=c11 -no-pie -Iinclude "
+            "cc -std=c11 -no-pie -Iinclude "
             "-Isamples/smalltalk/include ");
         for (size_t i = 0u;
              i < 11u && n > 0 && (size_t)n < sizeof(command); i++) {
@@ -1329,12 +1340,13 @@ static void execute_x86_heap_primitives(const compiled_t methods[11])
     unlink(executable_path);
 #else
     (void)methods;
+    st_test_skip_run("AOT lowering: heap primitives");
 #endif
 }
 
-static void execute_x86_instance_variables(const compiled_t methods[3])
+static void execute_host_instance_variables(const compiled_t methods[3])
 {
-#if defined(__x86_64__) && !defined(_WIN32)
+#if ST_TEST_HOST_RUNS
     long pid = (long)getpid();
     char paths[3][160];
     char harness_path[160];
@@ -1402,7 +1414,7 @@ static void execute_x86_instance_variables(const compiled_t methods[3])
     CHECK(ok);
     int length = snprintf(
         command, sizeof(command),
-        "/usr/bin/cc -std=c11 -no-pie -Iinclude "
+        "cc -std=c11 -no-pie -Iinclude "
         "-Isamples/smalltalk/include %s %s %s %s "
         "samples/smalltalk/src/runtime/value.c "
         "samples/smalltalk/src/runtime/runtime.c samples/smalltalk/src/platform/posix/runtime.c "
@@ -1431,34 +1443,14 @@ static void execute_x86_instance_variables(const compiled_t methods[3])
     unlink(executable_path);
 #else
     (void)methods;
+    st_test_skip_run("AOT lowering: instance variables");
 #endif
-}
-
-static bool cross_assemble(const char *assembly)
-{
-    if (access("/usr/bin/clang", X_OK) != 0) return true;
-    char source[] = "/tmp/anvil-st-lower-arm64-XXXXXX.s";
-    int fd = mkstemps(source, 2);
-    if (fd < 0) return false;
-    FILE *file = fdopen(fd, "wb");
-    bool ok = file && fputs(assembly, file) >= 0;
-    if (file) ok = fclose(file) == 0 && ok;
-    else close(fd);
-    char object[192], command[640];
-    snprintf(object, sizeof(object), "%s.o", source);
-    snprintf(command, sizeof(command),
-             "/usr/bin/clang --target=aarch64-linux-gnu -c %s -o %s",
-             source, object);
-    if (ok) ok = system(command) == 0;
-    unlink(source);
-    unlink(object);
-    return ok;
 }
 
 static bool native_assemble(const char *assembly)
 {
-#if defined(__x86_64__) && !defined(_WIN32)
-    char source[] = "/tmp/anvil-st-lower-x86-64-XXXXXX.s";
+#if ST_TEST_HOST_RUNS
+    char source[] = "/tmp/anvil-st-lower-native-XXXXXX.s";
     int fd = mkstemps(source, 2);
     if (fd < 0) return false;
 
@@ -1474,7 +1466,7 @@ static bool native_assemble(const char *assembly)
     char command[640];
     snprintf(object, sizeof(object), "%s.o", source);
     int length = snprintf(command, sizeof(command),
-                          "/usr/bin/cc -c %s -o %s", source, object);
+                          "cc -c %s -o %s", source, object);
     if (ok) {
         ok = length > 0 && (size_t)length < sizeof(command)
           && system(command) == 0;
@@ -1484,15 +1476,16 @@ static bool native_assemble(const char *assembly)
     return ok;
 #else
     (void)assembly;
+    st_test_skip_run("AOT lowering: native assembly");
     return true;
 #endif
 }
 
-static void execute_x86_image_and_stream_lowering(
+static void execute_host_image_and_stream_lowering(
     const compiled_t *global_code, const compiled_t *literal_code,
     const compiled_t *stream_code)
 {
-#if defined(__x86_64__) && !defined(_WIN32)
+#if ST_TEST_HOST_RUNS
     static const char harness[] =
         "#include \"st_image_runtime.h\"\n"
         "#include \"st_lookup.h\"\n"
@@ -1567,7 +1560,7 @@ static void execute_x86_image_and_stream_lowering(
     if (ok) {
         int amount = snprintf(
             command, sizeof(command),
-            "/usr/bin/cc -std=c11 -no-pie -Iinclude -Isamples/smalltalk/include %s %s %s %s "
+            "cc -std=c11 -no-pie -Iinclude -Isamples/smalltalk/include %s %s %s %s "
             "samples/smalltalk/src/runtime/value.c samples/smalltalk/src/runtime/runtime.c samples/smalltalk/src/platform/posix/runtime.c "
             "samples/smalltalk/src/runtime/heap.c samples/smalltalk/src/runtime/lookup.c "
             "samples/smalltalk/src/runtime/control/control.c samples/smalltalk/src/runtime/control/control_roots.c "
@@ -1592,13 +1585,14 @@ static void execute_x86_image_and_stream_lowering(
     (void)global_code;
     (void)literal_code;
     (void)stream_code;
+    st_test_skip_run("AOT lowering: image and stream lowering");
 #endif
 }
 
-static void execute_x86_cascade(const compiled_t *cascade,
-                                st_selector_id_t selector_id)
+static void execute_host_cascade(const compiled_t *cascade,
+                                 st_selector_id_t selector_id)
 {
-#if defined(__x86_64__) && !defined(_WIN32)
+#if ST_TEST_HOST_RUNS
     const st_lower_root_map_t *maps = cascade->result.root_maps;
     CHECK(cascade->result.required_root_capacity == 4u
           && cascade->result.root_map_count == 3u && maps != NULL);
@@ -1650,7 +1644,7 @@ static void execute_x86_cascade(const compiled_t *cascade,
         && write_text(harness_path, harness);
     if (ok) {
         int amount = snprintf(command, sizeof(command),
-            "/usr/bin/cc -std=c11 -no-pie -Iinclude -Isamples/smalltalk/include %s %s "
+            "cc -std=c11 -no-pie -Iinclude -Isamples/smalltalk/include %s %s "
             "samples/smalltalk/src/runtime/value.c samples/smalltalk/src/runtime/runtime.c samples/smalltalk/src/platform/posix/runtime.c "
             "samples/smalltalk/src/runtime/lookup.c samples/smalltalk/src/runtime/send_bridge.c "
             "samples/smalltalk/src/runtime/control/control.c samples/smalltalk/src/runtime/control/control_bridge.c -o %s -pthread",
@@ -1667,11 +1661,13 @@ static void execute_x86_cascade(const compiled_t *cascade,
 #else
     (void)cascade;
     (void)selector_id;
+    st_test_skip_run("AOT lowering: cascade");
 #endif
 }
 
 enum { NUMERIC_AOT_METHOD_COUNT = 9 };
 
+#if ST_TEST_HOST_RUNS
 static bool write_numeric_aot_harness(
     const char *path,
     const compiled_t methods[NUMERIC_AOT_METHOD_COUNT])
@@ -1971,11 +1967,12 @@ static bool write_numeric_aot_harness(
         "}\n") > 0;
     return fclose(file) == 0 && ok;
 }
+#endif
 
-static void execute_x86_numeric_primitives(
+static void execute_host_numeric_primitives(
     const compiled_t methods[NUMERIC_AOT_METHOD_COUNT])
 {
-#if defined(__x86_64__) && !defined(_WIN32)
+#if ST_TEST_HOST_RUNS
     long pid = (long)getpid();
     char assembly_paths[NUMERIC_AOT_METHOD_COUNT][160];
     char harness_path[160];
@@ -2000,7 +1997,7 @@ static void execute_x86_numeric_primitives(
 
     length = snprintf(
         command, sizeof(command),
-        "/usr/bin/cc -std=c11 -no-pie -Iinclude "
+        "cc -std=c11 -no-pie -Iinclude "
         "-Isamples/smalltalk/include ");
     for (size_t index = 0u;
          length > 0 && (size_t)length < sizeof(command)
@@ -2045,6 +2042,7 @@ static void execute_x86_numeric_primitives(
     unlink(executable_path);
 #else
     (void)methods;
+    st_test_skip_run("AOT lowering: numeric primitives");
 #endif
 }
 
@@ -2693,7 +2691,7 @@ int main(void)
                    "symbol test table is incomplete");
     compiled_t compiled[EXECUTED_METHOD_COUNT];
     memset(compiled, 0, sizeof(compiled));
-    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(st_test_exec_arch(), NULL);
     CHECK(ctx != NULL);
     size_t compiled_count = 0u;
     if (ctx) {
@@ -2720,7 +2718,7 @@ int main(void)
             CHECK(function_has_op(compiled[7].result.function, ANVIL_OP_PHI));
             CHECK(compiled[8].result.function->num_blocks >= 4u);
             CHECK(function_has_op(compiled[8].result.function, ANVIL_OP_PHI));
-            execute_x86_methods(compiled, compiled_count);
+            execute_host_methods(compiled, compiled_count);
         }
     }
     for (size_t index = 0u; index < compiled_count; index++)
@@ -2742,7 +2740,7 @@ int main(void)
                              "st_Probe_superSend", &send_selectors,
                              NULL, &super_send));
         if (caller.result.module && nlr_callee.result.module)
-            execute_x86_general_send(&caller, &nlr_callee, and_id);
+            execute_host_general_send(&caller, &nlr_callee, and_id);
         if (super_send.result.module && super_method) {
             CHECK(super_send.result.send_site_count == 1u);
             CHECK(first_site_has_lexical_owner(&super_send,
@@ -2763,7 +2761,7 @@ int main(void)
               && cascade_code.result.root_map_count == 3u);
         CHECK(cascade_code.result.required_root_capacity == 4u);
         if (cascade_code.result.module != NULL && cascade_code.assembly != NULL)
-            execute_x86_cascade(&cascade_code, yourself_id);
+            execute_host_cascade(&cascade_code, yourself_id);
         compiled_destroy(&cascade_code);
 
         {
@@ -2940,7 +2938,7 @@ int main(void)
                 &stream_runtime));
             if (global_runtime.assembly && literal_runtime.assembly
                     && stream_runtime.assembly)
-                execute_x86_image_and_stream_lowering(
+                execute_host_image_and_stream_lowering(
                     &global_runtime, &literal_runtime, &stream_runtime);
             compiled_destroy(&global_runtime);
             compiled_destroy(&literal_runtime);
@@ -3049,7 +3047,7 @@ int main(void)
                 "st_aot_block_while_true_primitive_execute") != NULL);
         }
         if (closures_compiled && while_true_compiled)
-            execute_x86_closures(
+            execute_host_closures(
                 closure_methods, &while_true_code,
                 yourself_selector, while_true_id);
         compiled_destroy(&while_true_code);
@@ -3182,7 +3180,7 @@ int main(void)
                 && primitive_methods[2].result.module
                 && primitive_methods[3].result.module
                 && primitive_methods[4].result.module)
-            execute_x86_primitives(primitive_methods);
+            execute_host_primitives(primitive_methods);
         for (size_t index = 0u; index < 5u; index++)
             compiled_destroy(&primitive_methods[index]);
 
@@ -3318,7 +3316,7 @@ int main(void)
                 }
             }
             if (numeric_ready)
-                execute_x86_numeric_primitives(numeric_methods);
+                execute_host_numeric_primitives(numeric_methods);
             for (size_t index = 0u;
                  index < NUMERIC_AOT_METHOD_COUNT; index++)
                 compiled_destroy(&numeric_methods[index]);
@@ -3365,7 +3363,7 @@ int main(void)
                 }
             }
             if (block_methods_ready)
-                execute_x86_block_primitives(block_methods);
+                execute_host_block_primitives(block_methods);
             for (size_t index = 0u; index < 3u; ++index)
                 compiled_destroy(&block_methods[index]);
         }
@@ -3408,7 +3406,7 @@ int main(void)
         bool all_heap = true;
         for (size_t index=0u;index<11u;index++)
             all_heap = all_heap && heap_methods[index].result.module != NULL;
-        if (all_heap) execute_x86_heap_primitives(heap_methods);
+        if (all_heap) execute_host_heap_primitives(heap_methods);
         for (size_t index=0u;index<11u;index++)
             compiled_destroy(&heap_methods[index]);
 
@@ -3441,7 +3439,7 @@ int main(void)
                 }
             }
             if (ivar_ready) {
-                execute_x86_instance_variables(ivar_methods);
+                execute_host_instance_variables(ivar_methods);
             }
             for (size_t index = 0u; index < 3u; index++) {
                 compiled_destroy(&ivar_methods[index]);
@@ -3474,7 +3472,7 @@ int main(void)
         CHECK(compile_method(ctx, &graph, "Probe", "general",
                              "st_Probe_general", &send_selectors, NULL,
                              &arm));
-        if (arm.result.module) CHECK(cross_assemble(arm.assembly));
+        if (arm.result.module) CHECK(st_test_cross_assemble(arm.assembly, "aarch64-linux-gnu"));
         compiled_destroy(&arm);
         CHECK(compile_method(ctx, &graph, "Probe", "branchReturn",
                              "st_Probe_branchReturn", &send_selectors,
@@ -3485,7 +3483,7 @@ int main(void)
                       | ST_METHOD_HAS_NON_LOCAL_RETURN))
                   == (ST_METHOD_CAN_UNWIND
                       | ST_METHOD_HAS_NON_LOCAL_RETURN));
-            CHECK(cross_assemble(arm.assembly));
+            CHECK(st_test_cross_assemble(arm.assembly, "aarch64-linux-gnu"));
         }
         compiled_destroy(&arm);
         CHECK(compile_method(ctx, &graph, "Probe", "closureNlr",
@@ -3495,7 +3493,7 @@ int main(void)
             CHECK(arm.result.block_count == 1u);
             CHECK(arm.result.blocks != NULL
                   && (arm.result.blocks[0].flags & ST_AOT_BLOCK_HAS_HOME));
-            CHECK(cross_assemble(arm.assembly));
+            CHECK(st_test_cross_assemble(arm.assembly, "aarch64-linux-gnu"));
         }
         compiled_destroy(&arm);
         static const char *const general_block_selectors[5] = {
@@ -3515,7 +3513,7 @@ int main(void)
                 CHECK(arm.result.block_count
                       == (index == 1u || index == 2u || index == 4u
                           ? 2u : 1u));
-                CHECK(cross_assemble(arm.assembly));
+                CHECK(st_test_cross_assemble(arm.assembly, "aarch64-linux-gnu"));
             }
             compiled_destroy(&arm);
         }
@@ -3525,7 +3523,7 @@ int main(void)
         if (arm.result.module != NULL) {
             CHECK(strstr(
                 arm.assembly, "st_aot_heap_primitive_execute") != NULL);
-            CHECK(cross_assemble(arm.assembly));
+            CHECK(st_test_cross_assemble(arm.assembly, "aarch64-linux-gnu"));
         }
         compiled_destroy(&arm);
         CHECK(compile_method(
@@ -3535,7 +3533,7 @@ int main(void)
             CHECK(arm.result.block_count == 1u);
             CHECK(strstr(
                 arm.assembly, "st_aot_heap_primitive_execute") != NULL);
-            CHECK(cross_assemble(arm.assembly));
+            CHECK(st_test_cross_assemble(arm.assembly, "aarch64-linux-gnu"));
         }
         compiled_destroy(&arm);
         CHECK(compile_method(ctx, &graph, "Probe", "cascade",
@@ -3543,7 +3541,7 @@ int main(void)
                              NULL, &arm));
         if (arm.result.module) {
             CHECK(arm.result.send_site_count == 2u);
-            CHECK(cross_assemble(arm.assembly));
+            CHECK(st_test_cross_assemble(arm.assembly, "aarch64-linux-gnu"));
         }
         compiled_destroy(&arm);
         CHECK(compile_method(ctx, &graph, "Probe", "nestedSend",
@@ -3551,7 +3549,7 @@ int main(void)
                              NULL, &arm));
         if (arm.result.module != NULL) {
             CHECK(arm.result.send_site_count == 3u);
-            CHECK(cross_assemble(arm.assembly));
+            CHECK(st_test_cross_assemble(arm.assembly, "aarch64-linux-gnu"));
         }
         compiled_destroy(&arm);
         CHECK(compile_method(ctx, &graph, "Probe", "stringLiteral",
@@ -3559,7 +3557,7 @@ int main(void)
                              NULL, &arm));
         if (arm.result.module) {
             CHECK(arm.result.string_literal_count == 1u);
-            CHECK(cross_assemble(arm.assembly));
+            CHECK(st_test_cross_assemble(arm.assembly, "aarch64-linux-gnu"));
         }
         compiled_destroy(&arm);
         const st_class_graph_method_t *primitive_method = find_method(
@@ -3570,7 +3568,7 @@ int main(void)
         CHECK(compile_method(ctx, &graph, "Probe", "primitiveDivide:",
                              "st_Probe_primitiveDivide", &send_selectors,
                              binding, &arm));
-        if (arm.result.module) CHECK(cross_assemble(arm.assembly));
+        if (arm.result.module) CHECK(st_test_cross_assemble(arm.assembly, "aarch64-linux-gnu"));
         compiled_destroy(&arm);
         primitive_method = find_method(&graph, "SmallInteger", "negated");
         binding = find_primitive_binding(
@@ -3579,7 +3577,7 @@ int main(void)
         CHECK(compile_method(ctx, &graph, "SmallInteger", "negated",
                              "st_SmallInteger_negated_primitive",
                              &send_selectors, binding, &arm));
-        if (arm.result.module) CHECK(cross_assemble(arm.assembly));
+        if (arm.result.module) CHECK(st_test_cross_assemble(arm.assembly, "aarch64-linux-gnu"));
         compiled_destroy(&arm);
         primitive_method = find_method(&graph, "Probe", "heapAt:put:");
         binding = find_primitive_binding(
@@ -3588,7 +3586,7 @@ int main(void)
         CHECK(compile_method(ctx, &graph, "Probe", "heapAt:put:",
                              "st_Probe_heapAtPut", &send_selectors,
                              binding, &arm));
-        if (arm.result.module) CHECK(cross_assemble(arm.assembly));
+        if (arm.result.module) CHECK(st_test_cross_assemble(arm.assembly, "aarch64-linux-gnu"));
         compiled_destroy(&arm);
         primitive_method = find_method(&graph, "String", "hash");
         binding = find_primitive_binding(
@@ -3597,7 +3595,7 @@ int main(void)
         CHECK(compile_method(ctx, &graph, "String", "hash",
                              "st_String_hash_primitive", &send_selectors,
                              binding, &arm));
-        if (arm.result.module) CHECK(cross_assemble(arm.assembly));
+        if (arm.result.module) CHECK(st_test_cross_assemble(arm.assembly, "aarch64-linux-gnu"));
         compiled_destroy(&arm);
         primitive_method = find_class_method(
             &graph, "Probe", "streamWrite:next:from:");
@@ -3607,7 +3605,7 @@ int main(void)
         CHECK(compile_method(
             ctx, &graph, "Probe", "streamWrite:next:from:",
             "st_Probe_streamWrite", &send_selectors, binding, &arm));
-        if (arm.result.module) CHECK(cross_assemble(arm.assembly));
+        if (arm.result.module) CHECK(st_test_cross_assemble(arm.assembly, "aarch64-linux-gnu"));
         compiled_destroy(&arm);
         primitive_method = find_method(&graph, "Probe", "blockValue1:");
         binding = find_primitive_binding(
@@ -3620,7 +3618,7 @@ int main(void)
             CHECK(strstr(
                 arm.assembly,
                 "st_aot_block_value_primitive_1_execute") != NULL);
-            CHECK(cross_assemble(arm.assembly));
+            CHECK(st_test_cross_assemble(arm.assembly, "aarch64-linux-gnu"));
         }
         compiled_destroy(&arm);
         primitive_method = find_method(
@@ -3635,7 +3633,7 @@ int main(void)
             CHECK(strstr(
                 arm.assembly,
                 "st_aot_block_while_true_primitive_execute") != NULL);
-            CHECK(cross_assemble(arm.assembly));
+            CHECK(st_test_cross_assemble(arm.assembly, "aarch64-linux-gnu"));
         }
         compiled_destroy(&arm);
 
@@ -3689,7 +3687,7 @@ int main(void)
                 if (arm.result.module != NULL) {
                     CHECK(strstr(
                         arm.assembly, bridge_symbols[index]) != NULL);
-                    CHECK(cross_assemble(arm.assembly));
+                    CHECK(st_test_cross_assemble(arm.assembly, "aarch64-linux-gnu"));
                 }
                 compiled_destroy(&arm);
             }
@@ -3730,6 +3728,6 @@ done:
                 failures);
         return 1;
     }
-    puts("smalltalk AOT lowering: PASS (x86_64 closures/NLR/GC, ARM64 assembly, ZARCH sends, transactional OOM)");
+    puts("smalltalk AOT lowering: PASS (native closures/NLR/GC: " ST_TEST_HOST_NAME ", ARM64 assembly, ZARCH sends, transactional OOM)");
     return 0;
 }

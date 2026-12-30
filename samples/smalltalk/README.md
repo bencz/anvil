@@ -71,6 +71,9 @@ and contains only ASCII letters, digits, or `_`. The current process entrypoint
 must be a zero-argument instance method. Its result must be a SmallInteger in
 the range 0 through 255; that value becomes the native process exit status.
 
+The native link takes the `x86_64-sysv-gas-O2` profile, so it builds a program
+on an x86-64 Linux host only (doc/REVIEW.md, R421).
+
 Run the linked program:
 
 ```sh

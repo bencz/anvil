@@ -1247,6 +1247,7 @@ $(BUILD_DIR)/tests/smalltalk_reflection_primitives_regression: \
 	@echo "Built $@"
 
 $(BUILD_DIR)/tests/smalltalk_reflection_lower_regression: \
+		samples/smalltalk/tests/host_target.h tests/platform/host.h tests/platform/$(HOST_PLATFORM)/host.c \
 		samples/smalltalk/src/frontend/lexer.c \
 		samples/smalltalk/src/frontend/ast.c \
 		samples/smalltalk/src/frontend/parser.c \
@@ -1292,10 +1293,12 @@ $(BUILD_DIR)/tests/smalltalk_reflection_lower_regression: \
 		samples/smalltalk/src/runtime/primitives/heap_primitives.c \
 		samples/smalltalk/src/runtime/primitives/reflection_primitives.c \
 		samples/smalltalk/tests/reflection_lower_test.c \
+		tests/platform/$(HOST_PLATFORM)/host.c \
 		-o $@ $(LIB_PATH) $(LDFLAGS) -pthread -lm
 	@echo "Built $@"
 
 $(BUILD_DIR)/tests/smalltalk_exception_lower_regression: \
+		samples/smalltalk/tests/host_target.h tests/platform/host.h tests/platform/$(HOST_PLATFORM)/host.c \
 		samples/smalltalk/src/frontend/lexer.c samples/smalltalk/src/frontend/ast.c \
 		samples/smalltalk/src/frontend/parser.c samples/smalltalk/src/frontend/sema.c \
 		samples/smalltalk/src/frontend/class_graph.c samples/smalltalk/src/frontend/selector.c \
@@ -1329,10 +1332,12 @@ $(BUILD_DIR)/tests/smalltalk_exception_lower_regression: \
 		samples/smalltalk/src/runtime/primitives/heap_primitives.c \
 		samples/smalltalk/src/runtime/primitives/exception_primitives.c \
 		samples/smalltalk/tests/exception_lower_test.c \
+		tests/platform/$(HOST_PLATFORM)/host.c \
 		-o $@ $(LDFLAGS) -lanvil -pthread
 	@echo "Built $@"
 
 $(BUILD_DIR)/tests/smalltalk_dnu_lower_regression: \
+		samples/smalltalk/tests/host_target.h tests/platform/host.h tests/platform/$(HOST_PLATFORM)/host.c \
 		samples/smalltalk/src/frontend/lexer.c samples/smalltalk/src/frontend/ast.c \
 		samples/smalltalk/src/frontend/parser.c samples/smalltalk/src/frontend/sema.c \
 		samples/smalltalk/src/frontend/class_graph.c samples/smalltalk/src/frontend/selector.c \
@@ -1364,10 +1369,11 @@ $(BUILD_DIR)/tests/smalltalk_dnu_lower_regression: \
 		samples/smalltalk/src/runtime/primitives/core_primitives.c \
 		samples/smalltalk/src/runtime/primitives/heap_primitives.c \
 		samples/smalltalk/tests/dnu_lower_test.c \
+		tests/platform/$(HOST_PLATFORM)/host.c \
 		-o $@ $(LDFLAGS) -lanvil -pthread
 	@echo "Built $@"
 
-$(BUILD_DIR)/tests/smalltalk_lower_regression: tests/asm_text.h \
+$(BUILD_DIR)/tests/smalltalk_lower_regression: tests/asm_text.h samples/smalltalk/tests/host_target.h tests/platform/host.h tests/platform/$(HOST_PLATFORM)/host.c \
 		samples/smalltalk/src/frontend/lexer.c samples/smalltalk/src/frontend/ast.c \
 		samples/smalltalk/src/frontend/parser.c samples/smalltalk/src/frontend/sema.c \
 		samples/smalltalk/src/frontend/class_graph.c samples/smalltalk/src/frontend/selector.c \
@@ -1434,10 +1440,12 @@ $(BUILD_DIR)/tests/smalltalk_lower_regression: tests/asm_text.h \
 		samples/smalltalk/src/runtime/closure_bridge.c \
 		samples/smalltalk/src/compiler/lower.c \
 		samples/smalltalk/tests/lower_test.c \
+		tests/platform/$(HOST_PLATFORM)/host.c \
 		-o $@ $(LDFLAGS) -lanvil -pthread -lm
 	@echo "Built $@"
 
 $(BUILD_DIR)/tests/smalltalk_image_emit_regression: \
+		samples/smalltalk/tests/host_target.h tests/platform/host.h tests/platform/$(HOST_PLATFORM)/host.c \
 		samples/smalltalk/src/frontend/lexer.c samples/smalltalk/src/frontend/ast.c \
 		samples/smalltalk/src/frontend/parser.c samples/smalltalk/src/frontend/sema.c \
 		samples/smalltalk/src/frontend/source_bundle.c \
@@ -1461,10 +1469,12 @@ $(BUILD_DIR)/tests/smalltalk_image_emit_regression: \
 		samples/smalltalk/src/compiler/image_layout.c \
 		samples/smalltalk/src/compiler/image_emit.c \
 		samples/smalltalk/tests/image_emit_test.c \
+		tests/platform/$(HOST_PLATFORM)/host.c \
 		-o $@ $(LDFLAGS) -lanvil
 	@echo "Built $@"
 
 $(BUILD_DIR)/tests/smalltalk_aot_compile_regression: \
+		samples/smalltalk/tests/host_target.h \
 		samples/smalltalk/src/frontend/lexer.c samples/smalltalk/src/frontend/ast.c \
 		samples/smalltalk/src/frontend/parser.c samples/smalltalk/src/frontend/sema.c \
 		samples/smalltalk/src/frontend/source_bundle.c \
@@ -1672,6 +1682,7 @@ $(BUILD_DIR)/tests/smalltalk_application_aot_regression: \
 	@echo "Built $@"
 
 $(BUILD_DIR)/tests/smalltalk_aot_toolchain_regression: \
+		samples/smalltalk/tests/host_target.h \
 		samples/smalltalk/src/compiler/artifact_bundle.c \
 		samples/smalltalk/src/product/aot_toolchain.c \
 		samples/smalltalk/tests/aot_toolchain_test.c \
@@ -1687,6 +1698,7 @@ $(BUILD_DIR)/tests/smalltalk_aot_toolchain_regression: \
 	@echo "Built $@"
 
 $(BUILD_DIR)/tests/smalltalk_application_samples_regression: \
+		samples/smalltalk/tests/host_target.h \
 		$(BUILD_DIR)/samples/smalltalk/st-aotc \
 		$(BUILD_DIR)/samples/smalltalk/st-aot-link \
 		samples/smalltalk/src/compiler/artifact_bundle.c \
@@ -1836,6 +1848,7 @@ smalltalk-app: smalltalk-aotc smalltalk-aot-link smalltalk-runtime
 	@echo "Executable: $(abspath $(ST_APP_OUTPUT_DIR))/$(ST_APP_NAME)/native/host/$(ST_APP_NAME)"
 
 $(BUILD_DIR)/tests/smalltalk_dispatch_regression: \
+		samples/smalltalk/tests/host_target.h tests/platform/host.h tests/platform/$(HOST_PLATFORM)/host.c \
 		samples/smalltalk/src/compiler/dispatch.c \
 		samples/smalltalk/tests/dispatch_test.c \
 		samples/smalltalk/include/st_dispatch.h \
@@ -1846,6 +1859,7 @@ $(BUILD_DIR)/tests/smalltalk_dispatch_regression: \
 	$(CC) $(CFLAGS) -Isamples/smalltalk/include \
 		samples/smalltalk/src/compiler/dispatch.c \
 		samples/smalltalk/tests/dispatch_test.c \
+		tests/platform/$(HOST_PLATFORM)/host.c \
 		-o $@ $(LDFLAGS) -lanvil
 	@echo "Built $@"
 

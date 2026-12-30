@@ -2,6 +2,8 @@
 #include "st_parser.h"
 #include "st_reflection_primitives.h"
 
+#include "host_target.h"
+
 #include "anvil/anvil_internal.h"
 
 #include <stdio.h>
@@ -117,6 +119,7 @@ static const st_primitive_binding_t *find_binding(
     return NULL;
 }
 
+#if ST_TEST_HOST_RUNS
 static bool write_text(const char *path, const char *contents)
 {
     FILE *file = fopen(path, "wb");
@@ -126,48 +129,12 @@ static bool write_text(const char *path, const char *contents)
     bool ok = fputs(contents, file) >= 0;
     return fclose(file) == 0 && ok;
 }
+#endif
 
-static bool cross_assemble_arm64(const char *assembly)
+static bool execute_on_host(const char *assembly, uint32_t root_capacity,
+                            uint32_t safepoint_count)
 {
-    if (access("/usr/bin/clang", X_OK) != 0) {
-        return true;
-    }
-    char source[] = "/tmp/anvil-st-reflection-arm64-XXXXXX.s";
-    int descriptor = mkstemps(source, 2);
-    if (descriptor < 0) {
-        return false;
-    }
-    FILE *file = fdopen(descriptor, "wb");
-    bool ok = file != NULL && fputs(assembly, file) >= 0;
-    if (file != NULL) {
-        ok = fclose(file) == 0 && ok;
-    } else {
-        close(descriptor);
-    }
-    char object[192];
-    char command[640];
-    int object_length = snprintf(object, sizeof(object), "%s.o", source);
-    int command_length = snprintf(
-        command, sizeof(command),
-        "/usr/bin/clang --target=aarch64-linux-gnu -c %s -o %s",
-        source, object);
-    if (object_length <= 0 || (size_t)object_length >= sizeof(object)
-            || command_length <= 0
-            || (size_t)command_length >= sizeof(command)) {
-        ok = false;
-    }
-    if (ok) {
-        ok = system(command) == 0;
-    }
-    unlink(source);
-    unlink(object);
-    return ok;
-}
-
-static bool execute_x86_64(const char *assembly, uint32_t root_capacity,
-                           uint32_t safepoint_count)
-{
-#if defined(__x86_64__) && !defined(_WIN32)
+#if ST_TEST_HOST_RUNS
     long process_id = (long)getpid();
     char assembly_path[192];
     char executable_path[192];
@@ -187,7 +154,7 @@ static bool execute_x86_64(const char *assembly, uint32_t root_capacity,
     }
     int command_length = snprintf(
         command, sizeof(command),
-        "/usr/bin/gcc -std=c11 -Wall -Wextra -Wpedantic -Werror -pthread "
+        "cc -std=c11 -Wall -Wextra -Wpedantic -Werror -pthread "
         "-DGENERATED_ROOT_CAPACITY=%u -DGENERATED_SAFEPOINT_COUNT=%u "
         "-Iinclude -Isamples/smalltalk/include %s "
         "samples/smalltalk/tests/reflection_primitives_aot_harness.c "
@@ -214,6 +181,7 @@ static bool execute_x86_64(const char *assembly, uint32_t root_capacity,
     (void)assembly;
     (void)root_capacity;
     (void)safepoint_count;
+    st_test_skip_run("reflection lowering execution");
     return true;
 #endif
 }
@@ -317,17 +285,17 @@ int main(void)
           && binding->primitive->implementation_kind
               == ST_PRIMITIVE_RUNTIME_SYMBOL);
 
-    char *x86_assembly = NULL;
-    uint32_t x86_roots = 0u;
-    uint32_t x86_safepoints = 0u;
+    char *host_assembly = NULL;
+    uint32_t host_roots = 0u;
+    uint32_t host_safepoints = 0u;
     CHECK(lower_for_target(
-        ANVIL_ARCH_X86_64, &graph, method, binding,
-        &x86_assembly, &x86_roots, &x86_safepoints));
-    if (x86_assembly != NULL) {
-        CHECK(execute_x86_64(
-            x86_assembly, x86_roots, x86_safepoints));
+        st_test_exec_arch(), &graph, method, binding,
+        &host_assembly, &host_roots, &host_safepoints));
+    if (host_assembly != NULL) {
+        CHECK(execute_on_host(
+            host_assembly, host_roots, host_safepoints));
     }
-    free(x86_assembly);
+    free(host_assembly);
 
     char *arm_assembly = NULL;
     uint32_t arm_roots = 0u;
@@ -335,10 +303,10 @@ int main(void)
     CHECK(lower_for_target(
         ANVIL_ARCH_ARM64, &graph, method, binding,
         &arm_assembly, &arm_roots, &arm_safepoints));
-    CHECK(arm_roots == x86_roots
-          && arm_safepoints == x86_safepoints);
+    CHECK(arm_roots == host_roots
+          && arm_safepoints == host_safepoints);
     if (arm_assembly != NULL) {
-        CHECK(cross_assemble_arm64(arm_assembly));
+        CHECK(st_test_cross_assemble(arm_assembly, "aarch64-linux-gnu"));
     }
     free(arm_assembly);
 
@@ -350,6 +318,6 @@ int main(void)
         fprintf(stderr, "reflection lowering: %u failure(s)\n", failures);
         return EXIT_FAILURE;
     }
-    puts("smalltalk reflection lowering: PASS (x86_64 exec, ARM64 asm)");
+    puts("smalltalk reflection lowering: PASS (native run: " ST_TEST_HOST_NAME ", ARM64 asm)");
     return EXIT_SUCCESS;
 }

@@ -8,6 +8,8 @@
 
 #include <anvil/anvil.h>
 
+#include "host_target.h"
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -86,7 +88,7 @@ static bool write_file(const char *path, const char *bytes, size_t length)
 
 static void test_native_aot_image_runtime(const st_aot_compile_result_t *result)
 {
-#if defined(__x86_64__) && !defined(_WIN32)
+#if ST_TEST_HOST_RUNS
     static const char harness[] =
         "#include \"st_image_emit.h\"\n#include \"st_image_runtime.h\"\n"
         "#include \"st_lookup.h\"\n#include \"st_send_bridge.h\"\n"
@@ -154,7 +156,7 @@ static void test_native_aot_image_runtime(const st_aot_compile_result_t *result)
           == ANVIL_OK && write_file(meta_path, assembly, length));
     free(assembly); assembly = NULL;
     used = (size_t)snprintf(command, sizeof(command),
-        "/usr/bin/cc -std=c11 -no-pie -Iinclude -Isamples/smalltalk/include %s ",
+        "cc -std=c11 -no-pie -Iinclude -Isamples/smalltalk/include %s ",
         meta_path);
     for (size_t item = 0u; item < selected_count; item++) {
         size_t index = selected[item];
@@ -194,6 +196,7 @@ static void test_native_aot_image_runtime(const st_aot_compile_result_t *result)
     unlink(exe_path); unlink(source_path); unlink(meta_path);
 #else
     (void)result;
+    st_test_skip_run("AOT image runtime link");
 #endif
 }
 
@@ -672,7 +675,7 @@ static void test_block_artifact_handoff(void)
 
 static void test_native_emitted_block_runtime(void)
 {
-#if defined(__x86_64__) && !defined(_WIN32)
+#if ST_TEST_HOST_RUNS
     static const char application[] =
         "MiniApplication := Object [\n"
         "  run [ ^true ]\n"
@@ -751,7 +754,7 @@ static void test_native_emitted_block_runtime(void)
     char *assembly = NULL;
     size_t length = 0u;
     CHECK(fixture_init_application(&fixture, application, 6u));
-    options = options_for(&fixture, ANVIL_ARCH_X86_64);
+    options = options_for(&fixture, ST_TEST_HOST_ARCH);
     st_aot_compile_result_init(&result);
     CHECK(st_aot_compile(&result, &options) == ST_AOT_COMPILE_OK);
     if (result.status != ST_AOT_COMPILE_OK) {
@@ -764,7 +767,7 @@ static void test_native_emitted_block_runtime(void)
     snprintf(harness_path, sizeof(harness_path), "%s.c", stem);
     snprintf(executable, sizeof(executable), "%s-exe", stem);
     used = (size_t)snprintf(command, sizeof(command),
-                           "/usr/bin/cc -std=c11 -no-pie -Iinclude "
+                           "cc -std=c11 -no-pie -Iinclude "
                            "-Isamples/smalltalk/include ");
     for (index = 0u; index < result.method_count; index++) {
         snprintf(paths[index], sizeof(paths[index]), "%s-m%zu.s", stem,
@@ -819,6 +822,8 @@ static void test_native_emitted_block_runtime(void)
     (void)unlink(executable);
     st_aot_compile_result_destroy(&result);
     fixture_destroy(&fixture);
+#else
+    st_test_skip_run("AOT emitted block runtime");
 #endif
 }
 
@@ -895,6 +900,7 @@ static void test_abi_syntax_matrix(const fixture_t *fixture)
     }
 }
 
+#if ST_TEST_HOST_RUNS
 static bool append_word(char *buffer, size_t capacity, size_t *used,
                         const char *word)
 {
@@ -905,11 +911,13 @@ static bool append_word(char *buffer, size_t capacity, size_t *used,
     *used += (size_t)written;
     return true;
 }
+#endif
 
 static void test_native_link(const fixture_t *fixture)
 {
+#if ST_TEST_HOST_RUNS
     st_aot_compile_options_t options = options_for(fixture,
-                                                    ANVIL_ARCH_X86_64);
+                                                    ST_TEST_HOST_ARCH);
     st_aot_compile_result_t result;
     char stem[160], metadata_asm[192], metadata_obj[192], harness_path[192];
     char executable[192], command[4096], objects[2048];
@@ -946,7 +954,7 @@ static void test_native_link(const fixture_t *fixture)
         CHECK(assembly != NULL && write_file(asm_path, assembly, length));
         free(assembly);
         assembly = NULL;
-        snprintf(compile, sizeof(compile), "/usr/bin/cc -c %s -o %s",
+        snprintf(compile, sizeof(compile), "cc -c %s -o %s",
                  asm_path, obj_path);
         CHECK(system(compile) == 0);
         CHECK(append_word(objects, sizeof(objects), &used, obj_path));
@@ -958,7 +966,7 @@ static void test_native_link(const fixture_t *fixture)
     free(assembly);
     CHECK(write_file(harness_path, harness, sizeof(harness) - 1u));
     snprintf(command, sizeof(command),
-        "/usr/bin/cc -c %s -o %s && /usr/bin/cc "
+        "cc -c %s -o %s && cc "
         "-Iinclude -Isamples/smalltalk/include %s %s %s "
         "samples/smalltalk/src/runtime/value.c "
         "samples/smalltalk/src/runtime/primitives/core_primitives.c "
@@ -983,6 +991,10 @@ static void test_native_link(const fixture_t *fixture)
     (void)unlink(harness_path);
     (void)unlink(executable);
     st_aot_compile_result_destroy(&result);
+#else
+    (void)fixture;
+    st_test_skip_run("AOT native link");
+#endif
 }
 
 static void test_real_image_complete_compile(void)
@@ -1126,7 +1138,7 @@ static void test_global_and_literal_integration(void)
             free(assembly);
             assembly = NULL;
         }
-        if (targets[target_index] == ANVIL_ARCH_X86_64)
+        if (targets[target_index] == st_test_exec_arch())
             test_native_aot_image_runtime(&result);
         st_aot_compile_result_destroy(&result);
     }

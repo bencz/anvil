@@ -4,6 +4,8 @@
 
 #include "st_aot_toolchain.h"
 
+#include "host_target.h"
+
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -183,12 +185,14 @@ int main(void)
     options.allowed_compiler_drivers = allowed;
     options.allowed_compiler_driver_count = 1u;
 
-    st_aot_toolchain_result_init(&result);
-    CHECK(st_aot_toolchain_link(&result, &options) == ST_AOT_TOOLCHAIN_OK);
-    CHECK(result.committed && result.failed_argv == NULL);
-    CHECK(result.published_executable != NULL
-          && run_executable(result.published_executable));
-    st_aot_toolchain_result_destroy(&result);
+    if (st_test_product_links_host("aot toolchain native link")) {
+        st_aot_toolchain_result_init(&result);
+        CHECK(st_aot_toolchain_link(&result, &options) == ST_AOT_TOOLCHAIN_OK);
+        CHECK(result.committed && result.failed_argv == NULL);
+        CHECK(result.published_executable != NULL
+              && run_executable(result.published_executable));
+        st_aot_toolchain_result_destroy(&result);
+    }
 
     options.publication_name = "disallowed";
     options.compiler_driver = "/usr/bin/clang";

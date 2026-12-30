@@ -2,6 +2,8 @@
 
 #include "anvil/anvil_internal.h"
 
+#include "host_target.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,6 +51,7 @@ static anvil_instr_t *find_direct_call(anvil_func_t *function,
     return NULL;
 }
 
+#if ST_TEST_HOST_RUNS
 static bool write_text_file(const char *path, const char *text)
 {
     FILE *file = fopen(path, "wb");
@@ -56,10 +59,11 @@ static bool write_text_file(const char *path, const char *text)
     bool ok = fputs(text, file) >= 0;
     return fclose(file) == 0 && ok;
 }
+#endif
 
-static void run_x64_dispatch(const char *assembly)
+static void run_host_dispatch(const char *assembly)
 {
-#if defined(__x86_64__) && !defined(_WIN32)
+#if ST_TEST_HOST_RUNS
     long pid = (long)getpid();
     char asm_path[128], harness_path[128], executable_path[128], command[768];
     snprintf(asm_path, sizeof(asm_path),
@@ -100,14 +104,14 @@ static void run_x64_dispatch(const char *assembly)
         "}\n";
     bool wrote = write_text_file(asm_path, assembly) &&
                  write_text_file(harness_path, harness);
-    CHECK(wrote, "x64 dispatch test should create its temporary sources");
+    CHECK(wrote, "host dispatch test should create its temporary sources");
     if (wrote) {
         snprintf(command, sizeof(command),
                  "cc -std=c11 -no-pie -Iinclude -Isamples/smalltalk/include "
                  "%s %s -o %s >/dev/null 2>&1",
                  asm_path, harness_path, executable_path);
         CHECK(system(command) == 0,
-              "x64 Smalltalk dispatch assembly should link with the C ABI frame");
+              "host Smalltalk dispatch assembly should link with the C ABI frame");
         snprintf(command, sizeof(command), "%s", executable_path);
         CHECK(system(command) == 0,
               "both Smalltalk VTable slots should execute with receiver/args intact");
@@ -117,29 +121,8 @@ static void run_x64_dispatch(const char *assembly)
     unlink(executable_path);
 #else
     (void)assembly;
+    st_test_skip_run("dispatch kernel execution");
 #endif
-}
-
-static bool cross_assemble(const char *assembly, const char *triple)
-{
-    if (!assembly || !triple || access("/usr/bin/clang", X_OK) != 0)
-        return true;
-    char source[] = "/tmp/anvil-smalltalk-cross-XXXXXX.s";
-    int fd = mkstemps(source, 2);
-    if (fd < 0) return false;
-    FILE *file = fdopen(fd, "wb");
-    bool ok = file && fputs(assembly, file) >= 0;
-    if (file) ok = fclose(file) == 0 && ok;
-    else close(fd);
-    char object[192], command[640];
-    snprintf(object, sizeof(object), "%s.o", source);
-    snprintf(command, sizeof(command),
-             "/usr/bin/clang --target=%s -c %s -o %s",
-             triple, source, object);
-    if (ok) ok = system(command) == 0;
-    unlink(source);
-    unlink(object);
-    return ok;
 }
 
 static char *build_kernel(anvil_arch_t arch,
@@ -218,7 +201,7 @@ static char *build_kernel(anvil_arch_t arch,
     return assembly;
 }
 
-static void test_x86_64_runtime(void)
+static void test_x86_64_output(void)
 {
     st_dispatch_kernel_t kernel;
     anvil_ctx_t *ctx;
@@ -231,13 +214,24 @@ static void test_x86_64_runtime(void)
               strstr(assembly, "call *") &&
               strstr(assembly, "call st_dispatch_miss"),
               "x64 output must contain VTable dispatch and the explicit miss hook");
-        run_x64_dispatch(assembly);
     }
     st_dispatch_kernel_t second_kernel;
     CHECK(st_dispatch_kernel_build(ctx, &second_kernel) &&
           second_kernel.frame_type == kernel.frame_type,
           "multiple modules in one context must reuse the nominal StFrame ABI");
     if (second_kernel.module) anvil_module_destroy(second_kernel.module);
+    free(assembly);
+    anvil_module_destroy(kernel.module);
+    anvil_ctx_destroy(ctx);
+}
+
+static void test_host_runtime(void)
+{
+    st_dispatch_kernel_t kernel;
+    anvil_ctx_t *ctx;
+    char *assembly = build_kernel(st_test_exec_arch(), &kernel, &ctx);
+    if (!ctx) return;
+    if (assembly) run_host_dispatch(assembly);
     free(assembly);
     anvil_module_destroy(kernel.module);
     anvil_ctx_destroy(ctx);
@@ -261,7 +255,7 @@ static void test_cross_targets(void)
         snprintf(message, sizeof(message),
                  "%s Smalltalk dispatch output should cross-assemble",
                  cases[i].name);
-        CHECK(assembly && cross_assemble(assembly, cases[i].triple), message);
+        CHECK(assembly && st_test_cross_assemble(assembly, cases[i].triple), message);
         free(assembly);
         anvil_module_destroy(kernel.module);
         anvil_ctx_destroy(ctx);
@@ -306,7 +300,8 @@ static void test_build_fault_injection(void)
 
 int main(void)
 {
-    test_x86_64_runtime();
+    test_x86_64_output();
+    test_host_runtime();
     test_cross_targets();
     test_build_fault_injection();
     if (failures) {
@@ -314,6 +309,6 @@ int main(void)
                 failures);
         return 1;
     }
-    puts("smalltalk dispatch: PASS (x86_64 runtime, ARM64 assembly)");
+    puts("smalltalk dispatch: PASS (native runtime: " ST_TEST_HOST_NAME ", x86_64 text, ARM64 assembly)");
     return 0;
 }

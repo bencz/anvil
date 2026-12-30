@@ -1,5 +1,7 @@
 #include "st_aot_toolchain.h"
 
+#include "host_target.h"
+
 #include <errno.h>
 #include <dirent.h>
 #include <fcntl.h>
@@ -58,10 +60,10 @@ static bool run_process(char *const arguments[], int *exit_code_out)
         return false;
     }
     *exit_code_out = -1;
-    error = posix_spawn(
+    error = posix_spawnp(
         &child, arguments[0], NULL, NULL, arguments, environ);
     if (error != 0) {
-        fprintf(stderr, "posix_spawn(%s): %s\n",
+        fprintf(stderr, "posix_spawnp(%s): %s\n",
                 arguments[0], strerror(error));
         return false;
     }
@@ -138,7 +140,7 @@ static bool cross_assemble_arm64_profile(
             succeeded = false;
             break;
         }
-        arguments[0] = "/usr/bin/clang";
+        arguments[0] = "clang";
         arguments[1] = "--target=aarch64-linux-gnu";
         arguments[2] = "-c";
         arguments[3] = source_path;
@@ -395,6 +397,7 @@ int main(void)
     size_t stderr_length = 0u;
     int exit_code = -1;
     bool paths_ready;
+    bool native = st_test_product_links_host("smalltalk applications native link and run");
 
     CHECK(mkdtemp(temporary_root) != NULL);
     paths_ready = format_path(
@@ -468,92 +471,96 @@ int main(void)
     CHECK(exit_code == 0);
     CHECK(cross_assemble_arm64_profile(
         arm64_profile_directory, arm64_object_directory));
-    CHECK(build_runtime_object(
-        runtime_object, "st_app_hello_launch_descriptor"));
-    CHECK(mkdir(link_output_directory, 0700) == 0);
+    if (native) {
+        CHECK(build_runtime_object(
+            runtime_object, "st_app_hello_launch_descriptor"));
+        CHECK(mkdir(link_output_directory, 0700) == 0);
 
-    memset(&toolchain_options, 0, sizeof(toolchain_options));
-    runtime_inputs[0] = runtime_object;
-    toolchain_options.profile_directory = profile_directory;
-    toolchain_options.output_directory = link_output_directory;
-    toolchain_options.publication_name = "hello-native";
-    toolchain_options.executable_name = "hello";
-    toolchain_options.compiler_driver = "/usr/bin/gcc";
-    toolchain_options.allowed_compiler_drivers = allowed_compilers;
-    toolchain_options.allowed_compiler_driver_count = 1u;
-    toolchain_options.runtime_link_inputs = runtime_inputs;
-    toolchain_options.runtime_link_input_count = 1u;
-    toolchain_options.link_arguments = link_arguments;
-    toolchain_options.link_argument_count = 2u;
-    st_aot_toolchain_result_init(&toolchain_result);
-    CHECK(st_aot_toolchain_link(&toolchain_result, &toolchain_options)
-          == ST_AOT_TOOLCHAIN_OK);
-    CHECK(toolchain_result.committed);
-    CHECK(toolchain_result.published_executable != NULL);
+        memset(&toolchain_options, 0, sizeof(toolchain_options));
+        runtime_inputs[0] = runtime_object;
+        toolchain_options.profile_directory = profile_directory;
+        toolchain_options.output_directory = link_output_directory;
+        toolchain_options.publication_name = "hello-native";
+        toolchain_options.executable_name = "hello";
+        toolchain_options.compiler_driver = "/usr/bin/gcc";
+        toolchain_options.allowed_compiler_drivers = allowed_compilers;
+        toolchain_options.allowed_compiler_driver_count = 1u;
+        toolchain_options.runtime_link_inputs = runtime_inputs;
+        toolchain_options.runtime_link_input_count = 1u;
+        toolchain_options.link_arguments = link_arguments;
+        toolchain_options.link_argument_count = 2u;
+        st_aot_toolchain_result_init(&toolchain_result);
+        CHECK(st_aot_toolchain_link(&toolchain_result, &toolchain_options)
+              == ST_AOT_TOOLCHAIN_OK);
+        CHECK(toolchain_result.committed);
+        CHECK(toolchain_result.published_executable != NULL);
 
-    if (toolchain_result.published_executable != NULL) {
-        CHECK(run_process_captured(
-            toolchain_result.published_executable,
-            stdout_path, stderr_path, &exit_code));
-        CHECK(exit_code == 0);
-        CHECK(read_file(stdout_path, &stdout_bytes, &stdout_length));
-        CHECK(read_file(stderr_path, &stderr_bytes, &stderr_length));
-        CHECK(stdout_length == sizeof(expected_stdout) - 1u);
-        CHECK(stdout_length != sizeof(expected_stdout) - 1u
-              || memcmp(stdout_bytes, expected_stdout, stdout_length) == 0);
-        CHECK(stderr_length == 0u);
+        if (toolchain_result.published_executable != NULL) {
+            CHECK(run_process_captured(
+                toolchain_result.published_executable,
+                stdout_path, stderr_path, &exit_code));
+            CHECK(exit_code == 0);
+            CHECK(read_file(stdout_path, &stdout_bytes, &stdout_length));
+            CHECK(read_file(stderr_path, &stderr_bytes, &stderr_length));
+            CHECK(stdout_length == sizeof(expected_stdout) - 1u);
+            CHECK(stdout_length != sizeof(expected_stdout) - 1u
+                  || memcmp(stdout_bytes, expected_stdout, stdout_length) == 0);
+            CHECK(stderr_length == 0u);
+        }
+
+        free(stderr_bytes);
+        free(stdout_bytes);
+        stderr_bytes = NULL;
+        stdout_bytes = NULL;
+        stderr_length = 0u;
+        stdout_length = 0u;
+        st_aot_toolchain_result_destroy(&toolchain_result);
     }
-
-    free(stderr_bytes);
-    free(stdout_bytes);
-    stderr_bytes = NULL;
-    stdout_bytes = NULL;
-    stderr_length = 0u;
-    stdout_length = 0u;
-    st_aot_toolchain_result_destroy(&toolchain_result);
 
     compiler_arguments[2] = "samples/smalltalk/examples/closures";
     compiler_arguments[3] = "closures";
     compiler_arguments[4] = "ClosuresApplication";
     CHECK(run_process(compiler_arguments, &exit_code));
     CHECK(exit_code == 0);
-    CHECK(build_runtime_object(
-        closure_runtime_object, "st_app_closures_launch_descriptor"));
-    CHECK(mkdir(closure_link_output_directory, 0700) == 0);
+    if (native) {
+        CHECK(build_runtime_object(
+            closure_runtime_object, "st_app_closures_launch_descriptor"));
+        CHECK(mkdir(closure_link_output_directory, 0700) == 0);
 
-    {
-        char *linker_arguments[] = {
-            ST_AOT_LINK_PATH,
-            closure_profile_directory,
-            closure_link_output_directory,
-            "closures-native",
-            "closures",
-            closure_runtime_object,
-            NULL
-        };
+        {
+            char *linker_arguments[] = {
+                ST_AOT_LINK_PATH,
+                closure_profile_directory,
+                closure_link_output_directory,
+                "closures-native",
+                "closures",
+                closure_runtime_object,
+                NULL
+            };
 
-        CHECK(run_process(linker_arguments, &exit_code));
-        CHECK(exit_code == 0);
+            CHECK(run_process(linker_arguments, &exit_code));
+            CHECK(exit_code == 0);
+        }
+        if (exit_code == 0) {
+            CHECK(run_process_captured(
+                closure_executable,
+                closure_stdout_path, closure_stderr_path, &exit_code));
+            CHECK(exit_code == 42);
+            CHECK(read_file(
+                closure_stdout_path, &stdout_bytes, &stdout_length));
+            CHECK(read_file(
+                closure_stderr_path, &stderr_bytes, &stderr_length));
+            CHECK(stdout_length == 0u);
+            CHECK(stderr_length == 0u);
+        }
+
+        free(stderr_bytes);
+        free(stdout_bytes);
+        stderr_bytes = NULL;
+        stdout_bytes = NULL;
+        stderr_length = 0u;
+        stdout_length = 0u;
     }
-    if (exit_code == 0) {
-        CHECK(run_process_captured(
-            closure_executable,
-            closure_stdout_path, closure_stderr_path, &exit_code));
-        CHECK(exit_code == 42);
-        CHECK(read_file(
-            closure_stdout_path, &stdout_bytes, &stdout_length));
-        CHECK(read_file(
-            closure_stderr_path, &stderr_bytes, &stderr_length));
-        CHECK(stdout_length == 0u);
-        CHECK(stderr_length == 0u);
-    }
-
-    free(stderr_bytes);
-    free(stdout_bytes);
-    stderr_bytes = NULL;
-    stdout_bytes = NULL;
-    stderr_length = 0u;
-    stdout_length = 0u;
 
     /* SmallInteger arithmetic, comparisons and bit operations, the
      * primitives' inline fast path and their fallback, self-checked. */
@@ -562,45 +569,49 @@ int main(void)
     compiler_arguments[4] = "IntegersApplication";
     CHECK(run_process(compiler_arguments, &exit_code));
     CHECK(exit_code == 0);
-    CHECK(build_runtime_object(
-        integers_runtime_object, "st_app_integers_launch_descriptor"));
-    CHECK(mkdir(integers_link_output_directory, 0700) == 0);
+    if (native) {
+        CHECK(build_runtime_object(
+            integers_runtime_object, "st_app_integers_launch_descriptor"));
+        CHECK(mkdir(integers_link_output_directory, 0700) == 0);
 
-    {
-        char *linker_arguments[] = {
-            ST_AOT_LINK_PATH,
-            integers_profile_directory,
-            integers_link_output_directory,
-            "integers-native",
-            "integers",
-            integers_runtime_object,
-            NULL
-        };
+        {
+            char *linker_arguments[] = {
+                ST_AOT_LINK_PATH,
+                integers_profile_directory,
+                integers_link_output_directory,
+                "integers-native",
+                "integers",
+                integers_runtime_object,
+                NULL
+            };
 
-        CHECK(run_process(linker_arguments, &exit_code));
-        CHECK(exit_code == 0);
-    }
-    if (exit_code == 0) {
-        CHECK(run_process_captured(
-            integers_executable,
-            integers_stdout_path, integers_stderr_path, &exit_code));
-        CHECK(exit_code == 0);
-        CHECK(read_file(
-            integers_stdout_path, &stdout_bytes, &stdout_length));
-        CHECK(read_file(
-            integers_stderr_path, &stderr_bytes, &stderr_length));
-        CHECK(stdout_length == sizeof(expected_integers_stdout) - 1u);
-        CHECK(stdout_length != sizeof(expected_integers_stdout) - 1u
-              || memcmp(stdout_bytes, expected_integers_stdout, stdout_length) == 0);
-        CHECK(stderr_length == 0u);
+            CHECK(run_process(linker_arguments, &exit_code));
+            CHECK(exit_code == 0);
+        }
+        if (exit_code == 0) {
+            CHECK(run_process_captured(
+                integers_executable,
+                integers_stdout_path, integers_stderr_path, &exit_code));
+            CHECK(exit_code == 0);
+            CHECK(read_file(
+                integers_stdout_path, &stdout_bytes, &stdout_length));
+            CHECK(read_file(
+                integers_stderr_path, &stderr_bytes, &stderr_length));
+            CHECK(stdout_length == sizeof(expected_integers_stdout) - 1u);
+            CHECK(stdout_length != sizeof(expected_integers_stdout) - 1u
+                  || memcmp(stdout_bytes, expected_integers_stdout, stdout_length) == 0);
+            CHECK(stderr_length == 0u);
+        }
     }
 
     free(stderr_bytes);
     free(stdout_bytes);
     remove_tree(temporary_root);
-    if (failures == 0u) {
+    if (failures == 0u && native) {
         puts("smalltalk applications: PASS "
              "(Hello exact stdout; closures return 42; integers self-check)");
+    } else if (failures == 0u) {
+        puts("smalltalk applications: PASS (compiled, ARM64 cross-assembled; native link and run skipped)");
     }
     return failures == 0u ? 0 : 1;
 }

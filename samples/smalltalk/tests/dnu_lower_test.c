@@ -5,6 +5,8 @@
 #include "st_lower.h"
 #include "st_parser.h"
 
+#include "host_target.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -165,6 +167,7 @@ static bool lower_target(
     return ok;
 }
 
+#if ST_TEST_HOST_RUNS
 static bool write_text(const char *path, const char *text)
 {
     FILE *file = fopen(path, "wb");
@@ -174,47 +177,11 @@ static bool write_text(const char *path, const char *text)
     bool ok = fputs(text, file) >= 0;
     return fclose(file) == 0 && ok;
 }
+#endif
 
-static bool cross_assemble_arm64(const char *assembly)
+static bool execute_on_host(const lowered_t *lowered)
 {
-    if (access("/usr/bin/clang", X_OK) != 0) {
-        return true;
-    }
-    char source[] = "/tmp/anvil-st-dnu-arm64-XXXXXX.s";
-    int descriptor = mkstemps(source, 2);
-    if (descriptor < 0) {
-        return false;
-    }
-    FILE *file = fdopen(descriptor, "wb");
-    bool ok = file != NULL && fputs(assembly, file) >= 0;
-    if (file != NULL) {
-        ok = fclose(file) == 0 && ok;
-    } else {
-        close(descriptor);
-    }
-    char object[192];
-    char command[640];
-    int object_length = snprintf(object, sizeof(object), "%s.o", source);
-    int command_length = snprintf(
-        command, sizeof(command),
-        "/usr/bin/clang --target=aarch64-linux-gnu -c %s -o %s",
-        source, object);
-    if (object_length <= 0 || (size_t)object_length >= sizeof(object)
-            || command_length <= 0
-            || (size_t)command_length >= sizeof(command)) {
-        ok = false;
-    }
-    if (ok) {
-        ok = system(command) == 0;
-    }
-    unlink(source);
-    unlink(object);
-    return ok;
-}
-
-static bool execute_x86_64(const lowered_t *lowered)
-{
-#if defined(__x86_64__) && !defined(_WIN32)
+#if ST_TEST_HOST_RUNS
     char assembly_path[192];
     char executable_path[192];
     char command[8192];
@@ -265,6 +232,7 @@ static bool execute_x86_64(const lowered_t *lowered)
     return ok;
 #else
     (void)lowered;
+    st_test_skip_run("DNU lowering execution");
     return true;
 #endif
 }
@@ -304,22 +272,22 @@ int main(void)
           == ST_SELECTOR_OK && selector_id == 3u);
     CHECK(st_selector_table_freeze(&selectors));
 
-    lowered_t x86 = {0};
+    lowered_t host = {0};
     CHECK(lower_target(
-        ANVIL_ARCH_X86_64, &graph, method, &selectors, &x86));
-    if (x86.assembly != NULL) {
-        CHECK(execute_x86_64(&x86));
+        st_test_exec_arch(), &graph, method, &selectors, &host));
+    if (host.assembly != NULL) {
+        CHECK(execute_on_host(&host));
     }
     lowered_t arm = {0};
     CHECK(lower_target(
         ANVIL_ARCH_ARM64, &graph, method, &selectors, &arm));
-    CHECK(arm.root_capacity == x86.root_capacity);
-    CHECK(arm.safepoint_count == x86.safepoint_count);
+    CHECK(arm.root_capacity == host.root_capacity);
+    CHECK(arm.safepoint_count == host.safepoint_count);
     if (arm.assembly != NULL) {
-        CHECK(cross_assemble_arm64(arm.assembly));
+        CHECK(st_test_cross_assemble(arm.assembly, "aarch64-linux-gnu"));
     }
 
-    free(x86.assembly);
+    free(host.assembly);
     free(arm.assembly);
     st_selector_table_destroy(&selectors);
     st_class_graph_result_destroy(&graph);
@@ -328,6 +296,6 @@ int main(void)
         fprintf(stderr, "Smalltalk DNU lowering: %u failure(s)\n", failures);
         return 1;
     }
-    puts("Smalltalk DNU lowering: PASS (x86-64 asm/link/exec, ARM64 cross-asm)");
+    puts("Smalltalk DNU lowering: PASS (native asm/link/exec: " ST_TEST_HOST_NAME ", ARM64 cross-asm)");
     return 0;
 }
