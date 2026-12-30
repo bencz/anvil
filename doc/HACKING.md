@@ -649,7 +649,9 @@ file is a whole line of the program's output, in order (what the job prints
 between the linkage editor's listing and the mark a last step prints).
 `exec` compiles each C program with MCC (`--target=s370-mvs`, `--mcc-flags`),
 runs it under MVS and compares its output lines (standard output, then
-standard error) and return code (its low 8 bits) with clang's build of it: by default on the host (`-m32 -funsigned-char`), with
+standard error) and return code (its low 8 bits) with clang's build of it: by
+default on the host, for an ILP32 target it runs (32-bit PowerPC, else x86
+with `-m32`: `tests/host_arch.sh`) with `-funsigned-char`, or with
 `--ppc32-sysroot` as 32-bit PowerPC Linux under qemu-user (ILP32, unsigned
 `char` and big-endian, as S/370). It prints PASS, FAIL with the reason (MCC's
 error, the names the link leaves unresolved, an abend, the first differing

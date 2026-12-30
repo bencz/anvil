@@ -973,20 +973,19 @@ result); `tests/tk5/os_main.c`, an MCC `main` linked with PDPCLIB alone,
 prints its checks through PDPCLIB (MCC writes its strings and character
 constants in IBM-1047, as PDPCLIB reads them), every line compared. `exec`
 runs the MCC execution corpus there against clang's build for 32-bit
-PowerPC Linux (ILP32, unsigned `char`, big-endian): of its 276 programs, 161
-print the same lines and return the same code at `-O2`, 160 at `-O0`
+PowerPC Linux (ILP32, unsigned `char`, big-endian): of its 276 programs,
+162 print the same lines and return the same code at `-O2`, 161 at `-O0`
 (measured 2026-12-30). What keeps the others apart is the environment more
 than the code: PDPCLIB's `printf` has no C99 length modifiers (53 programs
 print `%llu` and its kin), its library has neither the libgcc-named helpers
-ANVIL calls for 64-bit division, shifts and conversions nor the C99 math and
-`<fenv.h>` functions (36 do not link, R447), PDPCLIB's start-up leaves the
-HFP significance mask on, so an HFP sum of zero interrupts (S0CF, 5
+ANVIL calls for 64-bit division, shifts and conversions nor the C99 math
+and `<fenv.h>` functions (36 do not link, R447), PDPCLIB's start-up leaves
+the HFP significance mask on, so an HFP sum of zero interrupts (S0CF, 5
 programs; R271), HFP has no infinity (S0CC, 2), a deep recursion passes
 PDPCLIB's stack (S0C4, 1; 2 at `-O0`), printed values follow the character
 codes or HFP's precision (11, among them `|`, which Hercules' default table
-prints as another character), standard error is printed among standard
-output (1), and MCC refuses 4 alignments above
-the target's 8 bytes, a function whose literal pool passes S/370's one base
+prints as another character), and MCC refuses 4 alignments above the
+target's 8 bytes, a function whose literal pool passes S/370's one base
 register (Z4) and `string_encodings_c11`, whose euro sign IBM-1047 lacks.
 MVS 3.8 has neither 31-bit nor 64-bit
 addressing: the S/370-XA, S/390 and z/Architecture HLASM forms are checked

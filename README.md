@@ -571,7 +571,7 @@ ANVIL code alone; its 144-byte 64-bit layout is not the IBM F4SA layout.
 area at the caller's next available byte, the F4SA on z/Architecture). The
 S/370 form prints for Assembler XF and runs under MVS 3.8 (TK5 on Hercules,
 `tests/run_tk5.py`): the bench/ir kernels and the MCC corpus assemble there,
-OS-linkage code runs with GCCMVS's code and PDPCLIB, and 161 of the 276 MCC
+OS-linkage code runs with GCCMVS's code and PDPCLIB, and 162 of the 276 MCC
 execution programs print what clang's build prints (MCC writes IBM-1047
 there). The S/370-XA, S/390
 and z/Architecture HLASM output cannot run here, so its correctness rests on

@@ -25,8 +25,9 @@ condition code.  Only S/370 runs here: MVS 3.8 has neither 31-bit nor
       error) and return codes (their low 8 bits): PASS, FAIL (with
       the reason: MCC's compilation, the link's unresolved names, an abend,
       the first differing line) or SKIP (clang does not build or run it).
-      The reference runs on the host (-m32 -funsigned-char by default: ILP32
-      with unsigned char) or, with --ppc32-sysroot (tests/run_qemu.py's
+      The reference runs on the host, built for an ILP32 target it runs
+      (32-bit PowerPC or x86, tests/host_arch.sh) with unsigned char, or,
+      with --ppc32-sysroot (tests/run_qemu.py's
       --sysroot for ppc32), as 32-bit PowerPC Linux under qemu-user:
       ILP32, unsigned char and big-endian, as S/370 is.
 
@@ -46,6 +47,7 @@ import sys
 import tempfile
 import time
 
+import host_arch
 import run_qemu
 
 JOB_CARD = ("//{name:<8} JOB (1),'ANVIL',CLASS=A,MSGCLASS=A,MSGLEVEL=(1,1),\n"
@@ -373,10 +375,10 @@ def exec_one(tk5, args, path, work):
     std = run_qemu.exec_standard(name)
     reference = os.path.join(work, name)
     if args.ppc32_sysroot:
-        command = run_qemu.link_command(args.clang, "ppc32", args.ppc32_sysroot, [path], reference, cflags="-std=%s -w" % std)
+        command = run_qemu.link_command(args.clang, "ppc32", args.ppc32_sysroot, [path], reference, cflags=" ".join(["-std=" + std, "-w"] + args.clang_flags.split()))
         prefix = run_qemu.qemu_command(run_qemu.TARGETS["ppc32"]["qemu"], args.ppc32_sysroot)
     else:
-        command = [args.clang] + args.clang_flags.split() + ["-std=" + std, "-w", "-o", reference, path, "-lm"]
+        command = [args.clang] + args.host_flags + ["-funsigned-char"] + args.clang_flags.split() + ["-std=" + std, "-w", "-o", reference, path, "-lm"]
         prefix = []
     build = subprocess.run(command, capture_output=True)
     if build.returncode != 0:
@@ -396,7 +398,11 @@ def exec_one(tk5, args, path, work):
         return "FAIL", "MCC: " + (compiled.stderr.strip().splitlines() or ["no output"])[0]
     job = tk5.job_name()
     jcl = JOB_CARD.format(name=job, user=tk5.user, password=tk5.password)
-    jcl += assemble_step("A0", source, "OBJ") + assemble_step("STUB", None, "OBJ", CRT0_STUB) + link_and_go(time_limit=1)
+    try:
+        jcl += assemble_step("A0", source, "OBJ") + assemble_step("STUB", None, "OBJ", CRT0_STUB) + link_and_go(time_limit=1)
+    except SystemExit as refusal:
+        # A line no card holds fails this program, not the run.
+        return "FAIL", str(refusal)
     text = tk5.submit(job, jcl)
     codes = tk5.step_codes(job, text)
     if codes.get("A0") != 0:
@@ -423,7 +429,18 @@ def exec_one(tk5, args, path, work):
     return "PASS", ""
 
 
+# The ILP32 targets a host reference may take, S/370's byte order first.
+HOST_REFERENCES = ("ppc32", "x86")
+
+
 def command_exec(tk5, args):
+    if not args.ppc32_sysroot:
+        hosted = [(arch, host_arch.host_runs(arch)) for arch in HOST_REFERENCES]
+        hosted = [(arch, flags) for arch, flags in hosted if flags is not None]
+        if not hosted:
+            print("exec: the host runs none of %s natively; give --ppc32-sysroot" % ", ".join(HOST_REFERENCES))
+            return 1
+        args.host_flags = hosted[0][1]
     verdicts = {"PASS": 0, "FAIL": 0, "SKIP": 0}
     with tempfile.TemporaryDirectory(prefix="tk5-exec-") as work:
         for path in args.files:
@@ -456,7 +473,7 @@ def main():
     execute.add_argument("--mcc", default=os.path.join(REPOSITORY, "samples", "mcc", "mcc"))
     execute.add_argument("--mcc-flags", default="-O2")
     execute.add_argument("--clang", default="clang")
-    execute.add_argument("--clang-flags", default="-m32 -funsigned-char", help="the host reference's flags")
+    execute.add_argument("--clang-flags", default="", help="more flags for clang's reference build")
     execute.add_argument("--ppc32-sysroot", help="run the reference as 32-bit PowerPC Linux with this sysroot under qemu-user")
     execute.add_argument("files", nargs="+")
     args = parser.parse_args()
