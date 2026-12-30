@@ -75,9 +75,14 @@ MCC uses the ANVIL library for:
 
 ### Supported Targets
 
-Targets are selected with the `-arch=<name>` command-line flag. MCC parses the
-name (see `parse_arch()` in `src/main.c`), stores it as an `mcc_arch_t`, and
-maps it to an `ANVIL_ARCH_*` value via `mcc_arch_to_anvil()` in `src/context.c`.
+Targets are selected with the `-arch=<name>` (or `--target=<name>`) command-line
+flag. MCC parses the name (see `parse_arch()` in `src/main.c`), stores it as an
+`mcc_arch_t`, and maps it to an `ANVIL_ARCH_*` value via `mcc_arch_to_anvil()` in
+`src/context.c`. A name of architecture, system and linkage (`s370-mvs`,
+`s370xa-mvs`, `s390-mvs`, `zarch-zos`: `ANVIL_ABI_MVS_OS`; `s370-arena`,
+`s370xa-arena`, `s390-arena`, `zarch-arena`: `ANVIL_ABI_MVS`; `s390x-linux`)
+also stores the linkage in `options.abi`, which `mcc_target_abi()` gives in
+place of the target model's ABI.
 `mcc_codegen_set_target()` then calls `anvil_ctx_set_target()` (and, for the
 macOS variant, `anvil_ctx_set_abi(ANVIL_ABI_DARWIN)`). The default when no
 `-arch` is given is `x86_64`.

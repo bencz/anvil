@@ -65,7 +65,7 @@ mcc_type_context_t *mcc_type_context_create(mcc_context_t *ctx)
         return NULL;
     const mcc_target_model_t *model = mcc_target_model(ctx->options.arch);
     anvil_arch_t anvil_arch = mcc_arch_to_anvil(ctx->options.arch);
-    anvil_abi_t abi = model->abi;
+    anvil_abi_t abi = mcc_target_abi(ctx);
     const anvil_data_layout_t *layout = anvil_ctx_get_data_layout(layout_ctx);
     if (!layout || layout->pointer.size > INT_MAX) {
         mcc_fatal(ctx, "Target DataLayout is invalid for MCC");

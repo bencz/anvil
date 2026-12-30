@@ -51,10 +51,14 @@ static void print_usage(const char *prog)
     printf("  -std=<standard>   C language standard:\n");
     printf("                      c89, c90, c99, c11, c17, c23 (ISO standards)\n");
     printf("                      gnu89, gnu99, gnu11 (GNU extensions)\n");
-    printf("  -arch=<arch>      Target architecture:\n");
+    printf("  -arch=<arch>, --target=<arch>  Target architecture:\n");
     printf("                      x86, x86_64, s370, s370_xa, s390, zarch, s390x\n");
     printf("                      ppc32, ppc64, ppc64le, arm64, arm64_macos\n");
     printf("                      x86_64_windows (Windows x64, LLP64), m68k\n");
+    printf("                    or architecture, system and linkage:\n");
+    printf("                      s370-mvs, s370xa-mvs, s390-mvs, zarch-zos (the OS linkage of MVS and z/OS)\n");
+    printf("                      s370-arena, s370xa-arena, s390-arena, zarch-arena (ANVIL's arena linkage, the default)\n");
+    printf("                      s390x-linux (as s390x)\n");
     printf("                      (default: the host MCC was built for)\n");
     printf("  -O<level>         Optimization level (0, g, 1, 2, 3)\n");
     printf("  -fno-fp-vectorize Keep FP code scalar (FP lane packing is the default: same results, exception order may change)\n");
@@ -96,8 +100,32 @@ static void print_usage(const char *prog)
     printf("\nMultiple input files are compiled into a single output.\n");
 }
 
-static mcc_arch_t parse_arch(const char *name)
+/* Target names of architecture, system and linkage. */
+static const struct {
+    const char *name;
+    mcc_arch_t arch;
+    anvil_abi_t abi;
+} target_names[] = {
+    {"s370-mvs", MCC_ARCH_S370, ANVIL_ABI_MVS_OS},
+    {"s370xa-mvs", MCC_ARCH_S370_XA, ANVIL_ABI_MVS_OS},
+    {"s390-mvs", MCC_ARCH_S390, ANVIL_ABI_MVS_OS},
+    {"zarch-zos", MCC_ARCH_ZARCH, ANVIL_ABI_MVS_OS},
+    {"s370-arena", MCC_ARCH_S370, ANVIL_ABI_MVS},
+    {"s370xa-arena", MCC_ARCH_S370_XA, ANVIL_ABI_MVS},
+    {"s390-arena", MCC_ARCH_S390, ANVIL_ABI_MVS},
+    {"zarch-arena", MCC_ARCH_ZARCH, ANVIL_ABI_MVS},
+    {"s390x-linux", MCC_ARCH_S390X, ANVIL_ABI_DEFAULT},
+};
+
+static mcc_arch_t parse_arch(const char *name, anvil_abi_t *abi)
 {
+    *abi = ANVIL_ABI_DEFAULT;
+    for (size_t t = 0; t < sizeof(target_names) / sizeof(target_names[0]); t++) {
+        if (strcmp(name, target_names[t].name) == 0) {
+            *abi = target_names[t].abi;
+            return target_names[t].arch;
+        }
+    }
     if (strcmp(name, "x86") == 0) return MCC_ARCH_X86;
     if (strcmp(name, "x86_64") == 0 || strcmp(name, "x64") == 0) return MCC_ARCH_X86_64;
     if (strcmp(name, "x86_64_windows") == 0 || strcmp(name, "win64") == 0)
@@ -785,10 +813,11 @@ int main(int argc, char **argv)
             continue;
         }
         
-        if (strncmp(arg, "-arch=", 6) == 0) {
-            opts.arch = parse_arch(arg + 6);
+        if (strncmp(arg, "-arch=", 6) == 0 || strncmp(arg, "--target=", 9) == 0) {
+            const char *name = strchr(arg, '=') + 1;
+            opts.arch = parse_arch(name, &opts.abi);
             if (opts.arch == MCC_ARCH_COUNT) {
-                fprintf(stderr, "Error: Unknown architecture: %s\n", arg + 6);
+                fprintf(stderr, "Error: Unknown architecture: %s\n", name);
                 return 1;
             }
             continue;

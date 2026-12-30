@@ -27,6 +27,15 @@ static const struct {
     { "s370_xa", ANVIL_ARCH_S370_XA, ANVIL_ABI_DEFAULT },
     { "s390", ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT },
     { "zarch", ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT },
+    /* Architecture, system and linkage. */
+    { "s370-mvs", ANVIL_ARCH_S370, ANVIL_ABI_MVS_OS },
+    { "s370xa-mvs", ANVIL_ARCH_S370_XA, ANVIL_ABI_MVS_OS },
+    { "s390-mvs", ANVIL_ARCH_S390, ANVIL_ABI_MVS_OS },
+    { "zarch-zos", ANVIL_ARCH_ZARCH, ANVIL_ABI_MVS_OS },
+    { "s370-arena", ANVIL_ARCH_S370, ANVIL_ABI_MVS },
+    { "s370xa-arena", ANVIL_ARCH_S370_XA, ANVIL_ABI_MVS },
+    { "s390-arena", ANVIL_ARCH_S390, ANVIL_ABI_MVS },
+    { "zarch-arena", ANVIL_ARCH_ZARCH, ANVIL_ABI_MVS },
 };
 
 /* The -arch name of the host's target, as its compiler predefines it (the
@@ -61,8 +70,11 @@ static void print_usage(FILE *out)
     fprintf(out, "Usage: cobcy [options] program.cob\n"
                  "Options:\n"
                  "  -o <file>             output assembly (default: the source name with .s)\n"
-                 "  -arch=<arch>          target: x86_64, x86_64_windows, x86, arm64, ppc32, ppc64,\n"
-                 "                        ppc64le, m68k, s370, s370_xa, s390, zarch (default: the host)\n"
+                 "  -arch=<arch>, --target=<arch>\n"
+                 "                        target: x86_64, x86_64_windows, x86, arm64, ppc32, ppc64,\n"
+                 "                        ppc64le, m68k, s370, s370_xa, s390, zarch (default: the host);\n"
+                 "                        s370-mvs, s370xa-mvs, s390-mvs, zarch-zos: the OS linkage of MVS and z/OS;\n"
+                 "                        s370-arena, s370xa-arena, s390-arena, zarch-arena: the arena linkage (the default)\n"
                  "  -print-arch           print the target's -arch name (without -arch: the host's) and exit\n"
                  "  -mcpu=<cpu>[+<feature>|+no<feature>...]\n"
                  "                        CPU model of the target and feature changes (default: the target's)\n"
@@ -139,8 +151,8 @@ static bool parse_arguments(int argc, char **argv)
         const char *arg = argv[i];
         if (strcmp(arg, "-o") == 0 && i + 1 < argc)
             cobcy_options.output = argv[++i];
-        else if (strncmp(arg, "-arch=", 6) == 0) {
-            if (!parse_architecture(arg + 6))
+        else if (strncmp(arg, "-arch=", 6) == 0 || strncmp(arg, "--target=", 9) == 0) {
+            if (!parse_architecture(strchr(arg, '=') + 1))
                 return false;
         } else if (strncmp(arg, "-mcpu=", 6) == 0)
             cobcy_options.cpu = arg + 6;

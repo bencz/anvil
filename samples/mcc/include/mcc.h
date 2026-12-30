@@ -70,6 +70,7 @@ typedef enum {
 /* Compiler options */
 struct mcc_options {
     mcc_arch_t arch;
+    anvil_abi_t abi;               /* The linkage a target name selects (ANVIL_ABI_DEFAULT: the architecture's). */
     mcc_opt_level_t opt_level;
     bool fp_vectorization;         /* Permit independent FP lanes to share instructions. */
     bool fp_reassociation;         /* Permit reordering FP additions (-fassociative-math). */

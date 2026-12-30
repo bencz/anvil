@@ -109,8 +109,9 @@ bool mcc_codegen_set_target(mcc_codegen_t *cg, mcc_arch_t arch)
         }
     }
 
-    /* Select the object ABI before creating any target-dependent IR. */
-    anvil_abi_t abi = mcc_target_model(arch)->abi;
+    /* Select the object ABI before creating any target-dependent IR: the
+     * target name's linkage for the options' architecture. */
+    anvil_abi_t abi = arch == cg->mcc_ctx->options.arch ? mcc_target_abi(cg->mcc_ctx) : mcc_target_model(arch)->abi;
     anvil_error_t err = anvil_ctx_set_abi(cg->anvil_ctx, abi);
     if (err != ANVIL_OK)
     {

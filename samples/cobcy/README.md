@@ -51,11 +51,13 @@ cc -o hello hello.s build/libcob.a && ./hello
 ./cobcy -no-main -o sub.s sub.cob                  # a subprogram linked with its callers
 ```
 
-Options: `-o file`, `-arch=` (`x86_64`, `x86_64_windows`, `x86`, `arm64`, `ppc32`, `ppc64`, `ppc64le`,
-`m68k`, `s370`, `s370_xa`, `s390`, `zarch`; the host by default, under the conditions of
+Options: `-o file`, `-arch=` or `--target=` (`x86_64`, `x86_64_windows`, `x86`, `arm64`, `ppc32`, `ppc64`,
+`ppc64le`, `m68k`, `s370`, `s370_xa`, `s390`, `zarch`; the host by default, under the conditions of
 `tests/platform/host_target.h`: none on macOS and Linux s390x, whose programs cobcy has no form for, nor on another
-system, x32, AArch64 ILP32 or big-endian ELFv2 PowerPC 64), `-print-arch` (print the target's `-arch=` name and
-exit), `-mcpu=` (a CPU model of that target; without it
+system, x32, AArch64 ILP32 or big-endian ELFv2 PowerPC 64; for the mainframes also a name of architecture, system
+and linkage: `s370-mvs`, `s370xa-mvs`, `s390-mvs`, `zarch-zos` for the OS linkage of MVS and z/OS, `s370-arena`,
+`s370xa-arena`, `s390-arena`, `zarch-arena` for ANVIL's arena linkage, which the plain names keep), `-print-arch`
+(print the target's `-arch=` name and exit), `-mcpu=` (a CPU model of that target; without it
 ANVIL's default for the target, `pentium4` on `x86` as clang `-m32`), `-O0` to `-O3`, `-fixed` and `-free`
 (the source format; by default chosen per file, see MAPPING.md, "Source format"), `-I dir` (a directory COPY
 searches), `-no-main` (no `main`: the programs are only called), `-fdebugging-line` (compile the debugging

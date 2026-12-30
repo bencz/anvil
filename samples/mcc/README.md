@@ -46,7 +46,14 @@ MCC is a small C compiler sample built on ANVIL. Its main purpose in this reposi
 - **Code generation through ANVIL**:
   - MCC emits architecture-independent ANVIL source IR.
   - ANVIL verifies and optimizes that IR before invoking a selected backend.
-  - Any registered ANVIL backend can be selected with `-arch=...`.
+  - Any registered ANVIL backend can be selected with `-arch=...` (or `--target=...`). The mainframe targets
+    also take a name of architecture, system and linkage: `s370-mvs`, `s370xa-mvs`, `s390-mvs` and
+    `zarch-zos` select the OS linkage of MVS and z/OS (`ANVIL_ABI_MVS_OS`, what GCCMVS, PDPCLIB, Metal C,
+    COBOL and assembler programs call through); `s370-arena`, `s370xa-arena`, `s390-arena` and
+    `zarch-arena` ANVIL's arena linkage, the one `s370`, `s370_xa`, `s390` and `zarch` keep; `s390x-linux`
+    is `s390x`. ANVIL's doc/MAINFRAME.md states the linkages; `tests/run_tk5.py` runs `s370-mvs` code
+    under MVS 3.8. A name of at most 8 characters spells as GCCMVS spells it (uppercase, `_` as `@`);
+    strings are written in ASCII (there is no EBCDIC execution character set yet).
   - The executable stress suite currently validates the most complete runtime path available on the host.
 
 The accepted `-std=` names select implemented subsets, not full ISO/GNU
@@ -95,6 +102,14 @@ cc output.s -o program
 ./mcc -arch=x86_64 -o output.s input.c      # x86-64
 ./mcc -arch=arm64 -o output.s input.c       # ARM64 (Linux)
 ./mcc -arch=arm64_macos -o output.s input.c # ARM64 (Apple Silicon/macOS)
+
+# Mainframe targets by architecture, system and linkage (-arch= or --target=)
+./mcc --target=s370-mvs -o output.asm input.c   # S/370, the OS linkage of MVS (Assembler XF, MVS 3.8)
+./mcc --target=s370xa-mvs -o output.asm input.c # S/370-XA, the OS linkage of MVS
+./mcc --target=s390-mvs -o output.asm input.c   # S/390, the OS linkage of MVS
+./mcc --target=zarch-zos -o output.asm input.c  # z/Architecture, the OS linkage of z/OS (F4SA)
+./mcc --target=zarch-arena -o output.asm input.c # ANVIL's arena linkage, as -arch=zarch
+./mcc --target=s390x-linux -o output.s input.c  # as -arch=s390x
 
 # Add include paths
 ./mcc -Iincludes -o output.asm input.c

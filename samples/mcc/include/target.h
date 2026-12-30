@@ -74,5 +74,8 @@ const mcc_target_model_t *mcc_target_model(mcc_arch_t arch);
  * source of its layout and limits (NULL, diagnosed, when it cannot be
  * made).  The caller destroys it. */
 anvil_ctx_t *mcc_target_context(mcc_context_t *ctx);
+/* The ABI the options select: the target name's linkage, or the
+ * architecture's model. */
+anvil_abi_t mcc_target_abi(const mcc_context_t *ctx);
 
 #endif

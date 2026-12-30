@@ -327,6 +327,11 @@ const mcc_target_model_t *mcc_target_model(mcc_arch_t arch)
     }
 }
 
+anvil_abi_t mcc_target_abi(const mcc_context_t *ctx)
+{
+    return ctx->options.abi != ANVIL_ABI_DEFAULT ? ctx->options.abi : mcc_target_model(ctx->options.arch)->abi;
+}
+
 anvil_ctx_t *mcc_target_context(mcc_context_t *ctx)
 {
     anvil_arch_t arch = mcc_arch_to_anvil(ctx->options.arch);
@@ -340,7 +345,7 @@ anvil_ctx_t *mcc_target_context(mcc_context_t *ctx)
         mcc_fatal(ctx, "Failed to create the target's ANVIL context: %s", anvil_error_string(error));
         return NULL;
     }
-    anvil_abi_t abi = mcc_target_model(ctx->options.arch)->abi;
+    anvil_abi_t abi = mcc_target_abi(ctx);
     if (abi != ANVIL_ABI_DEFAULT && anvil_ctx_set_abi(target, abi) != ANVIL_OK) {
         mcc_fatal(ctx, "Failed to select the target's ABI");
         anvil_ctx_destroy(target);
