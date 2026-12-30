@@ -242,7 +242,12 @@ as the C compilers of MVS without Language Environment use it (GCCMVS with
 PDPCLIB, JCC, Metal C) and as COBOL, PL/I and assembler programs call
 through it. Its calling convention is `ANVIL_CC_MVS_OS` (the default of the
 ABI), the list holding the arguments' values, and `ANVIL_CC_MVS_OS_REF`, the
-list holding their addresses (a function type may name either).
+list holding addresses (a function type may name either). In an address
+list a pointer argument is its own entry, so the storage it addresses passes
+by reference (COBOL's `BY REFERENCE`: the callee's stores reach the
+caller); another argument's entry is the address of a copy the caller makes
+for the call (`BY CONTENT`). A front end passes a pointer by content
+through the address of a copy of it.
 
 | Rule | S/370, S/370-XA, S/390 (AMODE 24 and 31) | z/Architecture (AMODE 64) |
 |---|---|---|
@@ -250,19 +255,26 @@ list holding their addresses (a function type may name either).
 | Kept by the callee | R0 to R14 but for the result registers (callers keep nothing in R0, R1, R14 and R15 across a call); F8 to F15 where the model has 16 FPRs | the same |
 | Caller's save area | 72 bytes: back chain at 4, forward chain at 8, R14 at 12, R15 at 16, R0 to R12 from 20 | F4SA, 144 bytes: `C'F4SA'` at 4, R14 at 8, R15 at 16, R0 to R12 from 24, back chain at 128, forward chain at 136 |
 | The callee's frame | at the next available byte (NAB) the caller keeps at 76 of its frame; the callee stores the back and forward chains and its own NAB (frame + frame size) at 76 of its frame | at the NAB in the caller's F4SA forward-chain word (136); the callee marks its area F4SA, chains it back (128) and keeps its own NAB at its 136 |
-| Value list (`ANVIL_CC_MVS_OS`) | 4-byte words: an integer widened to a word, a 64-bit integer in two (high first), a double in 8 bytes at a word boundary, an aggregate copied in place (whole words); no high-order bit | 8-byte slots: an integer widened to 64 bits, a word right-justified in its slot, an aggregate copied in place |
-| Address list (`ANVIL_CC_MVS_OS_REF`) | each argument's address, the last one's high-order bit set; the callee clears it before use | 8-byte addresses, no high-order bit |
-| Results | R15 (an integer, a pointer); a 64-bit integer in R15 (high) and R0 (low); F0 (float, double); an aggregate at the address the caller passed in R0, which the callee returns in R15 | R15; F0; an aggregate as on the 31-bit forms |
+| Value list (`ANVIL_CC_MVS_OS`) | 4-byte words: an integer widened to a word, a 64-bit integer in two (high first), a double in 8 bytes at a word boundary, an aggregate by value in place: one narrower than a word at the word's end, a larger one from a word's start over as many words as it fills (its tail in the widest pieces that fit); no high-order bit | 8-byte slots: an integer widened to 64 bits, a word right-justified in its slot, an aggregate as on the 31-bit forms with 8-byte slots |
+| Address list (`ANVIL_CC_MVS_OS_REF`) | a pointer argument itself, another argument's copy's address; the last entry's high-order bit set, which the callee clears before use | 8-byte addresses, no high-order bit |
+| Results | R15 (an integer, a pointer; an integer narrower than a word extended to it, signed or unsigned as its type, and zero from a function with no result, so R15 is a return code its caller may test); a 64-bit integer in R15 (high) and R0 (low); F0 (float, double); an aggregate at the address the caller passed in R0, which the callee returns in R15 | R15, an integer extended to 64 bits; F0; an aggregate as on the 31-bit forms |
 | Variadic functions | the unnamed arguments follow in the value list; `va_list` is a pointer into it, advanced by each argument's slot | the same, 8-byte slots |
 | Dynamic allocation | at the frame's NAB, which then moves past it (so a later call's frame lies beyond it) | the same |
 
 Floating point follows the CPU model (HFP on S/370 and S/370-XA, HFP or BFP on
-S/390 G5 and z/Architecture). A 64-bit multiplication is inline; 64-bit
+S/390 G5 and z/Architecture). An HFP constant, in an instruction's literal
+or in data, takes the value rounded to HFP (`anvil_fp_hfp_bits`); one HFP
+cannot hold (an infinity, a NaN, a magnitude above about 7.2e75) is the largest
+magnitude of its sign (`systemz_hfp_constant_bits`), and one below the
+smallest, about 5.4e-79, is zero. A 64-bit multiplication is inline; 64-bit
 division, variable shifts and conversions call the libgcc-named helpers as
 under the arena, so their run-time library must supply them in this linkage
-(PDPCLIB has none: GCCMVS compiles no `long long`). A definition under
-`ANVIL_CC_MVS_OS_REF` cannot be variadic (its list holds no type to walk
-by).
+(PDPCLIB has none: GCCMVS compiles no `long long`). Block memory
+operations are performed inline, as under the arena ("Block memory
+operations"), so the linkage's code calls no C library routine of its own
+accord. A definition under `ANVIL_CC_MVS_OS_REF` cannot be variadic (its
+list holds no type to walk by), and neither list takes a vector argument or
+result (the error names the linkage).
 
 The contract, from these sources:
 
@@ -326,10 +338,16 @@ and changes these facts (`systemz_xf_syntax`, `hlasm_names.c`):
 
 - Symbols have at most 8 characters of `A` to `Z`, `0` to `9`, `$`, `#` and
   `@`. A source name spells as under HLASM ("Names", below) with `_` written
-  `@` (GCCMVS's spelling of a name of at most 8 characters); there is no
-  `ALIAS`, so a renamed symbol's `ENTRY` or `EXTRN` carries the source name
-  as a remark. Two source names of the module that spell alike are an error
-  (`systemz_xf_names_distinct`).
+  `@` (GCCMVS's spelling of a name of at most 8 characters) and `$` in place
+  of the `@` that marks a renamed one, so a plain name, which holds no `$`,
+  never spells as a renamed one (`many_pairs` is `MAN$SMUI`, `man_smui`
+  `MAN@SMUI`), and local labels start with `#`. There is no `ALIAS`, so a
+  renamed symbol's `ENTRY` or `EXTRN` carries the source name as a remark.
+  Two renamed symbols can still meet when their hashes do in the characters
+  left after the prefix: the module's functions and globals are checked
+  (`systemz_xf_names_distinct`, an error naming both), and two modules
+  meeting so are not (the linkage editor binds the names alike), as under
+  HLASM.
 - Local labels are numbered: `#`, three base-36 digits of the function's
   ordinal in the module and four of the label's, each followed by its HLASM
   text as a remark (`systemz_local_label`, `short_local_labels`).
@@ -337,8 +355,8 @@ and changes these facts (`systemz_xf_syntax`, `hlasm_names.c`):
   `NULL`).
 - An `F` literal lies in the signed range (`=F'-2147483648'`, where HLASM
   takes the unsigned spelling too: `xf_literal_operand`).
-- The rounding loads are spelled `LRER` and `LRDR` (HLASM also knows them as
-  `LEDR` and `LDXR`: `xf_instruction`).
+- The rounding of a long value to short is spelled `LRER` (HLASM also knows
+  it as `LEDR`: `xf_instruction`).
 
 An SI operand is `D(B)` on every form (`TM`): HLASM also takes no index there.
 Assembler XF limits a module to 399 external symbols (`ENTRY` and `EXTRN`
@@ -409,7 +427,7 @@ together; renaming the existing layout would be incorrect. See [IBM: If starting
 
 Further open items found during source review:
 
-- FPRs: under MVS every CALL clobbers all FPRs (the MVS linkage saves none), and the
+- FPRs: under the arena every CALL clobbers all FPRs (the arena saves none; the OS linkage keeps F8 to F15), and the
   pools depend on the CPU model: S/370 allocates F2 with F4/F6 as spill
   scratch; BFP-capable models allocate F1-F13 with F14/F15 as scratch. z/OS
   normally treats FPR8-FPR15 as nonvolatile; language options can affect the
@@ -417,8 +435,9 @@ Further open items found during source review:
 - Emitted memory operands and shift counts never use R0 as a base register
   (base-field zero means no base; see [IBM's register-zero addressing rules](https://www.ibm.com/docs/en/hla-and-tf/1.6.0?topic=instruction-using-general-register-zero)):
   parameter addresses go through R14, or the argument's own register when
-  its reader reads it in place (never R0), dynamic allocation through R1. This is
-  checked by assembly substring tests only; execution tests are still missing.
+  its reader reads it in place (never R0), dynamic allocation through R1. The
+  S/370 form runs under MVS 3.8 (`tests/run_tk5.py`, "Validation boundary");
+  the other forms are checked by assembly substring tests only.
 - Base register: with the relative-and-immediate facility (S/390 G1 and later,
   APAR PN91458; `ANVIL_FEATURE_ZARCH_IMMREL`) R12 addresses the function's literal pool
   (`LARL R12,name#LIT` on z/Architecture; on S/390 a `BRAS` over an `AL4`
@@ -444,8 +463,9 @@ Further open items found during source review:
   itself must stay within its base's 4 KB; a function whose pool would not is
   refused with an error naming the pool.
 - Names: one deterministic mapping for every module. A lowercase name of at
-  most 8 characters is uppercased, but for a register equate's (`r0`-`r15`,
-  `f0`-`f15`: every module equates `R0`-`R15` and `F0`-`F15`); any other name
+  most 8 characters is uppercased, but for a register equate's (`r0` to
+  `r15`, `f0` to `f15`, `v0` to `v31`: every module equates `R0` to `R15`,
+  `F0` to `F15` and `V0` to `V31`); any other name
   keeps up to three leading
   characters, then `@` and a hash (8 characters in all, as OBJ externals
   require). `ENTRY`/`EXTRN` of a renamed symbol add `ALIAS C'source-name'`
@@ -456,7 +476,12 @@ Further open items found during source review:
   ANVIL's modules, and printed nowhere else in the source (the characters it
   keeps skip the bytes of such characters: `f\303\251e` keeps `FE`). Internal labels use `#`
   (`NAME#B3`, `NAME#LIT`), which no mapped name contains: the HLASM syntax's
-  local prefix (`systemz_local_label`).
+  local prefix (`systemz_local_label`). The module's control section takes
+  the module's name, or, when one of its symbols has that name too (a
+  section and a label cannot share a name), the name with `.section`, which
+  spells as a renamed name (`systemz_section_source`). A string constant's
+  storage is labelled `#` and six hexadecimal digits (`#000000`), which no
+  source name and no function's internal label spells.
 - Calls: on the 31-bit forms a call loads its target from an address
   constant, `=V(NAME)` for a symbol of another module or an external
   function, `=A(NAME)` for an internal function of the module (the linkage
@@ -465,7 +490,8 @@ Further open items found during source review:
 - External relocations and the character encoding: Assembler XF and the MVS
   3.8 linkage editor take the S/370 form's ("Validation boundary"); IBM
   HLASM and the z/OS binder are not part of the test suite. The strings are
-  the bytes of the source (ASCII from MCC), not EBCDIC.
+  the bytes the front end gives: MCC writes them in IBM-1047 on these
+  targets (its `-fexec-charset`), cobcy in ASCII (R453).
 - The arena's 64-bit terminal-bit parameter-list convention, aggregate
   arguments and register returns are ANVIL's own: code that calls or is
   called by other compilers' code takes the OS linkage.
@@ -875,7 +901,7 @@ routines.
 ## Block memory operations
 
 Copies, moves, fills and compares (doc/IR.md, "Block Memory Operations") are
-performed inline on every model in the HLASM forms: the backend's
+performed inline on every model in the HLASM forms, under both MVS linkages: the backend's
 `mem_lowering` hook (`anvil_systemz_backend_mem_lowering`) answers the shared
 expansion whatever routine the module registers, so an HLASM program calls
 none.  The Linux s390x form, linked with the C library, answers as the other
@@ -944,9 +970,25 @@ into it and into PDPCLIB (value lists, `char` and `short` arguments,
 doubles and floats, aggregate results and arguments, variadic calls,
 64-bit integers, dynamic allocation, recursion: the driver prints each
 result); `tests/tk5/os_main.c`, an MCC `main` linked with PDPCLIB alone,
-returns its checks' result as the step's condition code. The MCC execution
-corpus does not run there: its programs print, and MCC writes strings in
-ASCII where PDPCLIB reads EBCDIC. MVS 3.8 has neither 31-bit nor 64-bit
+prints its checks through PDPCLIB (MCC writes its strings and character
+constants in IBM-1047, as PDPCLIB reads them), every line compared. `exec`
+runs the MCC execution corpus there against clang's build for 32-bit
+PowerPC Linux (ILP32, unsigned `char`, big-endian): of its 276 programs, 161
+print the same lines and return the same code at `-O2`, 160 at `-O0`
+(measured 2026-12-30). What keeps the others apart is the environment more
+than the code: PDPCLIB's `printf` has no C99 length modifiers (53 programs
+print `%llu` and its kin), its library has neither the libgcc-named helpers
+ANVIL calls for 64-bit division, shifts and conversions nor the C99 math and
+`<fenv.h>` functions (36 do not link, R447), PDPCLIB's start-up leaves the
+HFP significance mask on, so an HFP sum of zero interrupts (S0CF, 5
+programs; R271), HFP has no infinity (S0CC, 2), a deep recursion passes
+PDPCLIB's stack (S0C4, 1; 2 at `-O0`), printed values follow the character
+codes or HFP's precision (11, among them `|`, which Hercules' default table
+prints as another character), standard error is printed among standard
+output (1), and MCC refuses 4 alignments above
+the target's 8 bytes, a function whose literal pool passes S/370's one base
+register (Z4) and `string_encodings_c11`, whose euro sign IBM-1047 lacks.
+MVS 3.8 has neither 31-bit nor 64-bit
 addressing: the S/370-XA, S/390 and z/Architecture HLASM forms are checked
 by unit tests and by reading their output, and nothing here assembles with
 IBM HLASM or binds with the z/OS binder. QEMU's Linux s390x user mode

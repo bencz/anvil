@@ -121,3 +121,20 @@ int recurse(int n)
 {
     return depth(n);
 }
+
+/* R15 is a return code: a narrow result extended to the word, zero from a
+ * function with no result (the driver reads the register whole). */
+signed char lowchar(int value)
+{
+    return (signed char)value;
+}
+
+unsigned short lowhalf(int value)
+{
+    return (unsigned short)value;
+}
+
+void nothing(int *where)
+{
+    *where = 9;
+}

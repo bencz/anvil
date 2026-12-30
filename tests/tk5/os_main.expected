@@ -1,0 +1,18 @@
+MCC qsort -2012 OK
+MCC malloc 235 OK
+MCC strlen 7 OK
+MCC labs 123456 OK
+MCC record 230 OK
+MCC factorial 1 OK
+MCC varargs 15 OK
+MCC sprintf 1 OK
+MCC atoi -1234 OK
+MCC toupper 1 OK
+MCC isdigit 1 OK
+MCC isalpha 8 OK
+MCC strchr 4 OK
+MCC newline 1 OK
+MCC hexescape 1 OK
+MCC utf8 1 OK
+MCC text Hello, MVS: [brackets] {braces} ~tilde ^caret #! ok
+MCC failures 0

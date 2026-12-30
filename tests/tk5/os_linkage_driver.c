@@ -15,6 +15,9 @@ int callback(int a);
 int halves(int high, int low);
 int dynamic(int n);
 int recurse(int n);
+int lowchar(int value);         /* declared int: the driver reads R15 whole */
+int lowhalf(int value);
+int nothing(int *where);
 
 int dmul(int a, int b)
 {
@@ -63,6 +66,11 @@ int main(void)
     check("halves", halves(3, 0x4000), 6 * 1000 + 0x8000);
     check("dynamic", dynamic(10), 5500 + 20);
     check("recurse", recurse(500), 500);
+    check("lowchar", lowchar(0x1FF), -1);
+    check("lowhalf", lowhalf(0x18000), 0x8000);
+    i = 0;
+    p.x = nothing(&i);
+    check("nothing", p.x * 10 + i, 9);
     printf("ANVIL failures %d\n", failures);
     return failures;
 }

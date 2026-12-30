@@ -44,10 +44,10 @@ descriptors and backend vtables, never in the passes. The
 |--------------|------|------------|-------|-----------|-----|--------|
 | x86 | 32 | Little | Down | IEEE 754 | System V / Darwin / Windows | GAS |
 | x86-64 | 64 | Little | Down | IEEE 754 | System V / Darwin / Windows x64 | GAS |
-| S/370 | 24 | Big | Up | HFP | MVS | HLASM |
-| S/370-XA | 31 | Big | Up | HFP | MVS | HLASM |
-| S/390 | 31 | Big | Up | HFP | MVS | HLASM |
-| z/Architecture | 64 | Big | Up | HFP+IEEE | MVS | HLASM |
+| S/370 | 24 | Big | Up | HFP | MVS arena / MVS OS linkage | Assembler XF (HLASM subset) |
+| S/370-XA | 31 | Big | Up | HFP | MVS arena / MVS OS linkage | HLASM |
+| S/390 | 31 | Big | Up | HFP | MVS arena / MVS OS linkage | HLASM |
+| z/Architecture | 64 | Big | Up | HFP+IEEE | MVS arena / MVS OS linkage (F4SA) | HLASM |
 | z/Architecture (Linux s390x) | 64 | Big | Down | IEEE 754 | System V (s390x ELF) | GAS |
 | PowerPC 32 | 32 | Big | Down | IEEE 754 | System V | GAS |
 | PowerPC 64 | 64 | Big | Down | IEEE 754 | ELFv1 | GAS |
@@ -66,8 +66,11 @@ descriptors and backend vtables, never in the passes. The
 - **System V**: the standard Unix/Linux ABI (on z/Architecture: the s390x
   ELF ABI, selected with `anvil_ctx_set_abi(ctx, ANVIL_ABI_SYSV)`).
 - **Darwin**: the macOS ABI (underscore prefix, Mach-O).
-- **MVS**: ANVIL's MVS-oriented arena linkage; native interoperability is
-  incomplete (see [SystemZ notes](#systemz-family-notes)).
+- **MVS** (the default): ANVIL's arena linkage, for calls among ANVIL code.
+- **MVS OS linkage** (`ANVIL_ABI_MVS_OS`): the standard linkage of MVS and
+  z/OS (save areas chained through R13, R1's parameter list), which GCCMVS,
+  PDPCLIB, JCC, Metal C, COBOL and PL/I code call and are called through
+  (see [SystemZ notes](#systemz-family-notes)); XPLINK is not supported.
 
 ## Building
 
@@ -252,8 +255,8 @@ call.
 |--------------|------------|-------------|
 | x86 | CDECL (default), STDCALL, FASTCALL | Parameters on the stack, caller cleanup; FASTCALL passes two integers in ECX/EDX |
 | x86-64 | System V / Windows x64 | RDI, RSI, RDX, RCX, R8, R9 / RCX, RDX, R8, R9 + shadow space |
-| S/370, S/390 | ANVIL MVS-oriented arena | R1 points to the parameter list |
-| z/Architecture | ANVIL arena-64 | R1 points to the parameter list (64-bit) |
+| S/370, S/390 | ANVIL MVS arena (default) / MVS OS linkage | R1 points to the parameter list; the OS linkage's is a list of values (`ANVIL_CC_MVS_OS`) or of addresses (`ANVIL_CC_MVS_OS_REF`) |
+| z/Architecture | ANVIL arena-64 (default) / MVS OS linkage (F4SA) | R1 points to the parameter list (64-bit) |
 | z/Architecture (Linux) | s390x ELF | r2-r6 and f0/f2/f4/f6 for arguments, r2/f0 for the result, 160-byte register save area |
 | PPC32 | System V | r3-r10 for arguments, r3 for the result |
 | PPC64 BE | ELFv1 | r3-r10, function descriptors |
@@ -561,11 +564,18 @@ follow the CPU model's facilities: relative branches and immediates, extended
 immediates, compare and branch, load and store on condition, IEEE floating
 point and 64-bit registers.
 
-These backends have real MIR lowering, allocation and text emission. The MVS
-linkage assumes caller-owned arena storage. It is not certified against
-native z/OS, Language Environment or GCCMVS, and its 144-byte layout is not
-the IBM F4SA layout. HLASM output cannot run here, so its correctness rests
-on unit tests and review. z/Architecture under `ANVIL_ABI_SYSV` prints the
+These backends have real MIR lowering, allocation and text emission. The
+default MVS linkage (the arena) assumes caller-owned arena storage and calls
+ANVIL code alone; its 144-byte 64-bit layout is not the IBM F4SA layout.
+`ANVIL_ABI_MVS_OS` selects the standard OS linkage instead (the 72-byte save
+area at the caller's next available byte, the F4SA on z/Architecture). The
+S/370 form prints for Assembler XF and runs under MVS 3.8 (TK5 on Hercules,
+`tests/run_tk5.py`): the bench/ir kernels and the MCC corpus assemble there,
+OS-linkage code runs with GCCMVS's code and PDPCLIB, and 161 of the 276 MCC
+execution programs print what clang's build prints (MCC writes IBM-1047
+there). The S/370-XA, S/390
+and z/Architecture HLASM output cannot run here, so its correctness rests on
+unit tests and review. z/Architecture under `ANVIL_ABI_SYSV` prints the
 Linux s390x form (ELF ABI, GNU assembler), which runs under qemu-user: the
 kernels of `bench/ir` and the MCC corpus are compared with clang there.
 [Implementation notes and IBM manual

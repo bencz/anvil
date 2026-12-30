@@ -10,4 +10,7 @@ ANVIL callback 5631 OK
 ANVIL halves 38768 OK
 ANVIL dynamic 5520 OK
 ANVIL recurse 500 OK
+ANVIL lowchar -1 OK
+ANVIL lowhalf 32768 OK
+ANVIL nothing 9 OK
 ANVIL failures 0

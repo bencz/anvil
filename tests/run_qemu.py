@@ -117,6 +117,11 @@ def mcc_command(mcc, arch, standard, level, sources, assembly, flags=()):
     return [mcc, "-arch=" + arch, "-std=" + standard, "-O" + level, "-I" + str(ROOT / "samples/mcc/includes"), *flags, *sources, "-o", assembly]
 
 
+def exec_standard(stem):
+    """The -std= of a test of samples/mcc/tests/exec, from its name (the rule of run_exec_tests.sh: the first mark found)."""
+    return next((std for mark, std in (("_c89", "c89"), ("_c11", "c11"), ("_c23", "c23"), ("_gnu", "gnu99")) if mark in stem), "c99")
+
+
 def qemu_command(qemu, sysroot, cpu=""):
     """The QEMU user-mode prefix that runs a program of the sysroot's target."""
     return [qemu, "-L", sysroot] + (["-cpu", cpu] if cpu else [])
@@ -309,10 +314,7 @@ def main():
 
     if args.corpus:
         for source in sorted((ROOT / "samples/mcc/tests/exec").glob("*.c")):
-            standard = next((value for value in ("c89", "c11", "c23") if "_" + value in source.stem), "c99")
-            if "_gnu" in source.stem:
-                standard = "gnu99"
-            compare(source.stem, [source], standard)
+            compare(source.stem, [source], exec_standard(source.stem))
         # Linkage across the units of one compilation (samples/mcc/tests/run_multi_file_linkage.sh).
         units = ROOT / "samples/mcc/tests/multi_file_linkage"
         compare("multi_file_linkage", [units / (unit + ".c") for unit in ("first", "second", "third")], "c99")

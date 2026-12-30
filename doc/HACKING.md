@@ -631,10 +631,12 @@ program's return code is its step's condition code:
 ```sh
 python3 tests/run_tk5.py --tk5 DIR --start asm build/s370/*.s
 samples/mcc/mcc --target=s370-mvs -std=c99 -O2 -I samples/mcc/includes -o os_linkage.s tests/tk5/os_linkage.c
-python3 tests/run_tk5.py --tk5 DIR run --driver tests/tk5/os_linkage_driver.c \
+python3 tests/run_tk5.py --tk5 DIR --start run --driver tests/tk5/os_linkage_driver.c \
     --expect tests/tk5/os_linkage.expected os_linkage.s
 samples/mcc/mcc --target=s370-mvs -std=c99 -O2 -I samples/mcc/includes -o os_main.s tests/tk5/os_main.c
-python3 tests/run_tk5.py --tk5 DIR run --expect-rc 0 os_main.s
+python3 tests/run_tk5.py --tk5 DIR --start run --expect tests/tk5/os_main.expected os_main.s
+python3 tests/run_tk5.py --tk5 DIR --start exec --mcc-flags=-O2 \
+    --ppc32-sysroot ~/.local/share/cross-sysroots/ppc32/usr/powerpc-linux-gnu samples/mcc/tests/exec/*.c
 ```
 
 `asm` reports each file whose assembly does not end at return code 0
@@ -642,14 +644,23 @@ python3 tests/run_tk5.py --tk5 DIR run --expect-rc 0 os_main.s
 the statements Assembler XF rejects). `run` compiles a C driver with GCCMVS
 (`--driver`), assembles the files, links them with a stub that references
 PDPCLIB's start-up `@@CRT0` (which obtains the stack and calls `MAIN`), runs the
-program and checks its return code and, with `--expect`, that the job's output
-holds the file's lines in order. DIR is a copy of TK5: the jobs write its spool
-and printer files. `--start` starts Hercules on DIR (it refuses while any
-Hercules process runs) and shuts MVS and that Hercules down at the end; without
-it TK5 must already be running. TK5's Linux Hercules needs its binaries to be
-executable and the host's `libbz2.so.1.0`. Only S/370 runs there: MVS 3.8 has
-neither 31-bit nor 64-bit addressing, and the MCC execution corpus prints in
-ASCII where PDPCLIB reads EBCDIC (doc/MAINFRAME.md, "Validation boundary").
+program and checks its return code and, with `--expect`, that each line of the
+file is a whole line of the program's output, in order (what the job prints
+between the linkage editor's listing and the mark a last step prints).
+`exec` compiles each C program with MCC (`--target=s370-mvs`, `--mcc-flags`),
+runs it under MVS and compares its output lines (standard output, then
+standard error) and return code (its low 8 bits) with clang's build of it: by default on the host (`-m32 -funsigned-char`), with
+`--ppc32-sysroot` as 32-bit PowerPC Linux under qemu-user (ILP32, unsigned
+`char` and big-endian, as S/370). It prints PASS, FAIL with the reason (MCC's
+error, the names the link leaves unresolved, an abend, the first differing
+line) or SKIP for each. MCC writes strings and character constants in
+IBM-1047 there, as PDPCLIB reads them (`-fexec-charset`). DIR is a copy of
+TK5, which one harness uses at a time: the jobs write its spool and printer
+files. `--start` starts Hercules on DIR (it refuses while any Hercules process
+runs) and shuts MVS and that Hercules down at the end; without it TK5 must
+already be running. TK5's Linux Hercules needs its binaries to be executable
+and the host's `libbz2.so.1.0`. Only S/370 runs there: MVS 3.8 has neither
+31-bit nor 64-bit addressing (doc/MAINFRAME.md, "Validation boundary").
 
 ### Debugging Backend Issues
 
@@ -803,7 +814,7 @@ emit("LM R14,R12,12(R13)");  // Overwrites return value in R15!
 
 // CORRECT: Restore R14 and R0-R12 separately
 emit("L R14,12(,R13)");      // Restore return address only
-emit("LM R0,R12,20(,R13)");  // Restore R0-R12, skip R14 and R15
+emit("LM R0,R12,20(R13)");   // Restore R0-R12, skip R14 and R15
 
 // z/Architecture: the save area's layout belongs to the linkage
 emit("STMG R14,R12,24(R13)");  // ANVIL's arena (ANVIL_ABI_MVS): R14 at 24

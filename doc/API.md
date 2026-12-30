@@ -2479,7 +2479,8 @@ typedef enum {
     ANVIL_ABI_DARWIN,       // Darwin/macOS (Mach-O, underscore prefix)
     ANVIL_ABI_WIN64,        // Windows x64 ABI
     ANVIL_ABI_MVS,          // IBM MVS and z/OS: ANVIL's arena linkage
-    ANVIL_ABI_MVS_OS        // IBM MVS and z/OS: the standard OS linkage
+    ANVIL_ABI_MVS_OS,       // IBM MVS and z/OS: the standard OS linkage
+    ANVIL_ABI_COUNT         // the number of values, for range checks
 } anvil_abi_t;
 ```
 
@@ -2504,9 +2505,10 @@ typedef enum {
     ANVIL_CC_FASTCALL,      // Fastcall
     ANVIL_CC_SYSV,          // System V AMD64 ABI
     ANVIL_CC_WIN64,         // Windows x64
-    ANVIL_CC_MVS,           // MVS linkage (mainframe)
-    ANVIL_CC_MVS_OS,        // OS linkage: R1 addresses the arguments' values
-    ANVIL_CC_MVS_OS_REF     // OS linkage: R1 addresses the arguments' addresses, the last flagged
+    ANVIL_CC_MVS,           // MVS linkage (mainframe): the arena's; under ANVIL_ABI_MVS_OS, ANVIL_CC_MVS_OS
+    ANVIL_CC_MVS_OS,        // OS linkage: a list of the arguments' values
+    ANVIL_CC_MVS_OS_REF,    // OS linkage: a list of addresses, the last flagged
+    ANVIL_CC_COUNT          // the number of values, for range checks
 } anvil_cc_t;
 ```
 
@@ -2516,10 +2518,14 @@ values: x86 supports cdecl/stdcall/fastcall, x86-64 selects SysV or Win64 from
 the target ABI, ARM/PPC use their SysV ABI class, and the mainframes use MVS
 (z/Architecture under `ANVIL_ABI_SYSV`: SysV, the s390x ELF ABI). Under
 `ANVIL_ABI_MVS_OS` the default is `ANVIL_CC_MVS_OS` (a list of values, as C
-compilers pass), and a function type may take `ANVIL_CC_MVS_OS_REF` (a list
+compilers pass; `ANVIL_CC_MVS` names it too), and a function type may take `ANVIL_CC_MVS_OS_REF` (a list
 of addresses, the last one's high-order bit set in AMODE 24 and 31, as
-`CALL ...,VL`, COBOL and PL/I pass); a definition of that convention cannot
-be variadic.
+`CALL ...,VL`, COBOL and PL/I pass): a pointer argument is its own entry
+(the storage it addresses passed by reference), another argument's entry
+the address of a copy made for the call (by content). A definition of that
+convention cannot be variadic. An integer result is extended to a register
+and a function with no result returns zero, so the result register is a
+return code (doc/MAINFRAME.md, "The OS linkage of MVS and z/OS").
 
 ### anvil_syntax_t
 

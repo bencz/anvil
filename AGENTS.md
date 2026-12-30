@@ -147,7 +147,8 @@ so rebuild it (`make -C samples/mcc`) after a library change, and never rebuild 
   `--sysroot` such as `~/.local/share/cross-sysroots/m68k/usr/m68k-linux-gnu`), and its kernels through
   `bench/ir/run.sh --arch=m68k --cpu=...` against GCC for each model. The S/370 HLASM form runs under MVS 3.8 (TK5 on
   Hercules, a copy of its directory) through `tests/run_tk5.py --tk5 DIR` (doc/HACKING.md, "Testing"): assemble its
-  output with Assembler XF (`asm`), and run the OS linkage programs of `tests/tk5` (`run`). The other HLASM targets
-  cannot run here: their changes are checked by unit tests and by reading the emitted code.
+  output with Assembler XF (`asm`), run the OS linkage programs of `tests/tk5` (`run`) and the MCC execution corpus
+  against clang's output (`exec`). The other HLASM targets cannot run here: their changes are checked by unit tests
+  and by reading the emitted code.
 - Optimizer, MachineIR and printer changes: csmith differential fuzzing and sanitizers (doc/HACKING.md, "Testing").
 - For documentation-only changes, check facts, links, line length and the diff; avoid unrelated suites.
