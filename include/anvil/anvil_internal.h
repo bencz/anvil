@@ -1154,6 +1154,21 @@ static inline unsigned anvil_decimal_operand_bytes(anvil_decimal_operand_t opera
 {
     return (unsigned)anvil_decimal_storage_bytes(operand.encoding, operand.precision);
 }
+static inline unsigned anvil_decimal_larger(unsigned a, unsigned b)
+{
+    return a > b ? a : b;
+}
+/* The digits of `operand` aligned to `scale` (not below its own): zeros appended for the scale's digits. */
+static inline unsigned anvil_decimal_aligned_digits(anvil_decimal_operand_t operand, unsigned scale)
+{
+    return operand.precision + scale - operand.scale;
+}
+/* A comparison of operands[0] with operands[1]: both aligned to the larger scale within `digits`. */
+static inline bool anvil_decimal_compare_fits(const anvil_decimal_operand_t *operands, unsigned digits)
+{
+    unsigned scale = anvil_decimal_larger(operands[0].scale, operands[1].scale);
+    return anvil_decimal_aligned_digits(operands[0], scale) <= digits && anvil_decimal_aligned_digits(operands[1], scale) <= digits;
+}
 /* The operands' types of `call`, a call of `routine` (its arguments each operand's address and descriptor, then
  * the integer of from_int); false when a descriptor is not a constant. */
 bool anvil_decimal_call_operands(const anvil_instr_t *call, anvil_decimal_routine_t routine, anvil_decimal_operand_t *operands);

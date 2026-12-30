@@ -87,10 +87,11 @@ typedef struct {
  * besides them (the value's or the result's conversion). */
 enum { WIDE_PER_SLICE = 5, WIDE_EXTRA = 1 };
 
-/* The instructions a block operation makes per slice (a copy: the other
- * pointer's byte view, offset and typed address, the load and the store; a
- * fill: the byte extended, replicated, converted, and the store). */
-enum { BLOCK_PER_SLICE = 5 };
+/* The instructions a block operation makes per slice, a copy's being the
+ * most: the other pointer's address (anvil_opt_offset_address), the load
+ * and the store (a fill: the byte extended, replicated, converted, and the
+ * store). */
+enum { BLOCK_PER_SLICE = ANVIL_OPT_OFFSET_ADDRESS_INSTRS + 2 };
 
 static bool address_offset(const anvil_instr_t *instr, size_t base, size_t *offset)
 {

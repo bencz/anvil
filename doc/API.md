@@ -3174,10 +3174,11 @@ typedef struct anvil_backend_ops {
     // ...
     unsigned (*register_count)(anvil_backend_t *be, anvil_register_file_t file); // optional
     anvil_cpu_model_t (*default_cpu)(anvil_backend_t *be); // optional
+    anvil_mem_lowering_t (*mem_lowering)(anvil_backend_t *be, const anvil_mem_request_t *request); // optional
+    anvil_decimal_lowering_t (*decimal_lowering)(anvil_backend_t *be, const anvil_decimal_request_t *request); // required
     unsigned (*division_cost)(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type); // optional
     size_t (*aggregate_register_parts)(anvil_backend_t *be, anvil_cc_t cc, anvil_type_t *type, bool is_return,
                                        anvil_abi_part_t parts[ANVIL_ABI_MAX_PARTS]); // optional
-    anvil_decimal_lowering_t (*decimal_lowering)(anvil_backend_t *be, const anvil_decimal_request_t *request); // required
 } anvil_backend_ops_t;
 ```
 
@@ -3196,11 +3197,7 @@ typedef struct anvil_backend_ops {
 | `codegen_module` | Generate assembly for entire module |
 | `codegen_func` | Generate assembly for single function |
 | `get_arch_info` | Return architecture information (`anvil_backend_arch_info`: the core table's entry) |
-| `vector_operation_cost` | Cost of a lane operation of a vector type (or a scalar one, in the scalar shape) on the CPU; 0: not available |
-| `preferred_vector_bytes` | The widest vector of a lane type the vectorizers form on the CPU (NULL or 0: none); see `anvil_vector_preferred_bytes` |
 | `widest_vector_bytes` | Optional: the widest vector of a lane type the CPU runs, which a width limit the user sets may reach past the tuning (NULL: `preferred_vector_bytes`) |
-| `register_count` | Optional: the CPU's general or vector registers (NULL: `num_gpr`/`num_fpr`) |
-| `default_cpu` | Optional: the CPU model the current ABI's platform assumes when the client names none (NULL or `ANVIL_CPU_GENERIC`: `anvil_arch_default_cpu`) |
 | `aggregate_register_parts` | Optional: the parts (`anvil_abi_part_t`: offset, size, floating or general register; at most `ANVIL_ABI_MAX_PARTS`, in order, covering the object) in which a BYVAL argument or SRET result of `type` under convention `cc` moves between memory and registers, each one load or store; 0 when the ABI moves it another way. Code generation preparation then copies such aggregates part by part at calls and function boundaries (doc/OPTIMIZATION.md, "Codegen Preparation") |
 | `priv` | Private backend data |
 | `classify_abi_value` | How the ABI passes or returns a `type` other than an integer, floating-point or pointer one (`anvil_abi_value_plan_t`: registers, memory, pieces; NULL: refused) |
@@ -3219,12 +3216,52 @@ typedef struct anvil_backend_ops {
 | `indexed_displacement` | Whether base + scaled index + displacement is one load or store on the current CPU (NULL: no such form) |
 | `shift_subtract_multiplies` | Whether `x * (2^k - 1)` runs sooner as `(x << k) - x` on the current CPU (NULL: never) |
 | `select_spreads_constant_adds` | Whether `x + (c ? k1 : k2)` costs no more as `c ? x + k1 : x + k2` (NULL: never) |
+| `select_branchless` | Whether, on the current CPU, the code generator prints the select a query describes without a branch (a conditional move or select), the rule its printer applies: a capability, no price (NULL: every integer and FP select is branchless; `ANVIL_SELECT_OTHER` never is) |
 | `compare_immediate` | Whether a compare of `bits`-wide integers holds `value` in the instruction (NULL: never) |
+| `operation_immediate` | Whether, on the current CPU, an add, sub, mul, and, or or xor of two `bits`-wide integers takes `value` as its second operand without building it in a register (NULL: never) |
 | `max_stack_alignment` | The largest alignment of a stack object for the current ABI (NULL: the types' natural ones) |
 | `max_global_alignment` | The largest alignment of a global object the object format places (NULL: the types' natural ones) |
 | `register_count` | How many general (or vector) registers the current CPU gives code to work in, for passes weighing register pressure (NULL: `num_gpr`/`num_fpr`) |
 | `default_cpu` | The CPU model the current ABI's platform assumes when the client names none (NULL or `ANVIL_CPU_GENERIC`: `anvil_arch_default_cpu`) |
-| `division_cost` | The price of one integer division or remainder at most a register wide, on the scale of `vector_operation_cost`'s scalar rows (NULL or 0: not known); a wider one, a run-time routine, takes a fixed price |
+| `mem_lowering` | Optional: how a block memory operation is performed: the shared expansion, the module's routine, or natively by the backend (NULL: `anvil_mem_default_lowering`; doc/IR.md, "Block Memory Operations") |
 | `decimal_lowering` | Required: how a decimal operation that the integer expansion takes (a sum, difference, move or comparison of packed fields of 8 bytes at most, doc/BACKENDS.md "Decimal arithmetic") is performed: `ANVIL_DECIMAL_LOWER_INTEGERS`, loads, integer arithmetic and stores from `ANVIL_OPT_BASIC`, or `ANVIL_DECIMAL_LOWER_CALL`, the call the backend lowers as it does every other decimal call. The request (`anvil_decimal_request_t`) names the routine (`anvil_decimal_routine_t`) and its `count` operands (`anvil_decimal_operand_t`: precision, scale, encoding, signedness; the receiver first) |
+| `division_cost` | The price of one integer division or remainder at most a register wide, on the scale of `vector_operation_cost`'s scalar rows (NULL or 0: not known); a wider one, a run-time routine, takes a fixed price |
 
 **Note:** The `reset` function is called by `anvil_ctx_destroy()` before destroying modules. This ensures that any cached pointers to `anvil_value_t` in backend data structures (like stack slots or string tables) are cleared before the IR values are freed.
+
+### Decimal lowering types
+
+The types of the `decimal_lowering` hook, in `include/anvil/anvil.h`:
+
+```c
+typedef enum {
+    ANVIL_DECIMAL_ADD, ANVIL_DECIMAL_SUB, ANVIL_DECIMAL_MUL, ANVIL_DECIMAL_DIV,
+    ANVIL_DECIMAL_MOVE, ANVIL_DECIMAL_COMPARE, ANVIL_DECIMAL_TO_INT, ANVIL_DECIMAL_FROM_INT,
+    ANVIL_DECIMAL_ROUTINES
+} anvil_decimal_routine_t;
+
+typedef struct {
+    unsigned precision;
+    unsigned scale;
+    anvil_decimal_encoding_t encoding;
+    bool is_signed;
+} anvil_decimal_operand_t;
+
+typedef enum { ANVIL_DECIMAL_LOWER_CALL, ANVIL_DECIMAL_LOWER_INTEGERS } anvil_decimal_lowering_t;
+
+enum { ANVIL_DECIMAL_MAX_OPERANDS = 3 };
+
+typedef struct {
+    anvil_decimal_routine_t routine;
+    unsigned count;
+    anvil_decimal_operand_t operands[ANVIL_DECIMAL_MAX_OPERANDS];
+} anvil_decimal_request_t;
+```
+
+| Type | Description |
+|------|-------------|
+| `anvil_decimal_routine_t` | The decimal operations (`anvil_build_decimal_*`), each a call of its run-time routine (`__anvil_decimal_add` ...; doc/IR.md, "Decimal Arithmetic"); `ANVIL_DECIMAL_ROUTINES` counts them |
+| `anvil_decimal_operand_t` | An operand's decimal type: its digits, the digits after the point, the encoding (packed, IBM zoned, ASCII zoned) and whether it is signed |
+| `anvil_decimal_lowering_t` | The hook's answer: `ANVIL_DECIMAL_LOWER_CALL` leaves the call (the run-time routine, or the backend's own decimal instructions in its place); `ANVIL_DECIMAL_LOWER_INTEGERS` expands it into loads of the operands, integer arithmetic on their digits and stores of the receiver |
+| `ANVIL_DECIMAL_MAX_OPERANDS` | The most operands an operation has: a receiver and two operands |
+| `anvil_decimal_request_t` | The operation the hook decides: its routine and its `count` operands in the routine's order (the receiver first for the arithmetic and a move) |

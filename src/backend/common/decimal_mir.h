@@ -71,29 +71,16 @@ static inline bool anvil_decimal_shift_fits(unsigned digits, int shift)
     return shift <= 0 || digits + (unsigned)shift <= DECIMAL_FIELD_DIGITS;
 }
 
-static inline unsigned anvil_decimal_larger(unsigned a, unsigned b)
-{
-    return a > b ? a : b;
-}
-
 /* A sum or difference in fields: both operands aligned to the larger scale with a digit of room for the carry,
  * and the result aligned to the receiver's scale. */
 static inline bool anvil_decimal_sum_fits(const anvil_decimal_operand_t *operands)
 {
     anvil_decimal_operand_t dst = operands[0], a = operands[1], b = operands[2];
     unsigned scale = anvil_decimal_larger(a.scale, b.scale);
-    unsigned a_digits = a.precision + scale - a.scale;
-    unsigned b_digits = b.precision + scale - b.scale;
+    unsigned a_digits = anvil_decimal_aligned_digits(a, scale);
+    unsigned b_digits = anvil_decimal_aligned_digits(b, scale);
     return a_digits < DECIMAL_FIELD_DIGITS && b_digits < DECIMAL_FIELD_DIGITS &&
            anvil_decimal_shift_fits(anvil_decimal_larger(a_digits, b_digits) + 1, (int)dst.scale - (int)scale);
-}
-
-/* A comparison in fields: both operands aligned to the larger scale within `digits`. */
-static inline bool anvil_decimal_compare_fits(const anvil_decimal_operand_t *operands, unsigned digits)
-{
-    anvil_decimal_operand_t a = operands[0], b = operands[1];
-    unsigned scale = anvil_decimal_larger(a.scale, b.scale);
-    return a.precision + scale - a.scale <= digits && b.precision + scale - b.scale <= digits;
 }
 
 #endif

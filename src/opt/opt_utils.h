@@ -151,10 +151,13 @@ static inline anvil_value_t *anvil_opt_global_bytes(anvil_value_t *global, anvil
     return address ? anvil_const_ptr_cast(address, byte_pointer) : NULL;
 }
 
+/* The room anvil_opt_offset_address needs in `made`. */
+enum { ANVIL_OPT_OFFSET_ADDRESS_INSTRS = 3 };
+
 /* The address `offset` bytes past `base` (a pointer or a data global) as a
  * pointer to `type`: a byte view of `base`, the GEP and the typed pointer,
- * each instruction appended to `made` (at `*count`); the last one, NULL on
- * failure. */
+ * each instruction appended to `made` (at `*count`, room for
+ * ANVIL_OPT_OFFSET_ADDRESS_INSTRS); the last one, NULL on failure. */
 static inline anvil_instr_t *anvil_opt_offset_address(anvil_ctx_t *ctx, anvil_value_t *base, size_t offset, anvil_type_t *type, anvil_instr_t **made,
                                                       size_t *count)
 {
@@ -191,7 +194,7 @@ static inline anvil_instr_t *anvil_opt_offset_address(anvil_ctx_t *ctx, anvil_va
 static inline bool anvil_opt_bytes_access_whole(anvil_ctx_t *ctx, unsigned bytes, bool reversed)
 {
     const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
-    return arch && !arch->aligned_access_bytes && (!reversed || anvil_bit_operation_native(ctx, ANVIL_OP_BSWAP, bytes * 8));
+    return arch && !arch->aligned_access_bytes && (!reversed || anvil_bit_operation_native(ctx, ANVIL_OP_BSWAP, bytes * CHAR_BIT));
 }
 
 static inline bool anvil_opt_is_int_constant(const anvil_value_t *value, int64_t constant)
@@ -1059,7 +1062,7 @@ static inline bool anvil_opt_low_bits_from_low(anvil_op_t op)
 static inline unsigned anvil_opt_word_bits(anvil_ctx_t *ctx)
 {
     const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
-    return arch && arch->word_size > 0 ? (unsigned)arch->word_size * 8 : 0;
+    return arch && arch->word_size > 0 ? (unsigned)arch->word_size * CHAR_BIT : 0;
 }
 
 /* Whether integers of `type` take more than one of the target's words. */

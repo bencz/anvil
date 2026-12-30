@@ -240,15 +240,30 @@ static void test_folds(void)
             }
 }
 
-/* Operands that are globals, and a CPU whose accesses wider than a byte must be aligned: still expanded, through
- * byte accesses alone in the second case. */
+/* Global operands, read and written in the widest accesses that take a field's bytes whole: words where the CPU takes
+ * them at any address and swaps their bytes natively on a little-endian target, bytes otherwise (the 386 has no
+ * BSWAP; ppc64le before POWER8, the 68000 and a CPU set to aligned accesses must align wider accesses). */
 static void test_operands(void)
 {
-    for (int aligned = 0; aligned < 2; aligned++) {
-        anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
+    static const struct {
+        anvil_arch_t arch;
+        const char *cpu;
+        uint8_t aligned;
+        bool words;
+        const char *name;
+    } cases[] = {
+        { ANVIL_ARCH_X86_64, NULL, 0, true, "x86-64" },          { ANVIL_ARCH_X86_64, NULL, 8, false, "x86-64 with aligned accesses" },
+        { ANVIL_ARCH_X86, "i386", 0, false, "the 386" },          { ANVIL_ARCH_X86, "i486", 0, true, "the 486" },
+        { ANVIL_ARCH_PPC64LE, "power7", 0, false, "ppc64le POWER7" }, { ANVIL_ARCH_PPC64LE, "power8", 0, true, "ppc64le POWER8" },
+        { ANVIL_ARCH_PPC64, "power7", 0, true, "ppc64 POWER7" },  { ANVIL_ARCH_M68K, "68000", 0, false, "the 68000" },
+        { ANVIL_ARCH_M68K, "68020", 0, true, "the 68020" },
+    };
+    for (size_t c = 0; c < sizeof cases / sizeof cases[0]; c++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(cases[c].arch, NULL);
         anvil_ctx_set_opt_level(ctx, ANVIL_OPT_BASIC);
-        if (aligned)
-            anvil_test_set_aligned_access_bytes(ctx, 8);
+        CHECK(!cases[c].cpu || anvil_ctx_set_cpu_by_name(ctx, cases[c].cpu) == ANVIL_OK, "%s: the CPU model", cases[c].name);
+        if (cases[c].aligned)
+            anvil_test_set_aligned_access_bytes(ctx, cases[c].aligned);
         anvil_module_t *mod = anvil_module_create(ctx, "operands");
         anvil_type_t *field = anvil_type_array(ctx, anvil_type_i8(ctx), 8);
         anvil_type_t *i32 = anvil_type_i32(ctx);
@@ -260,14 +275,19 @@ static void test_operands(void)
         anvil_value_t *sum = anvil_build_decimal_add(ctx, total, packed, total, packed, amount, packed, "sum");
         anvil_value_t *order = anvil_build_decimal_compare(ctx, total, packed, amount, packed, "order");
         anvil_build_ret(ctx, anvil_build_add(ctx, sum, order, "result"));
-        CHECK(anvil_lower_decimal_ops(mod) == ANVIL_OK && verified(mod) && decimal_calls(func) == 0, "global operands%s become integers",
-              aligned ? " on a CPU of aligned accesses" : "");
+        CHECK(anvil_lower_decimal_ops(mod) == ANVIL_OK && verified(mod) && decimal_calls(func) == 0, "%s: global operands become integers",
+              cases[c].name);
         size_t wide = 0;
         for (const anvil_block_t *block = func->blocks; block; block = block->next)
             for (const anvil_instr_t *instr = block->first; instr; instr = instr->next)
                 wide += (instr->op == ANVIL_OP_LOAD && anvil_type_size(instr->result->type) > 1) ||
                         (instr->op == ANVIL_OP_STORE && anvil_type_size(instr->operands[0]->type) > 1);
-        CHECK(aligned ? wide == 0 : wide > 0, "%s", aligned ? "aligned accesses: the fields read and written a byte at a time" : "the fields read in words");
+        CHECK(cases[c].words ? wide > 0 : wide == 0, "%s: the fields read and written %s", cases[c].name,
+              cases[c].words ? "in words" : "a byte at a time");
+        char *assembly = NULL;
+        size_t length = 0;
+        CHECK(anvil_module_codegen(mod, &assembly, &length) == ANVIL_OK && assembly, "%s: the expansion generates code", cases[c].name);
+        free(assembly);
         anvil_module_destroy(mod);
         anvil_ctx_destroy(ctx);
     }

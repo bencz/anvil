@@ -245,11 +245,16 @@ static uint32_t shape_descriptor(shape_operand_t operand)
     return operand.precision | operand.scale << DESCRIPTOR_SCALE_SHIFT | (operand.is_signed ? 1u << DESCRIPTOR_SIGNED_BIT : 0u);
 }
 
+static unsigned shape_bytes(shape_operand_t operand)
+{
+    return (operand.precision + 2) / 2;
+}
+
 /* A random packed field of `operand` in `field`: a run of digits (often none, or all nines), any valid sign. */
 static void shape_operand(unsigned char *field, shape_operand_t operand)
 {
     static const unsigned char signs[] = { 0xC, 0xD, 0xF, 0xB, 0xA, 0xE };
-    unsigned bytes = (operand.precision + 2) / 2;
+    unsigned bytes = shape_bytes(operand);
     unsigned digits = shape_random(4) == 0 ? 0 : 1 + shape_random(operand.precision);
     unsigned kind = shape_random(4);
     for (unsigned i = 0; i < SHAPE_FIELD; i++)
@@ -276,31 +281,42 @@ static int32_t shape_reference(const decimal_shape_t *shape, void *d, const void
     }
 }
 
-/* Each shape's generated code against the routines on random operands, the receiver also the first operand where
- * their types are one; SHAPE_FAILURE plus the shape's index on a difference. */
+/* Where a run places the receiver: apart from the operands, at a, at b, or overlapping a from before or after. */
+enum { PLACE_APART, PLACE_AT_A, PLACE_AT_B, PLACE_BEFORE_A, PLACE_AFTER_A, PLACES };
+/* Each field's region of the buffer: a field and room for an offset of 0 to 7. */
+enum { SHAPE_OFFSETS = 8, SHAPE_REGION = SHAPE_FIELD + SHAPE_OFFSETS, SHAPE_BUFFER = 4 * SHAPE_REGION };
+
+/* Each shape's generated code against the routines on random operands at offsets 0 to 7, the receiver apart from
+ * them, on either operand, or overlapping the first from either side; the whole buffer compared, so a store past the
+ * receiver shows. SHAPE_FAILURE plus the shape's index on a difference. */
 static int shape_check(void)
 {
     for (unsigned index = 0; index < DECIMAL_SHAPES; index++) {
         const decimal_shape_t *shape = &decimal_shapes[index];
-        bool alias = shape->operation != SHAPE_COMPARE && shape->d.precision == shape->a.precision && shape->d.scale == shape->a.scale &&
-                     shape->d.is_signed == shape->a.is_signed;
+        shape_operand_t b_type = shape->b.precision ? shape->b : shape->a;
         for (unsigned run = 0; run < SHAPE_RUNS; run++) {
-            unsigned char a[SHAPE_FIELD], b[SHAPE_FIELD], got[SHAPE_FIELD], want[SHAPE_FIELD];
+            unsigned char a[SHAPE_FIELD], b[SHAPE_FIELD], got[SHAPE_BUFFER], want[SHAPE_BUFFER];
             shape_operand(a, shape->a);
-            shape_operand(b, shape->b.precision ? shape->b : shape->a);
-            for (unsigned i = 0; i < SHAPE_FIELD; i++)
+            shape_operand(b, b_type);
+            for (unsigned i = 0; i < SHAPE_BUFFER; i++)
                 got[i] = want[i] = (unsigned char)(0x5A + i);
-            int32_t generated, reference;
-            if (alias && run % 2) {
-                for (unsigned i = 0; i < SHAPE_FIELD; i++)
-                    got[i] = want[i] = a[i];
-                generated = dec_shape((int32_t)index, got, got, b);
-                reference = shape_reference(shape, want, want, b);
-            } else {
-                generated = dec_shape((int32_t)index, got, a, b);
-                reference = shape_reference(shape, want, a, b);
-            }
-            if (generated != reference || !same(got, want, SHAPE_FIELD))
+            unsigned a_at = SHAPE_REGION + shape_random(SHAPE_OFFSETS);
+            unsigned b_at = 2 * SHAPE_REGION + shape_random(SHAPE_OFFSETS);
+            for (unsigned i = 0; i < shape_bytes(shape->a); i++)
+                got[a_at + i] = want[a_at + i] = a[i];
+            for (unsigned i = 0; i < shape_bytes(b_type); i++)
+                got[b_at + i] = want[b_at + i] = b[i];
+            unsigned d_bytes = shape_bytes(shape->d.precision ? shape->d : shape->a);
+            unsigned shift = 1 + shape_random(d_bytes > 1 ? d_bytes - 1 : 1);
+            unsigned place = shape->operation == SHAPE_COMPARE ? PLACE_APART : run % PLACES;
+            unsigned d_at = place == PLACE_AT_A       ? a_at
+                            : place == PLACE_AT_B     ? (shape->operation == SHAPE_MOVE ? a_at : b_at)
+                            : place == PLACE_BEFORE_A ? a_at - shift
+                            : place == PLACE_AFTER_A  ? a_at + shift
+                                                      : 3 * SHAPE_REGION + shape_random(SHAPE_OFFSETS);
+            int32_t generated = dec_shape((int32_t)index, got + d_at, got + a_at, got + b_at);
+            int32_t reference = shape_reference(shape, want + d_at, want + a_at, want + b_at);
+            if (generated != reference || !same(got, want, SHAPE_BUFFER))
                 return SHAPE_FAILURE + (int)index;
         }
     }

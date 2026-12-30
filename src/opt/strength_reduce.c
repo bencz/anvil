@@ -782,7 +782,7 @@ static anvil_pass_result_t reduce_load_combine(anvil_ctx_t *ctx, anvil_instr_t *
     byte_leaves_t leaves;
     uint8_t map[BYTE_WIDEST];
     unsigned bytes;
-    if (!arch || !anvil_opt_bytes_access_whole(ctx, BYTE_WIDEST, false) || !assembled_bytes(instr, &leaves, map, &bytes) || leaves.count < 2)
+    if (!anvil_opt_bytes_access_whole(ctx, BYTE_WIDEST, false) || !assembled_bytes(instr, &leaves, map, &bytes) || leaves.count < 2)
         return ANVIL_PASS_RUN_UNCHANGED;
     anvil_memory_address_t addresses[BYTE_LEAVES];
     for (unsigned leaf = 0; leaf < leaves.count; leaf++) {

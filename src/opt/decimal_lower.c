@@ -13,19 +13,16 @@
 
 enum {
     NIBBLE = ANVIL_DECIMAL_NIBBLE_BITS,
-    BYTE_BITS = 8,
     /* A packed field of 8 bytes, an operand's most here, holds 15 digits beside its sign; a 64-bit integer 16. */
     FIELD_BYTES = sizeof(uint64_t),
-    WORD_DIGITS = FIELD_BYTES * BYTE_BITS / NIBBLE,
+    WORD_DIGITS = FIELD_BYTES * CHAR_BIT / NIBBLE,
     FIELD_DIGITS = WORD_DIGITS - 1,
     /* What each digit of an addend takes before the binary add, so that a decimal carry is a binary one. */
     DIGIT_BIAS = 6,
     DIGIT_NINE = 9,
     /* The signs that mean minus, a bit for each sign nibble. */
     MINUS_SIGNS = 1u << ANVIL_DECIMAL_SIGN_MINUS | 1u << ANVIL_DECIMAL_SIGN_MINUS_ALTERNATE,
-    NIBBLE_MASK = (1u << NIBBLE) - 1,
-    /* anvil_opt_offset_address's instructions: a byte view, the GEP and the typed pointer. */
-    OFFSET_ADDRESS_INSTRS = 3
+    NIBBLE_MASK = (1u << NIBBLE) - 1
 };
 
 /* A one in every digit of a 64-bit integer. */
@@ -110,7 +107,7 @@ static uint64_t digit_mask(unsigned digits)
 
 static anvil_type_t *access_type(dec_emit_t *e, unsigned bytes)
 {
-    anvil_type_t *type = bytes == 1 ? e->i8 : anvil_type_int_of_width(e->ctx, bytes * BYTE_BITS, true);
+    anvil_type_t *type = bytes == 1 ? e->i8 : anvil_type_int_of_width(e->ctx, bytes * CHAR_BIT, true);
     if (!type)
         e->failed = true;
     return type;
@@ -129,7 +126,7 @@ static unsigned access_bytes(const dec_emit_t *e, unsigned remaining)
 static anvil_value_t *field_address(dec_emit_t *e, anvil_value_t *base, unsigned offset, unsigned bytes)
 {
     anvil_type_t *type = access_type(e, bytes);
-    anvil_instr_t *made[OFFSET_ADDRESS_INSTRS];
+    anvil_instr_t *made[ANVIL_OPT_OFFSET_ADDRESS_INSTRS];
     size_t count = 0;
     anvil_instr_t *address = e->failed ? NULL : anvil_opt_offset_address(e->ctx, base, offset, type, made, &count);
     if (!address) {
@@ -155,7 +152,7 @@ static anvil_value_t *load_field(dec_emit_t *e, anvil_value_t *base, unsigned by
             part = dec_unary(e, ANVIL_OP_BSWAP, type, part);
         if (width < FIELD_BYTES)
             part = dec_unary(e, ANVIL_OP_ZEXT, e->i64, part);
-        part = dec_shift(e, ANVIL_OP_SHL, part, (bytes - at - width) * BYTE_BITS);
+        part = dec_shift(e, ANVIL_OP_SHL, part, (bytes - at - width) * CHAR_BIT);
         field = field ? dec_binary(e, ANVIL_OP_OR, e->i64, field, part) : part;
     }
     return field;
@@ -167,7 +164,7 @@ static void store_field(dec_emit_t *e, anvil_value_t *field, anvil_value_t *base
     for (unsigned at = 0, width; at < bytes; at += width) {
         width = access_bytes(e, bytes - at);
         anvil_type_t *type = access_type(e, width);
-        anvil_value_t *part = dec_shift(e, ANVIL_OP_SHR, field, (bytes - at - width) * BYTE_BITS);
+        anvil_value_t *part = dec_shift(e, ANVIL_OP_SHR, field, (bytes - at - width) * CHAR_BIT);
         if (width < FIELD_BYTES)
             part = dec_unary(e, ANVIL_OP_TRUNC, type, part);
         if (width > 1 && !e->big_endian)
@@ -278,20 +275,9 @@ static anvil_value_t *compare_values(dec_emit_t *e, dec_value_t a, dec_value_t b
     return dec_binary(e, ANVIL_OP_SUB, e->i32, greater, less);
 }
 
-static unsigned larger(unsigned a, unsigned b)
-{
-    return a > b ? a : b;
-}
-
 static bool packed_field(anvil_decimal_operand_t type)
 {
     return type.encoding == ANVIL_DECIMAL_PACKED && type.precision >= 1 && type.precision <= FIELD_DIGITS && type.scale <= type.precision;
-}
-
-/* The digits of `type` aligned to `scale` (not below its own). */
-static unsigned aligned_digits(anvil_decimal_operand_t type, unsigned scale)
-{
-    return type.precision + scale - type.scale;
 }
 
 /* The scale an operation of `request` works at, when the expansion takes it: packed fields, the digits of the
@@ -306,14 +292,14 @@ static bool integer_shape(const anvil_decimal_request_t *request, unsigned *scal
     switch (request->routine) {
     case ANVIL_DECIMAL_ADD:
     case ANVIL_DECIMAL_SUB:
-        *scale = larger(ops[0].scale, larger(ops[1].scale, ops[2].scale));
-        return aligned_digits(ops[1], *scale) <= FIELD_DIGITS && aligned_digits(ops[2], *scale) <= FIELD_DIGITS;
+        *scale = anvil_decimal_larger(ops[0].scale, anvil_decimal_larger(ops[1].scale, ops[2].scale));
+        return anvil_decimal_aligned_digits(ops[1], *scale) <= FIELD_DIGITS && anvil_decimal_aligned_digits(ops[2], *scale) <= FIELD_DIGITS;
     case ANVIL_DECIMAL_COMPARE:
-        *scale = larger(ops[0].scale, ops[1].scale);
-        return aligned_digits(ops[0], *scale) <= FIELD_DIGITS && aligned_digits(ops[1], *scale) <= FIELD_DIGITS;
+        *scale = anvil_decimal_larger(ops[0].scale, ops[1].scale);
+        return anvil_decimal_compare_fits(ops, FIELD_DIGITS);
     case ANVIL_DECIMAL_MOVE:
-        *scale = larger(ops[0].scale, ops[1].scale);
-        return aligned_digits(ops[1], *scale) <= WORD_DIGITS;
+        *scale = anvil_decimal_larger(ops[0].scale, ops[1].scale);
+        return anvil_decimal_aligned_digits(ops[1], *scale) <= WORD_DIGITS;
     default:
         return false;
     }
@@ -331,13 +317,13 @@ static anvil_value_t *expand(dec_emit_t *e, const anvil_instr_t *call, const anv
     case ANVIL_DECIMAL_SUB: {
         dec_value_t a = load_operand(e, pointers[1], ops[1], scale);
         dec_value_t b = load_operand(e, pointers[2], ops[2], scale);
-        unsigned digits = larger(aligned_digits(ops[1], scale), aligned_digits(ops[2], scale)) + 1;
+        unsigned digits = anvil_decimal_larger(anvil_decimal_aligned_digits(ops[1], scale), anvil_decimal_aligned_digits(ops[2], scale)) + 1;
         return store_value(e, add_values(e, a, b, request->routine == ANVIL_DECIMAL_SUB), digits, scale, pointers[0], ops[0]);
     }
     case ANVIL_DECIMAL_COMPARE:
         return compare_values(e, load_operand(e, pointers[0], ops[0], scale), load_operand(e, pointers[1], ops[1], scale));
     case ANVIL_DECIMAL_MOVE:
-        return store_value(e, load_operand(e, pointers[1], ops[1], scale), aligned_digits(ops[1], scale), scale, pointers[0], ops[0]);
+        return store_value(e, load_operand(e, pointers[1], ops[1], scale), anvil_decimal_aligned_digits(ops[1], scale), scale, pointers[0], ops[0]);
     default:
         return NULL;
     }

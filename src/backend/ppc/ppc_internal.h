@@ -545,9 +545,8 @@ extern const size_t ppc_vector_isa_count;
 
 /* Decimal operations on packed fields of 8 bytes at most take the integer
  * expansion also where POWER8's bcdadd. and bcdsub. are there, which reach a
- * field only through the frame or direct moves around each operation (the
- * decimal kernel on a POWER9: 58.5 cycles an iteration in integers, 266 in
- * BCD; doc/BACKENDS.md, "Decimal arithmetic"). */
+ * field only through the frame or direct moves around each operation
+ * (doc/BACKENDS.md, "Decimal arithmetic"). */
 #define ANVIL_PPC_BACKEND_OPS                                       \
     .init = anvil_ppc_backend_init,                                 \
     .cleanup = anvil_ppc_backend_cleanup,                           \

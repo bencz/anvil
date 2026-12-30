@@ -12,9 +12,9 @@
 
 #include <stdlib.h>
 
-/* Instructions one part's copy takes: the two addresses (a byte view, the
- * offset, the part's pointer type), the load and the store. */
-enum { COPY_PER_PART = 8 };
+/* Instructions one part's copy takes: the two addresses
+ * (anvil_opt_offset_address), the load and the store. */
+enum { COPY_PER_PART = 2 * ANVIL_OPT_OFFSET_ADDRESS_INSTRS + 2 };
 
 typedef struct {
     anvil_abi_part_t parts[ANVIL_ABI_MAX_PARTS];

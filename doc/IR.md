@@ -1418,14 +1418,18 @@ difference, move or comparison of packed fields of 8 bytes at most becomes
 loads, integer arithmetic on the digits and stores where the backend lowers
 it so (`anvil_backend_ops_t.decimal_lowering`; every target but the SystemZ
 family, doc/BACKENDS.md, "Decimal arithmetic"): the passes then see its
-accesses like any others. PowerPC chooses by the CPU's features: POWER8
-(`ANVIL_FEATURE_PPC_POWER8_VEC`) adds, subtracts and compares packed operands
-in `bcdadd.`/`bcdsub.`, POWER9 also converts zoned operands and integers,
-and a move between packed operands is shifts in registers on every 64-bit
-CPU (doc/BACKENDS.md, "Decimal arithmetic"). x86 and ARM64 have no packed-decimal
-instructions. `tests/decimal_regression.c` checks the bytes and the
-code on every target; `tests/run_decimal_runtime.sh` runs the operations on
-x86-64, i386, Win64, ARM64 and PowerPC (also under qemu's POWER8 and POWER9).
+accesses like any others. For the operations that expansion does not take
+(zoned operands, products, quotients and conversions, fields past 8 bytes
+or digits past 15 once aligned, or at `ANVIL_OPT_NONE`), PowerPC chooses by the CPU's
+features: POWER8 (`ANVIL_FEATURE_PPC_POWER8_VEC`) adds, subtracts and
+compares packed operands in `bcdadd.`/`bcdsub.`, POWER9 also converts zoned
+operands and integers, and a move between packed operands is shifts in
+registers on every 64-bit CPU (doc/BACKENDS.md, "Decimal arithmetic"). x86,
+ARM64 and m68k have no packed-decimal instructions they use.
+`tests/decimal_regression.c` checks the bytes and the code on every target;
+`tests/run_decimal_runtime.sh` runs the operations, unoptimized and at -O2,
+on x86-64, i386, Win64, ARM64, PowerPC (also under qemu's POWER8 and POWER9)
+and every m68k model qemu emulates.
 
 ## Well-Formedness Rules
 
