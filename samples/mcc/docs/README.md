@@ -314,8 +314,8 @@ or another processor, MCC has no default and asks for `-arch=`;
 `tests/platform/host_target.h` holds the same conditions for the tests. The
 driver test checks that the two agree on the current host, and
 `tests/check_host_conditions.py` (run by `make tests`) compares them, and
-cobcy's, for every listed host through `clang --target=TRIPLE -E`. Without a relocation flag,
-the host's code has the relocation model of the compiler MCC was built with
+cobcy's, for every listed host through `clang --target=TRIPLE -E`. Without a
+relocation flag, the host's code has the relocation model of the compiler MCC was built with
 (position-independent for an executable when it predefines `__PIE__`) where the
 backend has that form (SystemZ and m68k have none, R423: their code is static
 and links with `cc -no-pie`), so it links with the host's `cc` defaults;

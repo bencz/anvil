@@ -449,9 +449,10 @@ ANVIL's static code on a Linux host (`run_x86` in
 lowering, dispatch and AOT tests), and `tests/run_qemu.py`, which links every
 program, the reference's too, with the target's non-PIE start file
 (`crt1.o`) itself. Where the host's compiler makes position-independent
-executables, MCC's host code is PIE, so the static x86-64 form runs there in
-a pass of its own: `run_exec_tests.sh --all-opts --mcc-flags=-fno-pie`
-(where it does not, `--mcc-flags=-fPIE` runs the PIE form). The runtime scripts (`tests/run_aggregate_abi.sh`,
+executables, MCC's host code is PIE, so the host target's static form runs
+there in a pass of its own: `run_exec_tests.sh --all-opts
+--mcc-flags=-fno-pie` (where it does not, `--mcc-flags=-fPIE` runs the PIE
+form). The runtime scripts (`tests/run_aggregate_abi.sh`,
 `run_decimal_runtime.sh`, `run_mem_runtime.sh`, `run_fcmp_i1_runtime.sh`) run
 what `host_runs` allows with the host's C compiler, and the other targets under
 qemu-user where it is installed. A check of one target's text assembles it
