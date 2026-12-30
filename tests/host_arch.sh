@@ -22,8 +22,9 @@ fi
 host_arch=""
 host_runtime_target=""
 for host_cc in cc gcc clang; do
-    host_names=$(printf '#include "%s/platform/host_target.h"\nANVIL_TEST_HOST_NAME ANVIL_TEST_HOST_RUNTIME\n' "$host_arch_dir" |
-                 "$host_cc" -E -P -x c - 2>/dev/null) || continue
+    # The directory goes on the command line, where MSYS2 converts a POSIX path for a native compiler.
+    host_names=$(printf '#include "host_target.h"\nANVIL_TEST_HOST_NAME ANVIL_TEST_HOST_RUNTIME\n' |
+                 "$host_cc" -I"$host_arch_dir/platform" -E -P -x c - 2>/dev/null) || continue
     read -r host_arch host_runtime_target <<EOF_HOST_NAMES
 $(echo "$host_names" | tr -d '"' | grep -v '^[[:space:]]*$' | tail -n 1)
 EOF_HOST_NAMES
@@ -59,22 +60,30 @@ llvm_tool() {
     esac
 }
 
+# static_link_flags ARCH: the host C compiler's flags that link static
+# (position-dependent) code for ARCH, the default of code ANVIL's API
+# generates on the ELF targets: a position-dependent executable, since a
+# linker that makes position-independent ones refuses some of its references
+# (ARM64's page-relative address of a shared library's data, i386's text
+# relocations); Mach-O and Windows programs need no flag.
+# tests/platform/posix/host.c's run_x86 links with the same rule.
+static_link_flags() {
+    case "$1" in
+        arm64_macos|x86_64_windows) ;;
+        *) echo -no-pie ;;
+    esac
+}
+
 # mcc_link_flags MCC MCC_FLAGS: the host C compiler's flags that link the
 # code MCC compiles with MCC_FLAGS (-arch= included).  MCC reports its
 # relocation model (-print-reloc-model): the host's target takes the one of
 # the compiler MCC was built with where the backend has it, so it links with
 # that compiler's defaults (the harnesses link with the host's compiler,
-# which makes the same kind of executable on the systems they run on).
-# Static ELF code links as a position-dependent executable, since a linker
-# that makes position-independent ones refuses some of its references
-# (ARM64's page-relative address of a shared library's data, i386's text
-# relocations); Mach-O and Windows programs need no flag.
+# which makes the same kind of executable on the systems they run on);
+# static code links with static_link_flags.
 mcc_link_flags() {
     mcc_link_model=$("$1" $2 -print-reloc-model 2> /dev/null) || return 0
-    case $("$1" $2 -print-arch 2> /dev/null) in
-        arm64_macos|x86_64_windows) return 0 ;;
-    esac
     if [ "$mcc_link_model" = static ]; then
-        echo -no-pie
+        static_link_flags "$("$1" $2 -print-arch 2> /dev/null)"
     fi
 }

@@ -210,18 +210,26 @@ GEN_FLAGS=(--arch="$ARCH" "$OPT")
 [ -n "$MODEL" ] && GEN_FLAGS+=(--cpu="$MODEL")
 # The kernels take the reference's relocation model, position-independent
 # when the reference compiler predefines __PIE__, where ANVIL has that form
-# for the target; a position-dependent kernel links, with its reference, as
-# a position-dependent program.
+# for the target; where the kernels stay position dependent the reference
+# is too (-fno-pie), and both link as static code (static_link_flags).
 LINK_FLAGS=()
 ref_macros=$("$CC" $TARGET_CFLAGS "${REF_FLAGS[@]}" -dM -E -x c /dev/null 2> /dev/null || true)
 case "$ref_macros" in
-    *"#define __PIE__ "*|*"#define __pie__ "*)
-        GEN_FLAGS+=(--pie)
-        if [ "$MODE" = time ] && [ "$("$GEN" "${KERNELS[0]}" /dev/null "${GEN_FLAGS[@]}" --print-reloc-model)" = static ]; then
-            echo "note: ANVIL has no position-independent code for $ARCH: both programs link with -no-pie" >&2
-            LINK_FLAGS=(-no-pie)
-        fi ;;
+    *"#define __PIE__ "*|*"#define __pie__ "*) GEN_FLAGS+=(--pie); REF_PIE=1 ;;
+    *) REF_PIE=0 ;;
 esac
+if ! KERNEL_MODEL=$("$GEN" "${KERNELS[0]}" /dev/null "${GEN_FLAGS[@]}" --print-reloc-model); then
+    echo "anvil-bench-gen reports no relocation model for --arch=$ARCH" >&2; exit 2
+fi
+if [ "$KERNEL_MODEL" = static ]; then
+    if [ "$REF_PIE" = 1 ]; then
+        echo "note: ANVIL has no position-independent code for $ARCH: the reference is built with -fno-pie" >&2
+        REF_FLAGS+=(-fno-pie)
+    fi
+    if [ "$MODE" = time ]; then
+        read -r -a LINK_FLAGS <<< "$(static_link_flags "$ARCH")"
+    fi
+fi
 REPORT=$MODE
 [ "$HOST_INSNS" = 1 ] && REPORT=count
 if [ "$REPORT" = time ]; then

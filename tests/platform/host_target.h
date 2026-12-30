@@ -10,7 +10,8 @@
  * scripts see the same host.  ANVIL_TEST_HOST_NAME: the -arch name of MCC, cobcy and
  * bench/ir/run.sh ("" for none); ANVIL_TEST_HOST_RUNTIME: the runtime
  * generators' name (tests/target_name.h, "" for none); ANVIL_TEST_HOST_ARCH:
- * the anvil_arch_t constant; one ANVIL_TEST_HOST_<target> macro for #if.
+ * the anvil_arch_t constant (for arm64_macos and x86_64_windows with the
+ * Darwin and Win64 ABIs); one ANVIL_TEST_HOST_<target> macro for #if.
  * The file includes nothing, for the preprocessor run of the scripts. */
 #if defined(__APPLE__) && defined(__aarch64__)
 #define ANVIL_TEST_HOST_ARM64_MACOS 1

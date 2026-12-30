@@ -8,7 +8,9 @@ SCRIPT = Path(__file__).resolve().parent / "host_arch.sh"
 
 def _shell(command, *arguments):
     """(exit status, words printed) of `command` run after sourcing the script."""
-    result = subprocess.run(["bash", "-c", '. "$0" && ' + command, str(SCRIPT), *arguments], capture_output=True, text=True)
+    # host_arch_dir as a POSIX path: dirname of a Windows path would not give it.
+    script = 'host_arch_dir="$0"; . "$host_arch_dir/host_arch.sh" && ' + command
+    result = subprocess.run(["bash", "-c", script, SCRIPT.parent.as_posix(), *arguments], capture_output=True, text=True)
     return result.returncode, result.stdout.split()
 
 

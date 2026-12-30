@@ -63,7 +63,7 @@ native() {      # target cc-flags...
         return
     fi
     generate "$target" || return
-    if ! "$cc" "$@" "$tmpdir/$target.s" tests/aggregate_abi_shim.c -o "$tmpdir/$target"; then
+    if ! "$cc" "$@" $(static_link_flags "$host_arch") "$tmpdir/$target.s" tests/aggregate_abi_shim.c -o "$tmpdir/$target"; then
         echo "aggregate ABI $target${opt:+ $opt}: FAILED (link)"
         failed=1
         return

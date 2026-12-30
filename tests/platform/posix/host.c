@@ -185,7 +185,8 @@ static int have_m32(void)
 /* Assembles `asm_text` (`as_flag`), links it with the C `driver` (`cc_flag`)
  * and runs the program: its exit status.  The tests' code has ANVIL's default
  * relocation model, static on these targets, so the program is a
- * position-dependent executable whatever the compiler's default. */
+ * position-dependent executable whatever the compiler's default (the rule of
+ * static_link_flags in tests/host_arch.sh). */
 static int run_x86(const char *asm_text, const char *driver, const char *as_flag, const char *cc_flag)
 {
     char as_src[] = "/tmp/anvil_x86_run_XXXXXX";
@@ -272,7 +273,6 @@ static int run_x86_64(const char *asm_text, const char *driver, const char *msg)
     if (!asm_text)
         return no_text(msg);
 #if defined(ANVIL_TEST_HOST_X86_64)
-    (void)msg;
     return run_x86(asm_text, driver, "--64", "-m64");
 #else
     (void)driver;

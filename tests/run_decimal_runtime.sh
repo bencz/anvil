@@ -64,7 +64,7 @@ native() {      # target cc-flags...
         return
     fi
     generate "$target" || return
-    if ! "$cc" "$@" "$tmpdir/$target.s" tests/decimal_runtime_shim.c runtime/anvil_decimal.c -o "$tmpdir/$target"; then
+    if ! "$cc" "$@" $(static_link_flags "$host_arch") "$tmpdir/$target.s" tests/decimal_runtime_shim.c runtime/anvil_decimal.c -o "$tmpdir/$target"; then
         echo "decimal $target: FAILED (link)"
         failed=1
         return

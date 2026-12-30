@@ -217,6 +217,11 @@ test-driver: $(TARGET)
 		if ! cmp -s $(OBJDIR)/reloc_default.s $(OBJDIR)/reloc_flag.s; then \
 			echo "  $$mcc: the code is not the one $$flag gives"; exit 1; fi; \
 	done; \
+	$(OBJDIR)/mcc-pie -o $(OBJDIR)/reloc_pie.s $(TESTDIR)/driver/extern_data.c && \
+	$(OBJDIR)/mcc-static -o $(OBJDIR)/reloc_static.s $(TESTDIR)/driver/extern_data.c || exit 1; \
+	if [ "$$pie" != "$$($(OBJDIR)/mcc-static -print-reloc-model)" ] && cmp -s $(OBJDIR)/reloc_pie.s $(OBJDIR)/reloc_static.s; then \
+		echo "  host relocation model: $$pie and the default model give the same code"; exit 1; fi; \
+	if pic=$$(./$(TARGET) -fPIC -print-reloc-model 2> /dev/null) && [ "$$pic" != pic ]; then echo "  -fPIC: $$pic"; exit 1; fi; \
 	echo "  host relocation model ($$pie where the building compiler makes PIE): OK"; fi
 
 test-branch-hints: $(TARGET)

@@ -55,6 +55,12 @@ if [ -n "$COBCY_DEFAULT" ] && [ "$COBCY_DEFAULT" != "$host_arch" ]; then
     echo "cobcy's default target ($COBCY_DEFAULT) is not the host's (${host_arch:-none}, tests/host_arch.sh)" >&2
     exit 1
 fi
+for name in x86_64 x86_64_windows x86 arm64 ppc32 ppc64 ppc64le m68k s370 s370_xa s390 zarch; do
+    if [ "$("$COBCY" -arch="$name" -print-arch 2> /dev/null)" != "$name" ]; then
+        echo "cobcy -arch=$name -print-arch: not $name" >&2
+        exit 1
+    fi
+done
 ARCH="$COBCY_DEFAULT"
 CPU_FLAGS=()
 OPTS=(-O0)
@@ -113,7 +119,9 @@ esac
 # What the host runs (tests/host_arch.sh, host_runs) runs on the host with
 # the native compiler; x86 and x86-64 have no emulated form here.
 if { [ "$MODE" = qemu ] || [ "$MODE" = host ]; } && RUN_CFLAGS=$(host_runs "$ARCH"); then
-    MODE=host; read -r -a TARGET_CFLAGS <<< "$RUN_CFLAGS"; QEMU=""; LINK_FLAGS=(); TARGET_CC=""
+    # cobcy's code has ANVIL's default relocation model, static on the ELF targets.
+    MODE=host; read -r -a TARGET_CFLAGS <<< "$RUN_CFLAGS"; QEMU=""; TARGET_CC=""
+    read -r -a LINK_FLAGS <<< "$(static_link_flags "$ARCH")"
 elif [ "$MODE" = host ]; then
     MODE=assemble
     case "$ARCH" in

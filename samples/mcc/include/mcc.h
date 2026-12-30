@@ -81,7 +81,7 @@ struct mcc_options {
     const char *debug_directory;   /* -g: the working directory relative names start from (NULL: unknown). */
     bool no_strict_aliasing;       /* Accesses of different types may overlap (-fno-strict-aliasing). */
     int reloc_model;               /* anvil_reloc_model_t: -fPIC, -fPIE, -fno-pic (0: target default) */
-    int host_reloc_model;          /* anvil_reloc_model_t without one of those, when the target supports it (0: none) */
+    int host_reloc_model;          /* anvil_reloc_model_t of the host's target without one of those; ignored where the backend refuses it (0: none) */
     int scheduling;                /* anvil_schedule_mode_t: -fschedule-insns, -fno-schedule-insns (0: ANVIL's default) */
     mcc_c_std_t c_std;              /* C language standard (-std=) */
     

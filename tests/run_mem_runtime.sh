@@ -64,7 +64,7 @@ native() {      # label target cpu cc-flags...
         return
     fi
     generate "$label" "$target" "$cpu" || return
-    if ! "$cc" "$@" -O1 "$tmpdir/$label".[prz].s tests/mem_runtime_shim.c -o "$tmpdir/$label"; then
+    if ! "$cc" "$@" $(static_link_flags "$host_arch") -O1 "$tmpdir/$label".[prz].s tests/mem_runtime_shim.c -o "$tmpdir/$label"; then
         echo "mem $label: FAILED (link)"
         failed=1
         return

@@ -14,7 +14,7 @@ elif [ -z "$host_runtime_target" ]; then
     echo "Native FCMP/i1 execution conformance skipped (no ANVIL target for this host)"
 else
     "${BUILD_DIR:-build}/tests/fcmp_i1_runtime_codegen" "$tmpdir/anvil_fcmp_i1.s" "$host_runtime_target"
-    CCACHE_DISABLE=1 "$cc_bin" -O2 tests/fcmp_i1_runtime_shim.c \
+    CCACHE_DISABLE=1 "$cc_bin" -O2 $(static_link_flags "$host_arch") tests/fcmp_i1_runtime_shim.c \
         "$tmpdir/anvil_fcmp_i1.s" -lm -o "$tmpdir/fcmp_i1"
     "$tmpdir/fcmp_i1"
 fi
