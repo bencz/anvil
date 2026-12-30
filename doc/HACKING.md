@@ -404,6 +404,25 @@ When implementing a new backend, ensure you handle:
 
 There are four complementary kinds of tests.
 
+**The host.** No suite assumes an x86-64 host. What runs generated code on the
+machine builds it for the host's target: the C programs know the host from their
+compiler's predefined macros (`tests/platform/posix/host.c`, MCC's and cobcy's
+default `-arch`, `samples/smalltalk/tests/host_target.h`), the scripts from
+`tests/host_arch.sh` (the host's name for MCC, cobcy and `bench/ir/run.sh`, and
+for the runtime generators of `tests/target_name.h`); `mcc -dumpmachine` prints
+MCC's. The runtime scripts (`tests/run_aggregate_abi.sh`, `run_decimal_runtime.sh`,
+`run_mem_runtime.sh`, `run_fcmp_i1_runtime.sh`) run the host's target with the
+host's C compiler, i386 also with `-m32` on an x86-64 host, and the other
+targets under qemu-user where it is installed. A check of one target's text
+assembles it through `anvil_test_host` (`tests/platform/host.h`): with that
+target's GNU assembler (`gnu_assemble`, `assemble_i386`: the cross binutils
+`<triple>-as`, or the host's `as` when it is that target's), or with Clang's
+integrated assembler (`cross_assemble`: `clang --target=TRIPLE`, which every
+Clang has for every target); i386 text takes GNU as for i386 where there is one,
+else Clang. A check whose assembler is missing, or that runs x86 code on another
+host (`run_i386`, `run_x86_64`), prints `[skip]` and the reason; it never passes
+silently.
+
 **1. MIR-lowering regression tests** (`tests/*_mir_lowering_regression.c`). These are
 the primary way to test a MachineIR backend. Each is a standalone program that builds
 source IR, drives the backend's MIR pipeline, and asserts on the generated assembly
