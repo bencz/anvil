@@ -1466,6 +1466,10 @@ anvil_value_t *anvil_build_va_arg(anvil_ctx_t *ctx, anvil_value_t *cursor_storag
 /* Dynamic-size alloca: stack area sized to `count` * sizeof(type). */
 anvil_value_t *anvil_build_alloca_dyn(anvil_ctx_t *ctx, anvil_type_t *type,
                                        anvil_value_t *count, const char *name);
+/* The same area aligned beyond its type (0: the type's alignment), as
+ * anvil_build_alloca_aligned: up to anvil_ctx_max_stack_alignment on every
+ * target, the area's address rounded up within it. */
+anvil_value_t *anvil_build_alloca_dyn_aligned(anvil_ctx_t *ctx, anvil_type_t *type, anvil_value_t *count, size_t align, const char *name);
 /* The stack's extent as it stands (an i8*), and its return to an extent
  * saved earlier in the function: every dynamic alloca made after that save
  * is released (its storage may be reused).  A front end brackets a scope's

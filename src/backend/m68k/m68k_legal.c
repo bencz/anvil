@@ -116,10 +116,17 @@ bool anvil_m68k_regalloc_mir(anvil_mir_func_t *mir)
     const anvil_m68k_abi_t *abi = &anvil_m68k_sysv_abi;
     if (!mir)
         return false;
+    /* The pool less a realigned frame's base. */
+    int gprs[M68K_NUM_GPR];
+    int num_gprs = 0;
+    int base = anvil_mir_frame_realignment(mir, M68K_WORD_BYTES) ? abi->realign_base_reg : -1;
+    for (size_t i = 0; i < abi->num_alloc_gpr && num_gprs < M68K_NUM_GPR; i++)
+        if (abi->alloc_gpr[i] != base)
+            gprs[num_gprs++] = abi->alloc_gpr[i];
     /* Bytes, words and the results of the data-only operations live in the
      * data registers (anvil_m68k_annotate_printer marks the latter). */
     anvil_regalloc_class_config_t configs[] = {
-        {.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = (int)abi->num_alloc_gpr, .phys_regs = abi->alloc_gpr, .two_address = true, .narrow_bits = 16,
+        {.reg_class = ANVIL_MIR_REG_GPR, .num_phys_regs = num_gprs, .phys_regs = gprs, .two_address = true, .narrow_bits = 16,
          .narrow_regs = M68K_DATA_REGS, .base_regs = M68K_ADDRESS_REGS},
         {.reg_class = ANVIL_MIR_REG_FPR, .num_phys_regs = (int)abi->num_alloc_fpr, .phys_regs = abi->alloc_fpr, .two_address = true},
     };

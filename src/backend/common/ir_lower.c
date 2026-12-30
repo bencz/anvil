@@ -633,12 +633,13 @@ bool anvil_ir_lower_alloca(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
         return false;
     /* A zero-sized object still has an address of its own. */
     size_t size = anvil_type_size(element) ? anvil_type_size(element) : 1;
-    /* The frame aligns an object to the stack's alignment at most
-     * (anvil_ctx_max_stack_alignment). */
+    /* The frame aligns an object to what the target states
+     * (anvil_ctx_max_stack_alignment): the stack's alignment, or more where
+     * the prologue realigns the frame (anvil_mir_frame_realignment). */
     size_t align = anvil_object_alignment(element, instr->memory_access.alignment);
-    if (align > lower->stack_alignment) {
-        anvil_set_error(instr->owner_ctx, ANVIL_ERR_INVALID_TYPE, "An object on the stack aligned to %zu bytes exceeds the stack's alignment (%u)", align,
-                        lower->stack_alignment);
+    size_t limit = anvil_ctx_max_stack_alignment(instr->owner_ctx);
+    if (align > limit) {
+        anvil_set_error(instr->owner_ctx, ANVIL_ERR_INVALID_TYPE, "An object on the stack aligned to %zu bytes exceeds the most a stack object takes (%zu)", align, limit);
         return false;
     }
     if (instr->num_operands == 0) {
@@ -647,9 +648,27 @@ bool anvil_ir_lower_alloca(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
                anvil_lower_vreg_put(&lower->values, instr->result, address);
     }
     anvil_mir_vreg_t count = anvil_ir_address_word(lower, instr->operands[0], false);
-    anvil_mir_vreg_t uses[] = {count};
-    return count != ANVIL_MIR_NO_VREG && size <= INT64_MAX && anvil_mir_add_instr_imm_uses(lower->mir, ANVIL_MIR_OP_DYN_ALLOCA, address, uses, 1, (int64_t)size) &&
-           anvil_lower_vreg_put(&lower->values, instr->result, address);
+    if (count == ANVIL_MIR_NO_VREG || size > INT64_MAX)
+        return false;
+    if (align <= lower->stack_alignment) {
+        anvil_mir_vreg_t uses[] = {count};
+        return anvil_mir_add_instr_imm_uses(lower->mir, ANVIL_MIR_OP_DYN_ALLOCA, address, uses, 1, (int64_t)size) &&
+               anvil_lower_vreg_put(&lower->values, instr->result, address);
+    }
+    /* The area starts on the stack's alignment: enough elements more to
+     * cover the distance to the requested one, the address rounded up. */
+    int64_t extra = (int64_t)((align - lower->stack_alignment + size - 1) / size);
+    anvil_mir_vreg_t start = lower->vreg_for_type(lower, instr->result->type);
+    anvil_mir_vreg_t mask = anvil_mir_add_vreg_ex(lower->mir, ANVIL_MIR_REG_GPR, (uint16_t)lower->pointer_bits);
+    anvil_mir_vreg_t widened = ANVIL_MIR_NO_VREG, rounded = ANVIL_MIR_NO_VREG;
+    if (start == ANVIL_MIR_NO_VREG || mask == ANVIL_MIR_NO_VREG || !anvil_ir_add_offset(lower, count, extra, &widened))
+        return false;
+    anvil_mir_vreg_t area_uses[] = {widened};
+    if (!anvil_mir_add_instr_imm_uses(lower->mir, ANVIL_MIR_OP_DYN_ALLOCA, start, area_uses, 1, (int64_t)size) ||
+        !anvil_ir_add_offset(lower, start, (int64_t)align - 1, &rounded) || !anvil_mir_add_instr_imm(lower->mir, ANVIL_MIR_OP_MOV, mask, -(int64_t)align))
+        return false;
+    anvil_mir_vreg_t mask_uses[] = {rounded, mask};
+    return anvil_mir_add_instr(lower->mir, ANVIL_MIR_OP_AND, address, mask_uses, 2) && anvil_lower_vreg_put(&lower->values, instr->result, address);
 }
 
 /* A pointer in a register at the pointer width (a constant address

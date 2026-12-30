@@ -102,13 +102,17 @@ bool anvil_systemz_backend_sibling_calls(anvil_backend_t *be)
 bool anvil_systemz_backend_atomic_is_lock_free(anvil_backend_t *be, anvil_type_t *type)
 {
     const anvil_mainframe_target_desc_t *desc = systemz_backend_desc(be);
-    return desc && anvil_atomic_type_valid(type) && type->size <= (desc->has_64bit_gprs ? 8u : 4u);
+    return desc && anvil_atomic_type_valid(type) && type->size <= desc->word_size;
 }
 
+/* The stack's alignment, or a page where the linkage's prologue realigns
+ * the frame. */
 size_t anvil_systemz_backend_max_stack_alignment(anvil_backend_t *be)
 {
     const anvil_mainframe_target_desc_t *desc = systemz_backend_desc(be);
-    return desc ? desc->stack_alignment : 0;
+    if (!desc)
+        return 0;
+    return desc->abi_ops->realigns_frame ? ANVIL_MIR_FRAME_ALIGN_MAX : desc->stack_alignment;
 }
 
 size_t anvil_systemz_backend_max_global_alignment(anvil_backend_t *be)

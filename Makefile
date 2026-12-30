@@ -250,6 +250,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/alias_class_regression \
 	$(BUILD_DIR)/tests/memory_object_regression \
 	$(BUILD_DIR)/tests/alignment_regression \
+	$(BUILD_DIR)/tests/frame_realign_regression \
 	$(BUILD_DIR)/tests/irreducible_loop_regression \
 	$(BUILD_DIR)/tests/arithmetic_optimization_regression \
 	$(BUILD_DIR)/tests/division_threshold_regression \

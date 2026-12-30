@@ -219,8 +219,9 @@ epilogue reloads, keeps its call. An odd address `LARL` cannot reach is the
 even one and `LA` of the byte. Nothing is based in R15, the stack pointer, so the
 linkage needs the immediate-and-relative facility of every CPU model
 (`required_features`; a model without it is refused); a stack argument or
-an allocation's address past the CPU's displacements is indexed by R1. Limits: the stack keeps 8-byte alignment, so an
-automatic object aligned to 16 is refused (clang realigns the frame); a symbol longer than `SYSTEMZ_SYMBOL_CAP` (512
+an allocation's address past the CPU's displacements is indexed by R1. The stack keeps 8-byte alignment: a frame
+with a slot aligned to more realigns (R13 keeps the entry's stack pointer, `NILL` rounds R15 down; doc/BACKENDS.md,
+"Frame Realignment"), up to a page. Limits: a symbol longer than `SYSTEMZ_SYMBOL_CAP` (512
 bytes, quotes included) is refused rather than cut. qemu-user executes neither HFP instructions nor the
 packed-decimal arithmetic (`AP`, `ZAP`, `CP`), so the decimal kernel and
 tests that use those instructions cannot run there.

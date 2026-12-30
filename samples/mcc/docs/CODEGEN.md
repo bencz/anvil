@@ -253,7 +253,7 @@ C types are mapped to ANVIL types:
 | `void` | `anvil_type_void` | 0 bytes |
 | `T*` | `anvil_type_ptr` | 4/8 bytes |
 | `T[N]` | `anvil_type_array` | `sizeof(T) * N` |
-| local VLA | `anvil_build_alloca_dyn` of element type | runtime count (see below) |
+| local VLA | `anvil_build_alloca_dyn_aligned` of element type, with the declaration's `_Alignas` | runtime count (see below) |
 | `struct S` | identified Anvil struct of its members and byte arrays (bit-fields, padding) | the C layout (`types.c`) |
 | `union U` | identified Anvil union layout | the C layout |
 | function type | `anvil_type_func` and callable `ptr<func>` values | target pointer size |

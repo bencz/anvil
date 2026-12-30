@@ -101,11 +101,11 @@ static bool lower_params(x86_mir_lower_t *lower)
                  * into the result registers. */
                 anvil_mir_vreg_t object = ANVIL_MIR_NO_VREG;
                 if (attr == ANVIL_PARAM_BYVAL &&
-                    !anvil_ir_byval_in_place(&lower->base, param, plan.size, plan.align, stack_offset, x86_agg_target, &object))
+                    !anvil_ir_byval_in_place(&lower->base, param, plan.size, plan.align, stack_offset, x86_agg_target(lower->plat), &object))
                     return false;
                 bool in_place = object != ANVIL_MIR_NO_VREG;
                 if (!in_place)
-                    object = anvil_agg_frame_object(lower->base.mir, plan.size, plan.align, x86_agg_target);
+                    object = anvil_agg_frame_object(lower->base.mir, plan.size, plan.align, x86_agg_target(lower->plat));
                 if (object == ANVIL_MIR_NO_VREG || !anvil_lower_vreg_put(&lower->base.values, param, object))
                     return false;
                 if (attr == ANVIL_PARAM_SRET) {
@@ -115,11 +115,11 @@ static bool lower_params(x86_mir_lower_t *lower)
                     continue;
                 }
                 for (size_t offset = 0; !in_place && offset < plan.size; offset += 4) {
-                    anvil_agg_part_t chunk = anvil_agg_chunk(plan.size, offset, x86_agg_target);
+                    anvil_agg_part_t chunk = anvil_agg_chunk(plan.size, offset, x86_agg_target(lower->plat));
                     anvil_mir_vreg_t value = x86_add_i32_vreg(lower, false);
                     if (value == ANVIL_MIR_NO_VREG ||
                         !anvil_mir_add_instr_imm(lower->base.mir, ANVIL_MIR_OP_INCOMING_STACK_ARG, value, stack_offset + (int64_t)offset) ||
-                        !anvil_agg_store_part(lower->base.mir, &chunk, value, object, x86_agg_target))
+                        !anvil_agg_store_part(lower->base.mir, &chunk, value, object, x86_agg_target(lower->plat)))
                         return false;
                 }
                 stack_offset += (int64_t)((plan.size + 3) & ~(size_t)3);
@@ -259,7 +259,7 @@ static bool add_return(x86_mir_lower_t *lower, anvil_value_t *value)
         const x86_agg_plan_t *plan = &lower->sret_plan;
         anvil_mir_vreg_t parts[2] = {ANVIL_MIR_NO_VREG, ANVIL_MIR_NO_VREG};
         for (unsigned part = 0; part < plan->num_parts; part++) {
-            parts[part] = anvil_agg_load_part(lower->base.mir, &plan->parts[part], lower->sret_object, x86_agg_target);
+            parts[part] = anvil_agg_load_part(lower->base.mir, &plan->parts[part], lower->sret_object, x86_agg_target(lower->plat));
             if (parts[part] == ANVIL_MIR_NO_VREG)
                 return false;
         }
@@ -383,8 +383,8 @@ static bool lower_call(x86_mir_lower_t *lower, anvil_instr_t *instr)
             if (plan.placement == X86_AGG_STACK) {
                 /* The memory image, word by word, in the argument area. */
                 for (size_t offset = 0; ok && offset < plan.size; offset += 4) {
-                    anvil_agg_part_t chunk = anvil_agg_chunk(plan.size, offset, x86_agg_target);
-                    anvil_mir_vreg_t value = anvil_agg_load_part(lower->base.mir, &chunk, src, x86_agg_target);
+                    anvil_agg_part_t chunk = anvil_agg_chunk(plan.size, offset, x86_agg_target(lower->plat));
+                    anvil_mir_vreg_t value = anvil_agg_load_part(lower->base.mir, &chunk, src, x86_agg_target(lower->plat));
                     anvil_mir_vreg_t stack_use[] = {value};
                     ok = value != ANVIL_MIR_NO_VREG &&
                          anvil_mir_add_instr_imm_uses(lower->base.mir, ANVIL_MIR_OP_CALL_STACK_ARG, ANVIL_MIR_NO_VREG, stack_use, 1, stack_offset + (int64_t)offset);
@@ -479,7 +479,7 @@ static bool lower_call(x86_mir_lower_t *lower, anvil_instr_t *instr)
         anvil_mir_vreg_t parts[2] = {call_def, ANVIL_MIR_NO_VREG};
         if (sret_plan.parts[0].fp) {
             /* ST(0) */
-            parts[0] = anvil_mir_add_vreg_typed(lower->base.mir, ANVIL_MIR_REG_FPR, anvil_agg_part_bits(&sret_plan.parts[0], x86_agg_target), false);
+            parts[0] = anvil_mir_add_vreg_typed(lower->base.mir, ANVIL_MIR_REG_FPR, anvil_agg_part_bits(&sret_plan.parts[0], x86_agg_target(lower->plat)), false);
             if (parts[0] == ANVIL_MIR_NO_VREG || !anvil_mir_add_instr(lower->base.mir, ANVIL_MIR_OP_CALL_RESULT, parts[0], NULL, 0))
                 return false;
         } else if (sret_plan.num_parts == 2) {
@@ -489,7 +489,7 @@ static bool lower_call(x86_mir_lower_t *lower, anvil_instr_t *instr)
                 return false;
         }
         for (unsigned part = 0; part < sret_plan.num_parts; part++)
-            if (!anvil_agg_store_part(lower->base.mir, &sret_plan.parts[part], parts[part], sret_object, x86_agg_target))
+            if (!anvil_agg_store_part(lower->base.mir, &sret_plan.parts[part], parts[part], sret_object, x86_agg_target(lower->plat)))
                 return false;
         return true;
     }

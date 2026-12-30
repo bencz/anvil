@@ -40,8 +40,8 @@ The following are rejected or diagnosed, rather than parsed and discarded:
 - C11 atomics and thread-local storage;
 - an object aligned (by `_Alignas`, or by its type, a member's `_Alignas`
   raising a record's) beyond the target's largest alignment for its storage
-  (`anvil_ctx_max_stack_alignment`, `anvil_ctx_max_global_alignment`: 8
-  on the SystemZ family), and `_Alignas` on a bit-field, a typedef, a
+  (`anvil_ctx_max_stack_alignment`, `anvil_ctx_max_global_alignment`: 16
+  on the stack of x86-64, ARM64 and PowerPC, 8 for a global under HLASM), and `_Alignas` on a bit-field, a typedef, a
   parameter, a `register` object or a function (C11 6.7.5p2);
 - type specifiers outside the combinations of C11 6.7.2p2 (`short long`,
   `int char`, a repeated `int`, `signed unsigned`);

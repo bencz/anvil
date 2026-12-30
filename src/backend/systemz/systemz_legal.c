@@ -298,12 +298,14 @@ bool anvil_mainframe_regalloc_mir_features(anvil_mir_func_t *mir, anvil_mainfram
     int num_fprs = afp ? (int)(sizeof(systemz_s390_fprs) / sizeof(int)) : (int)(sizeof(systemz_s370_fprs) / sizeof(int));
     const int *scratch_fprs = afp ? systemz_s390_scratch_fprs : systemz_s370_scratch_fprs;
     int num_scratch_fprs = afp ? (int)(sizeof(systemz_s390_scratch_fprs) / sizeof(int)) : (int)(sizeof(systemz_s370_scratch_fprs) / sizeof(int));
-    /* The pool less the frame's base under a dynamic allocation. */
+    /* The pool less the frame's base under a dynamic allocation and the
+     * entry's stack pointer in a realigned frame. */
     int gprs[SYSTEMZ_LAST_REG + 1];
     int num_gprs = 0;
-    bool dynamic = anvil_mir_moves_stack_pointer(mir);
+    int dynamic = anvil_mir_moves_stack_pointer(mir) ? desc->abi_ops->dynamic_frame_reg : -1;
+    int entry = desc->abi_ops->realigns_frame && anvil_mir_frame_realignment(mir, 1) ? desc->abi_ops->realign_entry_reg : -1;
     for (size_t i = 0; i < desc->num_alloc_gpr_regs && num_gprs < SYSTEMZ_LAST_REG + 1; i++) {
-        if (!dynamic || desc->alloc_gpr_regs[i] != desc->abi_ops->dynamic_frame_reg)
+        if (desc->alloc_gpr_regs[i] != dynamic && desc->alloc_gpr_regs[i] != entry)
             gprs[num_gprs++] = desc->alloc_gpr_regs[i];
     }
     /* Arithmetic overwrites its first operand (AR/AGR/AHI, ADBR...); the

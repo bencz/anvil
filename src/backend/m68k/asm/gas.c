@@ -95,6 +95,12 @@ typedef struct {
     size_t num_saved_fprs;
     int fpr_save_offset;
     int round_offset;
+    /* The alignment the prologue gives the frame slots and spills beyond
+     * the stack's (anvil_mir_frame_realignment; 0: none): then they lie
+     * below the ABI's realign_base_reg + local_bias, which is aligned to it,
+     * while the saves stay below the frame pointer. */
+    uint32_t realign;
+    int local_bias;
 
     /* The condition the compare of `fused_def` printed for its flag readers
      * up to `fused_last` (anvil_mir_isel_flag_readers; ANVIL_MIR_NO_VREG:
@@ -329,6 +335,20 @@ static void m68k_slot_operand(m68k_emit_t *emit, int offset, int64_t disp, char 
     m68k_frame_operand(emit, -(int64_t)offset + disp, out);
 }
 
+/* `disp` bytes into frame slot `slot` (a spill where negative) laid out
+ * at `offset`: below the frame pointer, or the realigned base's end; an
+ * incoming slot is the caller's, off the frame pointer. */
+static void m68k_local_operand(m68k_emit_t *emit, int slot, int offset, int64_t disp, char out[M68K_OPERAND])
+{
+    anvil_mir_frame_slot_info_t info;
+    bool incoming = slot >= 0 && anvil_mir_get_frame_slot_info(emit->mir, slot, &info) && info.incoming;
+    if (!emit->realign || incoming) {
+        m68k_slot_operand(emit, offset, disp, out);
+        return;
+    }
+    m68k_based_operand(emit, m68k_gpr_names[emit->abi->realign_base_reg], (int64_t)emit->local_bias - offset + disp, out);
+}
+
 /* anvil_dwarf_slot_location_fn: the slot below the frame pointer (a6,
  * DWARF register 14: d0 to d7 are 0 to 7, a0 to a7 8 to 15), once the
  * whole function runs with its frame. */
@@ -336,10 +356,16 @@ static bool m68k_slot_location(const void *printer, int slot, unsigned *dwarf_re
 {
     enum { M68K_DWARF_FRAME_POINTER = 14 };
     const m68k_emit_t *emit = printer;
-    if (!emit->has_frame || emit->wrapped || slot < 0 || (size_t)slot >= emit->num_frame_slot_offsets)
+    anvil_mir_frame_slot_info_t info;
+    if (!emit->has_frame || emit->wrapped || slot < 0 || (size_t)slot >= emit->num_frame_slot_offsets || !anvil_mir_get_frame_slot_info(emit->mir, slot, &info))
         return false;
     *dwarf_register = M68K_DWARF_FRAME_POINTER;
     *offset = -(int64_t)emit->frame_slot_offsets[slot];
+    if (emit->realign && !info.incoming) {
+        /* d0 to d7, then a0 to a7. */
+        *dwarf_register = (unsigned)emit->abi->realign_base_reg;
+        *offset += emit->local_bias;
+    }
     return true;
 }
 
@@ -376,7 +402,7 @@ static void m68k_memory(m68k_emit_t *emit, size_t index, const anvil_mir_instr_i
     }
     if (!indexed && m68k_fold_frame(emit, base, &slot, &offset)) {
         if (m68k_frame_slot_offset(emit, slot, &slot_offset))
-            m68k_slot_operand(emit, slot_offset, offset + disp, out);
+            m68k_local_operand(emit, slot, slot_offset, offset + disp, out);
         return;
     }
     int base_reg = m68k_phys(emit, base);
@@ -764,8 +790,15 @@ static bool m68k_prepare_frame(m68k_emit_t *emit)
 
     int offset = 0;
     int saved[M68K_NUM_GPR];
+    emit->realign = anvil_mir_frame_realignment(mir, M68K_WORD_BYTES);
     emit->num_saved_gprs = anvil_mir_isel_saved_registers(mir, &emit->isel, ANVIL_MIR_REG_GPR, emit->abi->alloc_gpr, emit->abi->num_alloc_gpr,
                                                           emit->abi->call_gpr_clobbers, saved);
+    /* The realigned frame's base, out of the allocation's pool (MachineIR
+     * allocated elsewhere must leave it), is the caller's register. */
+    if (emit->realign && anvil_mir_isel_writes(mir, &emit->isel, ANVIL_MIR_REG_GPR, emit->abi->realign_base_reg))
+        return false;
+    if (emit->realign && emit->num_saved_gprs < M68K_NUM_GPR)
+        saved[emit->num_saved_gprs++] = emit->abi->realign_base_reg;
     /* movem stores in register order (d0-d7, a0-a7) upward. */
     for (int reg = 0, n = 0; reg < M68K_NUM_GPR; reg++)
         for (size_t s = 0; s < emit->num_saved_gprs; s++)
@@ -791,14 +824,23 @@ static bool m68k_prepare_frame(m68k_emit_t *emit)
     }
 
     /* Spill slots in whole words: a narrow value spills as its register.
-     * The incoming arguments sit above the return address and the saved fp. */
+     * The incoming arguments sit above the return address and the saved fp.
+     * A realigned frame lays its slots out below the end of an area of its
+     * own, above the outgoing arguments, a multiple of its alignment. */
     anvil_mir_slot_rules_t rules = {M68K_WORD_BYTES, emit->abi->stack_alignment, M68K_WORD_BYTES, M68K_WORD_BYTES, true, 0, M68K_FRAME_INCOMING_BYTES};
-    if (!anvil_mir_layout_slots(mir, offset, &rules, &emit->frame_slot_offsets, &emit->num_frame_slot_offsets, &emit->spill_offsets, &emit->num_spill_offsets,
-                                &offset))
+    emit->local_bias = 0;
+    if (emit->realign) {
+        if (!anvil_mir_layout_realigned_slots(mir, &rules, emit->realign, emit->outgoing_size, &emit->frame_slot_offsets, &emit->num_frame_slot_offsets,
+                                              &emit->spill_offsets, &emit->num_spill_offsets, &emit->local_bias) ||
+            !anvil_add_align_int(offset, 0, (int)emit->abi->stack_alignment, &emit->frame_size))
+            return false;
+    } else if (!anvil_mir_layout_slots(mir, offset, &rules, &emit->frame_slot_offsets, &emit->num_frame_slot_offsets, &emit->spill_offsets,
+                                       &emit->num_spill_offsets, &offset) ||
+               !anvil_add_align_int(offset, 0, (int)emit->abi->stack_alignment, &offset) ||
+               !anvil_add_align_int(offset, emit->outgoing_size, 1, &emit->frame_size)) {
         return false;
-    if (!anvil_add_align_int(offset, 0, (int)emit->abi->stack_alignment, &offset) || !anvil_add_align_int(offset, emit->outgoing_size, 1, &emit->frame_size))
-        return false;
-    emit->has_frame = emit->frame_size > 0 || needs_pointer;
+    }
+    emit->has_frame = emit->frame_size > 0 || needs_pointer || emit->realign;
     return true;
 }
 
@@ -830,6 +872,23 @@ static void m68k_frame_entry(m68k_emit_t *emit)
         m68k_register_list(emit->saved_fprs, emit->num_saved_fprs, m68k_fpr_names, list, sizeof(list));
         m68k_slot_operand(emit, emit->fpr_save_offset, 0, slot);
         m68k_line(emit, "fmovem.%s %s,%s", m68k_fp_reg_size(emit), list, slot);
+    }
+    if (emit->realign) {
+        /* The base <- the stack pointer less the slots' area, rounded
+         * down; and works in a data register only, d0 kept across it in a
+         * word of the area, above the base (a wrapped frame enters with
+         * values live). */
+        const char *base = m68k_gpr_names[emit->abi->realign_base_reg];
+        if (anvil_mir_isel_fits_int16(-(int64_t)emit->local_bias))
+            m68k_line(emit, "lea %d(%%sp),%%sp", -emit->local_bias);
+        else
+            m68k_line(emit, "sub.l #%d,%%sp", emit->local_bias);
+        m68k_line(emit, "move.l %%d0,-(%%sp)");
+        m68k_line(emit, "move.l %%sp,%%d0");
+        m68k_line(emit, "and.l #%d,%%d0", -(int)emit->realign);
+        m68k_line(emit, "move.l %%d0,%s", base);
+        m68k_line(emit, "move.l (%%sp),%%d0");
+        m68k_line(emit, "move.l %s,%%sp", base);
     }
 }
 
@@ -1978,7 +2037,7 @@ static void m68k_emit_spill(m68k_emit_t *emit, size_t index, const anvil_mir_ins
     if (!vinfo || emit->failed)
         return;
     char memory[M68K_OPERAND];
-    m68k_slot_operand(emit, emit->spill_offsets[info->spill_slot], 0, memory);
+    m68k_local_operand(emit, -1, emit->spill_offsets[info->spill_slot], 0, memory);
     if (vinfo->reg_class == ANVIL_MIR_REG_FPR) {
         const char *size = m68k_fp_mem_size(slot.size_bits);
         if (load)
@@ -2044,11 +2103,9 @@ static void m68k_emit_call_stack_arg(m68k_emit_t *emit, size_t index, const anvi
     m68k_line(emit, "move.l %s,%s", operand, memory);
 }
 
-/* The address `disp`(%fp) into general register `reg`. */
-static void m68k_frame_address(m68k_emit_t *emit, int64_t disp, int reg)
+/* The address of memory operand `memory` into general register `reg`. */
+static void m68k_load_address(m68k_emit_t *emit, const char *memory, int reg)
 {
-    char memory[M68K_OPERAND];
-    m68k_frame_operand(emit, disp, memory);
     if (m68k_is_data_reg(reg)) {
         m68k_line(emit, "lea %s,%%a0", memory);
         m68k_move_gpr(emit, reg, M68K_A0);
@@ -2057,14 +2114,25 @@ static void m68k_frame_address(m68k_emit_t *emit, int64_t disp, int reg)
     }
 }
 
+/* The address `disp`(%fp) into general register `reg`. */
+static void m68k_frame_address(m68k_emit_t *emit, int64_t disp, int reg)
+{
+    char memory[M68K_OPERAND];
+    m68k_frame_operand(emit, disp, memory);
+    m68k_load_address(emit, memory, reg);
+}
+
 static void m68k_emit_frame_addr(m68k_emit_t *emit, const anvil_mir_instr_info_t *info)
 {
     int offset;
     if (!anvil_mir_isel_materialize(&emit->isel, info->def))
         return;
     int reg = m68k_phys(emit, info->def);
-    if (!emit->failed && m68k_frame_slot_offset(emit, info->frame_slot, &offset))
-        m68k_frame_address(emit, -(int64_t)offset + (info->has_imm ? info->imm : 0), reg);
+    char memory[M68K_OPERAND];
+    if (emit->failed || !m68k_frame_slot_offset(emit, info->frame_slot, &offset))
+        return;
+    m68k_local_operand(emit, info->frame_slot, offset, info->has_imm ? info->imm : 0, memory);
+    m68k_load_address(emit, memory, reg);
 }
 
 static void m68k_emit_symbol_addr(m68k_emit_t *emit, const anvil_mir_instr_info_t *info)

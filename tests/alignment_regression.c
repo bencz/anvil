@@ -26,18 +26,30 @@ static int failures = 0;
 typedef struct {
     const char *name;
     anvil_arch_t arch;
+    /* The most an object on the stack (an automatic one, a by-value
+     * argument's copy) and a global take (anvil_ctx_max_stack_alignment: a
+     * page where the prologue realigns the frame). */
     size_t stack_align, global_align;
     const char *aligned_16; /* how the printer aligns a global to 16 (NULL: refused) */
     anvil_abi_t abi;
 } target_t;
 
+enum { PAGE = ANVIL_MIR_FRAME_ALIGN_MAX };
+
 static const target_t targets[] = {
-    {"x86-64", ANVIL_ARCH_X86_64, 16, 65536, "\t.p2align 4\n", ANVIL_ABI_DEFAULT}, {"i386", ANVIL_ARCH_X86, 16, 65536, "\t.p2align 4\n", ANVIL_ABI_DEFAULT},
-    {"arm64", ANVIL_ARCH_ARM64, 16, 65536, "\t.p2align 4\n", ANVIL_ABI_DEFAULT},   {"ppc32", ANVIL_ARCH_PPC32, 16, 65536, "\t.p2align 4\n", ANVIL_ABI_DEFAULT},
-    {"ppc64", ANVIL_ARCH_PPC64, 16, 65536, "\t.p2align 4\n", ANVIL_ABI_DEFAULT},   {"ppc64le", ANVIL_ARCH_PPC64LE, 16, 65536, "\t.p2align 4\n", ANVIL_ABI_DEFAULT},
-    {"s370", ANVIL_ARCH_S370, 8, 8, NULL, ANVIL_ABI_DEFAULT},                     {"s370-xa", ANVIL_ARCH_S370_XA, 8, 8, NULL, ANVIL_ABI_DEFAULT},
-    {"s390", ANVIL_ARCH_S390, 8, 8, NULL, ANVIL_ABI_DEFAULT},                     {"zarch", ANVIL_ARCH_ZARCH, 8, 8, NULL, ANVIL_ABI_DEFAULT},
-    {"m68k", ANVIL_ARCH_M68K, 4, 65536, "\t.p2align 4\n", ANVIL_ABI_DEFAULT},
+    {"x86-64", ANVIL_ARCH_X86_64, 16, 65536, "\t.p2align 4\n", ANVIL_ABI_DEFAULT},
+    {"i386", ANVIL_ARCH_X86, PAGE, 65536, "\t.p2align 4\n", ANVIL_ABI_DEFAULT},
+    {"i386 Win32", ANVIL_ARCH_X86, PAGE, 8192, "\t.p2align 4\n", ANVIL_ABI_WIN64},
+    {"arm64", ANVIL_ARCH_ARM64, 16, 65536, "\t.p2align 4\n", ANVIL_ABI_DEFAULT},
+    {"ppc32", ANVIL_ARCH_PPC32, 16, 65536, "\t.p2align 4\n", ANVIL_ABI_DEFAULT},
+    {"ppc64", ANVIL_ARCH_PPC64, 16, 65536, "\t.p2align 4\n", ANVIL_ABI_DEFAULT},
+    {"ppc64le", ANVIL_ARCH_PPC64LE, 16, 65536, "\t.p2align 4\n", ANVIL_ABI_DEFAULT},
+    {"s370", ANVIL_ARCH_S370, PAGE, 8, NULL, ANVIL_ABI_DEFAULT},
+    {"s370-xa", ANVIL_ARCH_S370_XA, PAGE, 8, NULL, ANVIL_ABI_DEFAULT},
+    {"s390", ANVIL_ARCH_S390, PAGE, 8, NULL, ANVIL_ABI_DEFAULT},
+    {"zarch", ANVIL_ARCH_ZARCH, PAGE, 8, NULL, ANVIL_ABI_DEFAULT},
+    {"zarch Linux", ANVIL_ARCH_ZARCH, PAGE, 65536, "\t.p2align 4\n", ANVIL_ABI_SYSV},
+    {"m68k", ANVIL_ARCH_M68K, PAGE, 65536, "\t.p2align 4\n", ANVIL_ABI_DEFAULT},
     {"x86-64 Win64", ANVIL_ARCH_X86_64, 16, 8192, "\t.p2align 4\n", ANVIL_ABI_WIN64},
     {"x86-64 Darwin", ANVIL_ARCH_X86_64, 16, 32768, "\t.p2align 4\n", ANVIL_ABI_DARWIN},
     {"arm64 Darwin", ANVIL_ARCH_ARM64, 16, 32768, "\t.p2align 4\n", ANVIL_ABI_DARWIN},

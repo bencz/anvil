@@ -163,7 +163,13 @@ enum {
      * branches are BRCL (required_features). */
     SYSTEMZ_FAR_BRANCH_REG = 15,
     SYSTEMZ_ELF_LITERAL_BASE = 12,
-    SYSTEMZ_ELF_FRAME_POINTER = 11
+    SYSTEMZ_ELF_FRAME_POINTER = 11,
+    SYSTEMZ_ELF_ENTRY_POINTER = 13,
+    /* The MVS linkage's frame base, its save area and its return address
+     * (the save area's back pointer in a realigned frame's body). */
+    SYSTEMZ_MVS_FRAME_BASE = 11,
+    SYSTEMZ_MVS_SAVE_AREA = 13,
+    SYSTEMZ_MVS_RETURN_ADDRESS = 14
 };
 
 /* The vector facility's (z13) 32 registers of 16 bytes: V0-V15 hold F0-F15
@@ -275,6 +281,12 @@ struct systemz_emit {
      * the arena's frame base, or the stack pointer once the frame is
      * allocated. */
     int frame_reg;
+    /* The alignment the prologue gives the frame beyond the stack's
+     * (anvil_mir_frame_realignment; 0: none), and the register that keeps
+     * the entry's stack pointer meanwhile (-1: none, the frame is reached
+     * from the frame base). */
+    uint32_t realign;
+    int entry_reg;
     /* The frame doubleword an image between the general and floating
      * registers passes through where the CPU has no direct move, and the
      * HFP conversions without the HFP-extension facility (prepare_frame;
@@ -476,6 +488,16 @@ typedef struct anvil_systemz_abi_ops {
      * the stack pointer, kept out of such a function's allocation pool (-1:
      * the frame never moves). */
     int dynamic_frame_reg;
+    /* The register that keeps the entry's stack pointer in a frame the
+     * prologue realigns, kept out of such a function's allocation pool (-1:
+     * the linkage reaches its caller's storage otherwise). */
+    int realign_entry_reg;
+    /* Whether the prologue realigns a frame whose slots ask for more than
+     * the stack's alignment (anvil_mir_frame_realignment), so a frame slot
+     * may take up to ANVIL_MIR_FRAME_ALIGN_MAX; a linkage whose prologue
+     * does not leaves it false, and its stack objects take at most the
+     * stack's alignment (max_stack_alignment). */
+    bool realigns_frame;
     /* Facilities the linkage's code assumes of every CPU (the Linux form
      * bases nothing in R15, the stack pointer, so it needs the relative
      * branches and LARL of the immediate-and-relative facility). */
@@ -569,6 +591,7 @@ typedef struct anvil_systemz_asm_ops {
     .cc = ANVIL_CC_MVS,                                                      \
     .parameter_list = true,                                                  \
     .dynamic_frame_reg = -1,                                                 \
+    .realign_entry_reg = -1,                                                 \
     .call_fpr_clobbers = UINT64_C(0xffff),                                   \
     .saves_every_gpr = true,                                                 \
     .call_vector_clobbers = (UINT64_C(1) << SYSTEMZ_VECTOR_REGS) - 1,        \
@@ -642,7 +665,12 @@ bool systemz_emit_narrow_load(systemz_emit_t *emit, const anvil_mir_vreg_info_t 
 /* Register `reg` holding a `bits`-wide integer extended by its signedness
  * through the whole register. */
 void systemz_emit_integer_normalize(systemz_emit_t *emit, const char *reg, uint16_t bits, bool is_signed);
+/* Frame byte `offset` as a storage operand: a displacement from the frame
+ * base when it fits, otherwise based on emitter temporary `temp` (its
+ * address from systemz_emit_frame_address); systemz_base_operand the same
+ * from register `base`. */
 const char *systemz_frame_operand(systemz_emit_t *emit, int offset, int temp, char *buf, size_t len);
+const char *systemz_base_operand(systemz_emit_t *emit, int base, int offset, int temp, char *buf, size_t len);
 bool systemz_emit_symbol_name(const systemz_emit_t *emit, char *dest, size_t max_len, const char *src);
 void systemz_emit_scaled_count(systemz_emit_t *emit, const char *reg, long long elem_size);
 bool systemz_mvs_prepare_frame(systemz_emit_t *emit);
@@ -651,6 +679,12 @@ void systemz_mvs_emit_call_stack_arg(systemz_emit_t *emit, anvil_mir_instr_info_
 void systemz_mvs_emit_call(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index);
 void systemz_mvs_emit_dynamic_alloca(systemz_emit_t *emit, anvil_mir_instr_info_t instr, anvil_mir_vreg_t count);
 void systemz_mvs_emit_stack_extent(systemz_emit_t *emit, anvil_mir_instr_info_t instr, anvil_mir_vreg_t extent);
+/* R11 <- the arena frame's base (systemz_mvs_prepare_frame): R13, rounded up
+ * to the frame's alignment where it realigns. */
+void systemz_mvs_emit_frame_base(systemz_emit_t *emit);
+/* The register that holds the frame's save area: R11, or in a realigned
+ * frame R14, loaded from the back chain of the next save area R13. */
+int systemz_mvs_save_area(systemz_emit_t *emit);
 /* Links save area `area` after `frame`'s (register numbers): `frame`'s
  * forward chain, a pointer wide at two pointers in, names `area`, and with
  * `back`, `area`'s back chain at one pointer in names `frame`. */
@@ -823,6 +857,8 @@ const char *systemz_load_immediate_on_condition(const systemz_emit_t *emit);
 /* The physical register of an allocated vreg; general register `reg` set to frame byte `offset`'s address. */
 int systemz_phys_reg(systemz_emit_t *emit, anvil_mir_vreg_t vreg);
 void systemz_emit_frame_address(systemz_emit_t *emit, int reg, int offset);
+/* Temporary `reg` <- register `base` + `offset`. */
+void systemz_emit_base_address(systemz_emit_t *emit, int reg, int base, int offset);
 /* dst = base + index + disp (index NULL: none) by LA, or LAY past its
  * 12-bit displacement (the caller checks systemz_displacement_fits);
  * neither touches the condition code. */

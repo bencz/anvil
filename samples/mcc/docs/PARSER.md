@@ -622,10 +622,11 @@ than the type's and an object whose alignment (its `_Alignas` or its type's)
 exceeds what the target gives its storage (`max_stack_align`,
 `max_static_align` of the type context, from `anvil_ctx_max_stack_alignment`
 and `anvil_ctx_max_global_alignment`); codegen applies the rest
-(`anvil_global_set_alignment`, `anvil_build_alloca_aligned`; a VLA keeps the
-stack's alignment). `_Alignas` is accepted in every mode, so the bundled
-headers use it: `jmp_buf` on 16 bytes, or on `__MCC_MAX_STACK_ALIGNMENT__`
-(the stack's, predefined from ANVIL) where that is less, 8 on SystemZ.
+(`anvil_global_set_alignment`, `anvil_build_alloca_aligned`, and for a VLA
+`anvil_build_alloca_dyn_aligned`). `_Alignas` is accepted in every mode, so the bundled
+headers use it: `jmp_buf` on 16 bytes, or where that is less on
+`__MCC_MAX_STATIC_ALIGNMENT__` (the most a static object takes, predefined
+from ANVIL beside `__MCC_MAX_STACK_ALIGNMENT__`): 8 under HLASM.
 
 The type-specifier keywords are counted and their multiset resolved once
 (`basic_type_of`, C11 6.7.2p2): a repeated keyword (other than `long`) and

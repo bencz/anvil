@@ -117,7 +117,9 @@ bool x86_classify_aggregate(const anvil_x86_plat_desc_t *plat, anvil_type_t *typ
 int64_t x86_callee_pop_bytes(const anvil_x86_cc_desc_t *desc, const anvil_x86_plat_desc_t *plat,
                              int64_t stack_arg_bytes, bool hidden_result_pointer);
 
-extern const anvil_agg_target_t x86_agg_target;
+/* Aggregate parts in words; frame objects at most the platform's stack
+ * alignment where that is less than 8 (anvil_agg_frame_object). */
+anvil_agg_target_t x86_agg_target(const anvil_x86_plat_desc_t *plat);
 
 /* Variadic arguments (abi/x86_32_varargs.c). */
 anvil_value_t *anvil_x86_build_va_arg(anvil_backend_t *be, anvil_value_t *storage, anvil_type_t *type, const char *name);
@@ -153,9 +155,14 @@ extern const size_t x86_scalar_isa_count;
 unsigned x86_operation_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape);
 size_t x86_widest_vector_bytes(anvil_backend_t *be, anvil_type_t *element);
 bool x86_has_vectors(anvil_cpu_features_t features);
-/* Whether a function keeps EBP as its frame pointer: only where ESP moves
- * within the body (dynamic allocations); elsewhere EBP is allocated. */
+/* Whether the function keeps EBP as its frame pointer: a function that
+ * moves the stack pointer or realigns its frame (anvil_mir_frame_realignment,
+ * a slot without an alignment of its own on X86_32_SLOT_ALIGN);
+ * X86_32_REALIGN_BASE bases a realigned frame's slots where the stack
+ * pointer moves. */
 bool x86_keeps_frame_pointer(const anvil_mir_func_t *mir);
+#define X86_32_SLOT_ALIGN 4
+#define X86_32_REALIGN_BASE X86_ESI
 
 int64_t x86_stack_arg_slot_size(anvil_type_t *type);
 

@@ -74,6 +74,11 @@ typedef struct {
     uint64_t call_gpr_clobbers;
     uint64_t call_fpr_clobbers;
     unsigned stack_alignment;
+    /* The address register that bases the frame slots of a frame the
+     * prologue realigns (anvil_mir_frame_realignment), out of such a
+     * function's allocation pool: a frame slot may then take up to
+     * ANVIL_MIR_FRAME_ALIGN_MAX. */
+    int realign_base_reg;
     /* Whether a call in return position may jump after the epilogue: the
      * caller pops the arguments and every callee takes them in the
      * caller-provided area, so a callee's that fit there may go there. */

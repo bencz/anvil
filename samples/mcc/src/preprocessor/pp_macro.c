@@ -367,13 +367,16 @@ void pp_define_standard_macros(mcc_preprocessor_t *pp)
     define_builtin(pp, "__WCHAR_TYPE__", model->wchar_type);
     if (model->char_is_unsigned)
         define_builtin(pp, "__CHAR_UNSIGNED__", "1");
-    /* The most an object on the stack may be aligned to, as ANVIL states it
-     * for the target (anvil_ctx_max_stack_alignment). */
+    /* The most an object on the stack and a static one may be aligned to,
+     * as ANVIL states it for the target (anvil_ctx_max_stack_alignment,
+     * anvil_ctx_max_global_alignment). */
     anvil_ctx_t *target = mcc_target_context(pp->ctx);
     if (target) {
         char alignment[32];
         snprintf(alignment, sizeof(alignment), "%zu", anvil_ctx_max_stack_alignment(target));
         define_builtin(pp, "__MCC_MAX_STACK_ALIGNMENT__", alignment);
+        snprintf(alignment, sizeof(alignment), "%zu", anvil_ctx_max_global_alignment(target));
+        define_builtin(pp, "__MCC_MAX_STATIC_ALIGNMENT__", alignment);
         anvil_cpu_model_t cpu = anvil_ctx_get_cpu(target);
         anvil_cpu_features_t features = anvil_ctx_get_cpu_features(target);
         for (size_t i = 0; i < model->cpu_macro_count; i++) {

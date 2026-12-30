@@ -9,6 +9,7 @@
 #include <anvil/anvil_cpu.h>
 #include <anvil/anvil_opt.h>
 #include <anvil/anvil_internal.h>
+#include <anvil/anvil_machine.h>
 
 #include <stdbool.h>
 #include <stdio.h>
@@ -78,7 +79,7 @@ static void test_linux_form_is_selected_by_the_abi(void)
         return;
     CHECK(anvil_ctx_set_syntax(ctx, ANVIL_SYNTAX_GAS) == ANVIL_OK, "the Linux form prints for the GNU assembler");
     CHECK(anvil_ctx_set_syntax(ctx, ANVIL_SYNTAX_HLASM) != ANVIL_OK, "the Linux form has no HLASM syntax");
-    CHECK(anvil_ctx_max_stack_alignment(ctx) == 8, "the Linux s390x stack is 8-aligned");
+    CHECK(anvil_ctx_max_stack_alignment(ctx) == ANVIL_MIR_FRAME_ALIGN_MAX, "the Linux s390x frame realigns an automatic object up to a page");
     anvil_ctx_destroy(ctx);
 
     ctx = zarch_ctx(ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z10);

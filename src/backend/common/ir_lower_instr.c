@@ -307,18 +307,22 @@ bool anvil_ir_lower_instr(anvil_ir_lower_t *lower, anvil_instr_t *instr)
 }
 
 /* A value passed or returned by value, or the object a BYVAL or SRET
- * pointer names, may land in a frame slot (the argument area, the caller's
- * copy or result), so its alignment is at most the stack's: refused here
- * with that cause rather than in the printer. */
+ * pointer names, may land in a frame slot (the caller's copy or result,
+ * the callee's copy of an argument its area does not align), so its
+ * alignment is at most what a frame slot takes (anvil_ctx_max_stack_alignment:
+ * a target whose prologue realigns places its stack arguments by words,
+ * whatever their alignment): refused here with that cause rather than in
+ * the printer. */
 static bool value_fits_stack(const anvil_ir_lower_t *lower, const anvil_type_t *type, anvil_param_attr_t attr)
 {
     if (type && attr != ANVIL_PARAM_PLAIN && type->kind == ANVIL_TYPE_PTR)
         type = type->data.pointee;
     size_t align = type ? anvil_object_alignment(type, 0) : 0;
-    if (align <= lower->stack_alignment)
+    size_t limit = anvil_ctx_max_stack_alignment(lower->func->owner_ctx);
+    if (align <= limit)
         return true;
-    anvil_set_error(lower->func->owner_ctx, ANVIL_ERR_INVALID_TYPE, "A value passed or returned aligned to %zu bytes exceeds the stack's alignment (%u)", align,
-                    lower->stack_alignment);
+    anvil_set_error(lower->func->owner_ctx, ANVIL_ERR_INVALID_TYPE, "A value passed or returned aligned to %zu bytes exceeds the most a stack object takes (%zu)", align,
+                    limit);
     return false;
 }
 
@@ -412,6 +416,7 @@ anvil_mir_func_t *anvil_ir_lower_function(anvil_ir_lower_t *lower)
     anvil_mir_func_set_linkage(lower->mir, func->linkage);
     anvil_mir_func_set_cpu_features(lower->mir, anvil_ctx_get_cpu_features(func->owner_ctx));
     anvil_mir_func_set_cpu_model(lower->mir, anvil_ctx_get_cpu(func->owner_ctx));
+    anvil_mir_func_set_stack_alignment(lower->mir, lower->stack_alignment);
     unsigned loop_max_skip;
     unsigned loop_align = anvil_ctx_loop_alignment(func->owner_ctx, &loop_max_skip);
     anvil_mir_func_set_loop_alignment(lower->mir, loop_align, loop_max_skip);

@@ -38,6 +38,14 @@ typedef struct {
      * from ESP, which stays frame_size bytes below where EBP would be
      * (the prologue reserves EBP's push slot too). */
     bool frame_pointer;
+    /* The alignment the prologue gives the frame slots and spills beyond
+     * the stack's (anvil_mir_frame_realignment; 0: none), and the size of
+     * their area, ESP's rounded down at the entry: the saves stay below
+     * EBP, the slots below the area's end, from ESP or, when the stack
+     * pointer moves, from ESI (`realign_based`). */
+    uint32_t realign;
+    int realign_size;
+    bool realign_based;
     bool fp_returns;
     /* RET_VALUE_PART's register, moved to EDX together with RET's EAX. */
     int ret_hi_phys;

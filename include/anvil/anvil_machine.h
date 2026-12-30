@@ -600,6 +600,12 @@ void anvil_mir_func_set_linkage(anvil_mir_func_t *func, anvil_linkage_t linkage)
  * its mode, is there exactly where that mode's forms may print; a caller
  * setting its own mask must include its mode's features. */
 void anvil_mir_func_set_cpu_features(anvil_mir_func_t *func, anvil_cpu_features_t features);
+/* The alignment the function's callers keep at a call (the ABI
+ * descriptor's stack alignment): lowering sets it, and the allocator and
+ * the printer read whether the frame realigns from it
+ * (anvil_mir_frame_realignment); 0 (unknown: no realignment) by default. */
+void anvil_mir_func_set_stack_alignment(anvil_mir_func_t *func, uint32_t alignment);
+uint32_t anvil_mir_func_stack_alignment(const anvil_mir_func_t *func);
 /* The CPU model the function is tuned for: printers read the model's
  * performance facts where its features say only what it can run.
  * Lowering sets it from the context; ANVIL_CPU_GENERIC by default. */
@@ -813,6 +819,16 @@ int anvil_mir_add_incoming_slot(anvil_mir_func_t *func, size_t size_bytes, uint3
 /* Whether a frame slot other than an incoming one takes frame bytes (a
  * slot whose stores went keeps none). */
 bool anvil_mir_has_local_frame_slots(const anvil_mir_func_t *func);
+/* The largest alignment a frame slot may take on a target whose prologue
+ * realigns its frame (anvil_mir_frame_realignment): a page. */
+enum { ANVIL_MIR_FRAME_ALIGN_MAX = 4096 };
+/* The alignment the prologue gives the frame beyond what the callers keep
+ * at a call (anvil_mir_func_stack_alignment): the largest alignment of a
+ * frame slot other than an incoming one (a slot of alignment 0 takes
+ * `default_align`) where that exceeds it, else 0 (no realignment).  The
+ * frame slots and the stack alignment are set at lowering, so the
+ * allocator and the printer read the same answer. */
+uint32_t anvil_mir_frame_realignment(const anvil_mir_func_t *func, uint32_t default_align);
 /* Lays the frame slots out from byte offset `start` upward (incoming slots
  * aside: their offsets are left 0), each slot's
  * address aligned to its alignment (`default_align` when 0): the address is
@@ -856,6 +872,12 @@ typedef struct {
  * stays allocated. */
 bool anvil_mir_layout_slots(const anvil_mir_func_t *func, int start, const anvil_mir_slot_rules_t *rules, int **frame_offsets, size_t *num_frame,
                             int **spill_offsets, size_t *num_spill, int *end);
+/* The same for a frame that realigns to `realign` (anvil_mir_frame_realignment):
+ * the slots laid out from 0 with `rules` aligned to it from an aligned base,
+ * addressed from the end of an area of their own above `outgoing` bytes of
+ * outgoing arguments; `area` receives its size, a multiple of `realign`. */
+bool anvil_mir_layout_realigned_slots(const anvil_mir_func_t *func, const anvil_mir_slot_rules_t *rules, uint32_t realign, int outgoing, int **frame_offsets,
+                                      size_t *num_frame, int **spill_offsets, size_t *num_spill, int *area);
 /* The bytes the outgoing stack arguments of the function's calls reach:
  * each CALL_STACK_ARG at its offset, the value rounded up to whole slots of
  * `slot_bytes` (a sibling call's in the incoming area aside).  False for a

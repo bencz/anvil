@@ -122,6 +122,12 @@ typedef struct {
     const char *frame_reg;
     unsigned frame_dwarf_register; /* frame_reg's number in the psABI's DWARF register mapping */
     int frame_bias;
+    /* The register a realigned frame's own slots and spills are addressed
+     * from, with its DWARF number and bias (NULL: frame_reg's, as the
+     * saves and the incoming slots always are). */
+    const char *slot_reg;
+    unsigned slot_dwarf_register;
+    int slot_bias;
     int min_gpr_move;
     /* Integer operations and copies narrower than this compute at this
      * width (the low bytes are the same; a 32-bit write defines the whole
@@ -385,7 +391,7 @@ void x86_gas_emit_call_stack_arg(x86_gas_t *gas, size_t index, const anvil_mir_i
 /* "<prefix><function>_<block name>", as a definition or a reference. */
 bool x86_gas_emit_label(anvil_strbuf_t *code, const char *label_prefix, const anvil_mir_func_t *mir, anvil_mir_block_t block);
 /* The frame registers' DWARF numbers (the x86-64 and i386 psABIs). */
-enum { X86_64_DWARF_RBP = 6, X86_64_DWARF_RSP = 7, X86_32_DWARF_ESP = 4, X86_32_DWARF_EBP = 5 };
+enum { X86_64_DWARF_RBP = 6, X86_64_DWARF_RSP = 7, X86_32_DWARF_ESP = 4, X86_32_DWARF_EBP = 5, X86_32_DWARF_ESI = 6 };
 
 /* anvil_dwarf_slot_location_fn of the printers (an x86_gas_t). */
 bool x86_gas_slot_location(const void *printer, int slot, unsigned *dwarf_register, int64_t *offset);

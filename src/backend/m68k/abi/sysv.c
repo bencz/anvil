@@ -41,6 +41,7 @@ const anvil_m68k_abi_t anvil_m68k_sysv_abi = {
     .call_gpr_clobbers = (UINT64_C(1) << M68K_D0) | (UINT64_C(1) << M68K_D1) | (UINT64_C(1) << M68K_A0) | (UINT64_C(1) << M68K_A1),
     .call_fpr_clobbers = UINT64_C(0x3),
     .stack_alignment = M68K_STACK_ALIGNMENT,
+    .realign_base_reg = M68K_A5,
     .sibling_calls = true,
     .format = &anvil_obj_format_elf,
     .runtime_helpers = &anvil_libgcc_helpers,

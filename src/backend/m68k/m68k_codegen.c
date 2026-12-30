@@ -148,7 +148,7 @@ static bool m68k_sibling_calls(anvil_backend_t *be)
 static size_t m68k_max_stack_alignment(anvil_backend_t *be)
 {
     (void)be;
-    return anvil_m68k_sysv_abi.stack_alignment;
+    return ANVIL_MIR_FRAME_ALIGN_MAX;
 }
 
 static size_t m68k_max_global_alignment(anvil_backend_t *be)

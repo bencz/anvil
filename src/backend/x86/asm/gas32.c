@@ -196,6 +196,7 @@ static bool x86_prepare_frame(x86_mir_emit_t *emit)
     emit->fp_returns = x86_func_returns_fp(emit->base.mir);
 
     int offset = 0;
+    emit->realign = anvil_mir_frame_realignment(emit->base.mir, X86_32_SLOT_ALIGN);
     emit->frame_pointer = x86_keeps_frame_pointer(emit->base.mir);
     /* Without a frame pointer the saves are pushes, the first into EBP's
      * would-be slot (offset 0). */
@@ -209,6 +210,12 @@ static bool x86_prepare_frame(x86_mir_emit_t *emit)
     int pool_size = x86_gpr_pool(emit->base.mir, convention, pool);
     size_t count = anvil_mir_isel_saved_registers(emit->base.mir, &emit->base.isel, ANVIL_MIR_REG_GPR, pool, (size_t)pool_size, convention->call_gpr_clobbers,
                                                   saved);
+    emit->realign_based = emit->realign && anvil_mir_moves_stack_pointer(emit->base.mir);
+    /* The base is out of the pool: MachineIR allocated elsewhere must leave it. */
+    if (emit->realign_based && anvil_mir_isel_writes(emit->base.mir, &emit->base.isel, ANVIL_MIR_REG_GPR, X86_32_REALIGN_BASE))
+        return false;
+    if (emit->realign_based)
+        saved[count++] = X86_32_REALIGN_BASE;
     for (size_t c = 0; c < count; c++) {
         emit->gpr_save_offsets[saved[c]] = offset = first_save + 4 * emit->num_pushes;
         emit->num_pushes++;
@@ -243,8 +250,25 @@ static bool x86_prepare_frame(x86_mir_emit_t *emit)
 
     /* Addressed downward from EBP (or ESP at the same distance), which lies
      * 8 bytes above an aligned boundary: the return address and the saved
-     * EBP (or its slot) below the caller's aligned ESP. */
-    anvil_mir_slot_rules_t rules = {4, (uint32_t)emit->plat->stack_alignment, 4, 4, true, X86_32_FRAME_BASE_MISALIGN, emit->base.incoming_base};
+     * EBP (or its slot) below the caller's aligned ESP.  A realigned frame
+     * lays them out below the end of an area of their own, aligned, above
+     * the outgoing arguments. */
+    anvil_mir_slot_rules_t rules = {X86_32_SLOT_ALIGN, (uint32_t)emit->plat->stack_alignment, 4, 4, true, X86_32_FRAME_BASE_MISALIGN, emit->base.incoming_base};
+    emit->base.slot_reg = NULL;
+    if (emit->realign) {
+        if (!anvil_mir_layout_realigned_slots(emit->base.mir, &rules, emit->realign, emit->base.outgoing_size, &emit->base.frame_slot_offsets,
+                                              &emit->base.num_frame_slot_offsets, &emit->base.spill_offsets, &emit->base.num_spill_offsets,
+                                              &emit->realign_size) ||
+            !anvil_add_align_int(offset, 0, X86_32_SLOT_ALIGN, &emit->base.frame_size))
+            return false;
+        emit->base.slot_reg = x86_gas_gpr(emit->realign_based ? X86_32_REALIGN_BASE : X86_ESP, 4);
+        emit->base.slot_dwarf_register = emit->realign_based ? X86_32_DWARF_ESI : X86_32_DWARF_ESP;
+        emit->base.slot_bias = emit->realign_size;
+        emit->base.frame_reg = "ebp";
+        emit->base.frame_dwarf_register = X86_32_DWARF_EBP;
+        emit->base.frame_bias = 0;
+        return true;
+    }
     if (!anvil_mir_layout_slots(emit->base.mir, offset, &rules, &emit->base.frame_slot_offsets, &emit->base.num_frame_slot_offsets, &emit->base.spill_offsets,
                                 &emit->base.num_spill_offsets, &offset))
         return false;
@@ -324,6 +348,8 @@ static void x86_emit_frame_entry(x86_mir_emit_t *emit)
             anvil_strbuf_append(&emit->base.code, "\t.cfi_def_cfa_register %ebp\n");
         if (emit->base.frame_size > 0)
             anvil_strbuf_appendf(&emit->base.code, "\tsubl $%d, %%esp\n", emit->base.frame_size);
+        if (emit->realign)
+            anvil_strbuf_appendf(&emit->base.code, "\tandl $%d, %%esp\n\tsubl $%d, %%esp\n", -(int)emit->realign, emit->realign_size);
     } else {
         /* The same layout from ESP: the saves pushed, from EBP's would-be
          * slot down, then the rest. */
@@ -353,6 +379,9 @@ static void x86_emit_frame_entry(x86_mir_emit_t *emit)
                 anvil_strbuf_appendf(&emit->base.code, "\t.cfi_offset %%%s, %d\n", x86_gas_gpr(reg, 4), -emit->gpr_save_offsets[reg] - 8);
         }
     }
+    /* The realigned slots' base, once the caller's value is saved. */
+    if (emit->realign_based)
+        anvil_strbuf_appendf(&emit->base.code, "\tmovl %%esp, %%%s\n", emit->base.slot_reg);
 }
 
 /* The epilogue, leaving through `exit`: a return, or a sibling call's

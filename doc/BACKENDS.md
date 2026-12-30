@@ -803,13 +803,17 @@ and GPR operands of a binary operation
 take its result's width (`anvil_ir_resize`, `anvil_ir_match_operand_sizes`).
 Stack objects too (`anvil_ir_lower_alloca`): a frame slot of the IR type's
 own size and alignment (`anvil_type_size`, `anvil_type_align`, so a packed
-struct is byte aligned) or the ALLOCA's stricter one, at most the stack's,
-which each ABI descriptor states (`stack_alignment`) and the printer's
-frame layout reads too: a larger one is an error, never a misaligned slot
-(`anvil_ctx_max_stack_alignment` lets the front end diagnose it first;
-Win32 states 16 though its callers keep only 4, REVIEW R80); a
+struct is byte aligned) or the ALLOCA's stricter one, at most what the
+target states (`anvil_ctx_max_stack_alignment`, the backend's
+`max_stack_alignment`): the stack's alignment, which each ABI descriptor
+states (`stack_alignment`, what the callers keep at a call), or a page
+(`ANVIL_MIR_FRAME_ALIGN_MAX`) where the prologue realigns the frame ("Frame
+Realignment" below); a larger one is an error, never a misaligned slot.  A
 counted ALLOCA allocates count elements dynamically, the count at the
-address width, and `anvil_ir_lower_stack_extent` turns STACK_SAVE and
+address width; one aligned beyond the stack's alignment
+(`anvil_build_alloca_dyn_aligned`) allocates enough elements more to cover
+the distance and rounds the area's address up, in the shared lowering, so
+no printer aligns it; and `anvil_ir_lower_stack_extent` turns STACK_SAVE and
 STACK_RESTORE into their MIR operations (each printer copies the stack
 pointer to or from the register; doc/IR.md, "stack_save / stack_restore").  Globals take their alignment (`anvil_global_alignment`:
 the type's or a stricter one) on every target (`anvil_gnu_emit_globals`),
@@ -3558,6 +3562,69 @@ passes arguments in registers and a caller-provided area as the other ELF
 ABIs do and makes them (`sibling_calls` in `elf64`). O0 and Og keep every
 call.
 
+### Frame Realignment
+
+A frame slot aligned beyond what the callers keep at a call (an automatic
+object aligned beyond its type, a by-value argument's copy aligned beyond
+the stack) makes the prologue realign the frame.  The rule is one, in the
+MachineIR layer: `anvil_mir_frame_realignment(mir, default_align)` returns
+the largest alignment of a frame slot other than an incoming one where it
+exceeds the stack alignment the shared lowering records on the function
+(`anvil_mir_func_set_stack_alignment`, the descriptor's), else 0.  Frame
+slots and that alignment exist before register allocation, so the allocator
+(which keeps the registers the realigned frame needs out of the pool) and
+the printer (which lays the slots out and prints the prologue) read the same
+answer, whichever API entry drives them.  The frame is then two parts: what
+the entry's stack pointer or frame pointer reaches (the saved registers, the
+incoming arguments, the variadic save area, a sibling call's arguments)
+stays addressed from there, and the frame's own slots and spills from a
+base aligned to the realignment (`anvil_mir_layout_realigned_slots` on the
+targets that address them from the end of an area of their own).  A register
+that bases the realigned slots is out of the allocation pool, saved before
+the prologue sets it, and a printer refuses MachineIR that writes it.  A
+frame object the shared aggregate helpers make (an SRET result kept in
+registers, a by-value copy) is raised to 8 bytes or to the stack's alignment
+where that is less (`anvil_agg_target_t.frame_align`), so the raise alone
+never realigns; an aggregate aligned beyond the stack still does.  A linkage
+states whether its prologue realigns (SystemZ `realigns_frame`; a linkage
+that does not keeps its stack objects within `stack_alignment`).  A target that realigns states it with
+`max_stack_alignment` returning `ANVIL_MIR_FRAME_ALIGN_MAX`, and its stack
+arguments must be placed by words whatever their alignment, so a by-value
+argument aligned beyond the stack reaches its callee in a copy
+(`value_fits_stack` checks against the same limit).  What each linkage
+states and prints:
+
+- **i386** (every platform: Linux and Darwin keep 16, Win32 4, as MSVC's
+  callers): the frame keeps EBP (`x86_keeps_frame_pointer`); the prologue
+  allocates the saves below EBP, then `andl $-A, %esp` and the slots' area,
+  a multiple of A, with the outgoing arguments at its bottom.  The slots are
+  addressed from ESP (`x86_gas_t.slot_reg`), or from ESI
+  (`X86_32_REALIGN_BASE`, out of the pool and saved) where a dynamic
+  allocation moves ESP; EBP's `leave`-style epilogue restores the stack.
+- **m68k** (`anvil_m68k_abi_t.realign_base_reg`, a5): `link` allocates the
+  saves below a6; the prologue then lowers the stack pointer by the slots'
+  area and rounds it down through d0 (kept across in the area), copying it
+  to a5, which addresses the slots and spills; `unlk` restores the stack.
+- **Linux s390x** (`systemz_abi_ops_t.realigns_frame`, `realign_entry_reg`
+  R13): after the STMG into the caller's save area, R13 keeps the entry's
+  stack pointer (the call-frame record's register from there on), the
+  prologue lowers R15 by the frame and the saved FPRs and clears its low
+  bits with `NILL`; the FPRs are saved just below the entry's stack pointer
+  and the register save area, incoming and variadic arguments and a sibling
+  call's stack arguments are reached from R13 (`elf_entry_base`); the LMG
+  restores both.
+- **MVS arenas** (`realigns_frame`): R11, the frame's base, is R13 rounded
+  up to the alignment (`systemz_mvs_emit_frame_base`, `LA` and a shift pair:
+  no literal), `frame_size` covers the distance, and the save-area chain is
+  stored from R13 in the prologue and from its back pointer after a dynamic
+  allocation (`systemz_mvs_save_area`).
+
+x86-64, ARM64 and the PowerPC family do not realign: their ABIs keep 16
+bytes at every call, and an object aligned beyond that is refused (REVIEW
+R470).  Win32 i386 frames are not probed page by page (no frame is there,
+realigned or not; REVIEW R471), so a frame larger than a page may step over
+the guard page.
+
 ### Atomics
 
 Every backend lowers an atomic operation through `anvil_ir_lower_atomic`
@@ -3609,7 +3676,8 @@ run-time library's routines before that point.
   on an even/odd pair, R107). `atomic_regression` checks the forms per CPU
   model and syntax, `condition_flags_regression` that a compare's readers
   after one test again, and `tests/run_qemu.py --arch=s390x` runs the
-  atomic runtime for the z900, z10, z196 and zEC12.
+  atomic runtime (every width at every aligned offset, bytes and halfwords
+  signed and unsigned) for the z900, z10, z196 and zEC12.
 
 ### Writeback Addressing
 
@@ -3944,8 +4012,8 @@ object, `anvil_ir_fp_to_words`), small aggregates in d0:d1 and
 others through the hidden pointer in a1; d2-d7, a2-a6 and fp2-fp7 survive
 calls.  The psABI aligns every scalar wider than a byte to 2
 (`anvil_arch_info_t.max_scalar_align`, `wide_scalar_align`) and the stack to
-4: an automatic object or by-value argument aligned to more is refused
-(`anvil_ctx_max_stack_alignment`), as on every target.  Output is GAS's
+4: a frame holding an automatic object or a by-value argument's copy
+aligned to more realigns ("Frame Realignment"), up to a page.  Output is GAS's
 Motorola syntax (`asm/gas.c`), with `.L` local labels and `%`-prefixed
 registers; the frame is `link`/`unlk` on a6, the callee-saved registers
 saved with `movem.l`, a function's floating constants in its own literal
@@ -4075,9 +4143,6 @@ Limitations, each for a stated reason:
 - **Position-independent code** is not implemented: the backend states no
   `reloc_model_supported` hook, so `anvil_ctx_set_reloc_model` refuses PIC
   and PIE; the executables are static.
-- **Stack alignment above 4** is refused (`_Alignas(16)` automatics,
-  over-aligned by-value arguments): it needs the prologue realignment that
-  REVIEW R80 describes for Win32 (SystemZ, whose stack keeps 8, needs it too).
 - **Double rounding on the 68881** (68020, 68030): every floating result,
   `fsqrt` and the four operations included, is rounded to extended precision
   and then to its format through the frame's rounding slot, so a result next

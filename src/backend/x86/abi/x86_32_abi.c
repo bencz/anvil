@@ -97,11 +97,14 @@ static const anvil_x86_plat_desc_t x86_plat_descs[] = {
      .small_aggregates_in_regs = true, .float_aggregates_in_x87 = true, .callee_pops_sret = true, .stack_alignment = 16, .local_cc = ANVIL_CC_FASTCALL, .sibling_calls = true,
      .format = &anvil_obj_format_macho, .runtime_helpers = &anvil_libgcc_helpers},
     {.platform = X86_PLAT_COFF, .sym_prefix = "_", .is_macho = false, .is_coff = true,
-     .small_aggregates_in_regs = true, .float_aggregates_in_x87 = true, .callee_pops_sret = false, .stack_alignment = 16, .local_cc = ANVIL_CC_FASTCALL, .sibling_calls = true,
+     .small_aggregates_in_regs = true, .float_aggregates_in_x87 = true, .callee_pops_sret = false, .stack_alignment = 4, .local_cc = ANVIL_CC_FASTCALL, .sibling_calls = true,
      .format = &anvil_obj_format_coff, .runtime_helpers = &anvil_libgcc_helpers},
 };
 
-const anvil_agg_target_t x86_agg_target = {4, false, 0};
+anvil_agg_target_t x86_agg_target(const anvil_x86_plat_desc_t *plat)
+{
+    return (anvil_agg_target_t){4, false, (unsigned)plat->stack_alignment};
+}
 
 const anvil_x86_cc_desc_t *anvil_x86_get_cc_desc(anvil_cc_t cc)
 {
@@ -179,7 +182,7 @@ bool x86_classify_aggregate(const anvil_x86_plat_desc_t *plat, anvil_type_t *typ
         plan->placement = X86_AGG_REGS;
         plan->num_parts = type->size > 4 ? 2 : 1;
         for (unsigned i = 0; i < plan->num_parts; i++)
-            plan->parts[i] = anvil_agg_chunk(type->size, 4 * i, x86_agg_target);
+            plan->parts[i] = anvil_agg_chunk(type->size, 4 * i, x86_agg_target(plat));
     }
     return true;
 }

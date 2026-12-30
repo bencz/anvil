@@ -63,10 +63,12 @@ static bool x86_sibling_calls(anvil_backend_t *be)
     return plat && plat->sibling_calls;
 }
 
+/* Every platform's prologue realigns a frame whose slots ask for more
+ * than its callers keep (asm/gas32.c). */
 static size_t x86_max_stack_alignment(anvil_backend_t *be)
 {
-    const anvil_x86_plat_desc_t *plat = anvil_x86_get_plat_desc(be->ctx ? be->ctx->abi : ANVIL_ABI_DEFAULT);
-    return plat ? (size_t)plat->stack_alignment : 0;
+    (void)be;
+    return ANVIL_MIR_FRAME_ALIGN_MAX;
 }
 
 static size_t x86_max_global_alignment(anvil_backend_t *be)
@@ -90,7 +92,7 @@ static size_t x86_aggregate_register_parts(anvil_backend_t *be, anvil_cc_t cc, a
     const anvil_x86_plat_desc_t *plat = anvil_x86_get_plat_desc(be->ctx ? be->ctx->abi : ANVIL_ABI_DEFAULT);
     if (!x86_classify_aggregate(plat, type, is_return, &plan) || plan.placement != X86_AGG_REGS)
         return 0;
-    return anvil_agg_register_parts(plan.parts, plan.num_parts, x86_agg_target, parts);
+    return anvil_agg_register_parts(plan.parts, plan.num_parts, x86_agg_target(plat), parts);
 }
 
 /* anvil_backend_ops_t.select_branchless: CMOVcc where the CPU has it (P6

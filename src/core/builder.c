@@ -430,16 +430,22 @@ anvil_value_t *anvil_build_alloca(anvil_ctx_t *ctx, anvil_type_t *type, const ch
     return finish_value(ctx, instr);
 }
 
-anvil_value_t *anvil_build_alloca_aligned(anvil_ctx_t *ctx, anvil_type_t *type, size_t align, const char *name)
+/* An alloca of either kind (`count` NULL: a fixed one) aligned to `align`. */
+static anvil_value_t *build_alloca_aligned(anvil_ctx_t *ctx, anvil_type_t *type, anvil_value_t *count, size_t align, const char *name)
 {
     if (ctx && type && type->owner_ctx == ctx && !anvil_alignment_fits(align, type)) {
         builder_invalid(ctx, "An alloca's alignment must be a power of two at least its type's");
         return NULL;
     }
-    anvil_value_t *slot = anvil_build_alloca(ctx, type, name);
+    anvil_value_t *slot = count ? anvil_build_alloca_dyn(ctx, type, count, name) : anvil_build_alloca(ctx, type, name);
     if (slot && slot->kind == ANVIL_VAL_INSTR)
         slot->data.instr->memory_access.alignment = align;
     return slot;
+}
+
+anvil_value_t *anvil_build_alloca_aligned(anvil_ctx_t *ctx, anvil_type_t *type, size_t align, const char *name)
+{
+    return build_alloca_aligned(ctx, type, NULL, align, name);
 }
 
 /* Dynamic alloca: stack-allocate `count` elements of `type`. The size is
@@ -465,6 +471,12 @@ anvil_value_t *anvil_build_alloca_dyn(anvil_ctx_t *ctx, anvil_type_t *type,
     /* aux_type carries the element type so the backend knows element size. */
     instr->aux_type = type;
     return finish_value(ctx, instr);
+}
+
+anvil_value_t *anvil_build_alloca_dyn_aligned(anvil_ctx_t *ctx, anvil_type_t *type, anvil_value_t *count, size_t align, const char *name)
+{
+    /* Without a count, anvil_build_alloca_dyn reports it. */
+    return count ? build_alloca_aligned(ctx, type, count, align, name) : anvil_build_alloca_dyn(ctx, type, count, name);
 }
 
 anvil_value_t *anvil_build_stack_save(anvil_ctx_t *ctx, const char *name)

@@ -15,7 +15,7 @@
 typedef struct {
     unsigned word;          /* general register width in bytes */
     bool big_endian;
-    unsigned frame_align;   /* the frame's largest object alignment (0: 8 or more) */
+    unsigned frame_align;   /* the stack's alignment: a frame object is raised to 8 bytes or, where this is less (not 0), to it */
 } anvil_agg_target_t;
 
 /* One register-sized piece of an aggregate.  A general register holds the
@@ -31,7 +31,8 @@ typedef struct {
 
 /* Address (a word-sized register) of a new frame object of `size` bytes,
  * aligned to `align` and to 8 bytes, or to the target's frame_align where
- * that is less; an `align` above frame_align is refused (ANVIL_MIR_NO_VREG). */
+ * that is less (an `align` beyond the stack's realigns the frame, and
+ * value_fits_stack refused one beyond what the target takes). */
 anvil_mir_vreg_t anvil_agg_frame_object(anvil_mir_func_t *mir, size_t size, size_t align,
                                         anvil_agg_target_t target);
 /* Address (a word-sized register) of frame slot `slot`; ANVIL_MIR_NO_VREG

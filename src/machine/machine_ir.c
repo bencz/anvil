@@ -133,6 +133,17 @@ void anvil_mir_func_set_cpu_features(anvil_mir_func_t *func, anvil_cpu_features_
         func->cpu_features = features;
 }
 
+void anvil_mir_func_set_stack_alignment(anvil_mir_func_t *func, uint32_t alignment)
+{
+    if (func)
+        func->stack_alignment = alignment;
+}
+
+uint32_t anvil_mir_func_stack_alignment(const anvil_mir_func_t *func)
+{
+    return func ? func->stack_alignment : 0;
+}
+
 void anvil_mir_func_set_cpu_model(anvil_mir_func_t *func, anvil_cpu_model_t model)
 {
     if (func)
@@ -860,6 +871,19 @@ bool anvil_mir_has_local_frame_slots(const anvil_mir_func_t *func)
     return false;
 }
 
+uint32_t anvil_mir_frame_realignment(const anvil_mir_func_t *func, uint32_t default_align)
+{
+    uint32_t stack_alignment = anvil_mir_func_stack_alignment(func);
+    uint32_t largest = 0;
+    for (size_t slot = 0; func && slot < func->num_frame_slots; slot++) {
+        const anvil_mir_frame_slot_info_t *info = &func->frame_slots[slot];
+        uint32_t align = info->align_bytes ? info->align_bytes : default_align;
+        if (!info->incoming && info->size_bytes && align > largest)
+            largest = align;
+    }
+    return stack_alignment && largest > stack_alignment ? largest : 0;
+}
+
 bool anvil_mir_layout_frame_slots(const anvil_mir_func_t *func,
                                   int start,
                                   uint32_t default_align,
@@ -963,6 +987,25 @@ bool anvil_mir_layout_slots(const anvil_mir_func_t *func, int start, const anvil
     *num_spill = spills;
     *end = offset;
     return true;
+}
+
+bool anvil_mir_layout_realigned_slots(const anvil_mir_func_t *func, const anvil_mir_slot_rules_t *rules, uint32_t realign, int outgoing, int **frame_offsets,
+                                      size_t *num_frame, int **spill_offsets, size_t *num_spill, int *area)
+{
+    if (!rules || !realign || realign > ANVIL_MIR_FRAME_ALIGN_MAX)
+        return false;
+    anvil_mir_slot_rules_t aligned = *rules;
+    aligned.frame_max_align = realign;
+    aligned.frame_base_misalign = 0;
+    int end;
+    if (!anvil_mir_layout_slots(func, 0, &aligned, frame_offsets, num_frame, spill_offsets, num_spill, &end))
+        return false;
+    if (anvil_add_align_int(end, outgoing, (int)realign, area))
+        return true;
+    free(*frame_offsets);
+    free(*spill_offsets);
+    *frame_offsets = *spill_offsets = NULL;
+    return false;
 }
 
 /* The end of stack argument `instr`'s slot (at its immediate, of value

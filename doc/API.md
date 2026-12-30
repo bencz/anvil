@@ -161,8 +161,10 @@ size_t anvil_ctx_max_global_alignment(anvil_ctx_t *ctx);
 ```
 
 The largest alignment the target gives an object on the stack (the ABI's
-stack alignment: 16 on x86-64, i386, ARM64 and PowerPC, 8 on the SystemZ
-family) and a global one (the object format's: 32768 for Mach-O, 8192 for
+stack alignment, 16 on x86-64, ARM64 and PowerPC; a page,
+`ANVIL_MIR_FRAME_ALIGN_MAX`, on i386, m68k and the SystemZ family, whose
+prologues realign a frame holding a slot aligned beyond what the callers
+keep) and a global one (the object format's: 32768 for Mach-O, 8192 for
 COFF; for ELF, which records any power of two, a policy of 65536, Linux
 s390x included; 8 for HLASM, whose `DS 0D` aligns data to a doubleword at
 most). A front end diagnoses a larger requested alignment;
@@ -1847,8 +1849,12 @@ two at least the type's). Code generation fails for an alignment beyond
 ```c
 anvil_value_t *anvil_build_alloca_dyn(anvil_ctx_t *ctx, anvil_type_t *type,
                                        anvil_value_t *count, const char *name);
+anvil_value_t *anvil_build_alloca_dyn_aligned(anvil_ctx_t *ctx, anvil_type_t *type, anvil_value_t *count, size_t align, const char *name);
 ```
-Dynamic-size stack allocation. Reserves a stack area sized to `count * sizeof(type)`.
+Dynamic-size stack allocation. Reserves a stack area sized to `count * sizeof(type)`;
+the aligned form aligns it to `align` (as `anvil_build_alloca_aligned`, up to
+`anvil_ctx_max_stack_alignment` on every target: the address rounds up within
+an area enlarged by the distance from the stack's alignment).
 
 ```c
 anvil_value_t *anvil_build_stack_save(anvil_ctx_t *ctx, const char *name);

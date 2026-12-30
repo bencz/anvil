@@ -515,7 +515,12 @@ Allocates space for one value of type T on the stack. Returns a pointer to the a
 
 A **dynamic-size** form (`anvil_build_alloca_dyn`) is also available: it takes an
 integer `count` operand and reserves space for `count` elements of type T. The
-verifier requires the single extra operand to be an integer.
+verifier requires the single extra operand to be an integer.  Both forms take
+an alignment beyond the type's (`anvil_build_alloca_aligned`,
+`anvil_build_alloca_dyn_aligned`), up to `anvil_ctx_max_stack_alignment`: a
+fixed one aligns its frame slot (the prologue realigns the frame where the
+callers keep less), a dynamic one rounds its address up within an area
+enlarged by the distance.
 Mainframe lowering computes `count * sizeof(T)`, aligns the reservation, updates
 the stack/backchain according to the selected variant, and keeps fixed frame and
 outgoing-call areas disjoint from the dynamic allocation.

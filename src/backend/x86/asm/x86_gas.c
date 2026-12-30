@@ -151,20 +151,44 @@ const char *x86_gas_frame(x86_gas_t *gas, int disp)
     return text;
 }
 
-/* A frame slot's displacement from the frame register (x86_gas_frame's). */
-static int64_t slot_displacement(const x86_gas_t *gas, int slot)
+/* Whether frame slot `slot` (a spill where negative) is addressed from
+ * slot_reg: a slot of a realigned frame's own. */
+static bool slot_realigned(const x86_gas_t *gas, int slot)
 {
-    return (int64_t)gas->frame_bias - gas->frame_slot_offsets[slot];
+    anvil_mir_frame_slot_info_t info;
+    return gas->slot_reg && (slot < 0 || (anvil_mir_get_frame_slot_info(gas->mir, slot, &info) && !info.incoming));
 }
 
-/* As x86_gas_frame addresses the slot; a function whose first blocks run
+/* A frame slot's displacement from the register it is addressed from. */
+static int64_t slot_displacement(const x86_gas_t *gas, int slot)
+{
+    return (int64_t)(slot_realigned(gas, slot) ? gas->slot_bias : gas->frame_bias) - gas->frame_slot_offsets[slot];
+}
+
+static const char *slot_register(const x86_gas_t *gas, int slot)
+{
+    return slot_realigned(gas, slot) ? gas->slot_reg : gas->frame_reg;
+}
+
+/* `disp` bytes past frame slot `slot`, laid out at `offset` (a spill
+ * where `slot` is negative), as a memory operand. */
+static const char *slot_operand(x86_gas_t *gas, int slot, int offset, int64_t disp)
+{
+    if (!slot_realigned(gas, slot))
+        return x86_gas_frame(gas, (int)disp - offset);
+    char *text = gas->frame_text[gas->frame_next++ % 8];
+    snprintf(text, sizeof(gas->frame_text[0]), "%lld(%%%s)", (long long)(disp + gas->slot_bias - offset), gas->slot_reg);
+    return text;
+}
+
+/* As the printer addresses the slot; a function whose first blocks run
  * without the frame has its slots there only past them. */
 bool x86_gas_slot_location(const void *printer, int slot, unsigned *dwarf_register, int64_t *offset)
 {
     const x86_gas_t *gas = printer;
     if (gas->wrapped || slot < 0 || (size_t)slot >= gas->num_frame_slot_offsets)
         return false;
-    *dwarf_register = gas->frame_dwarf_register;
+    *dwarf_register = slot_realigned(gas, slot) ? gas->slot_dwarf_register : gas->frame_dwarf_register;
     *offset = slot_displacement(gas, slot);
     return true;
 }
@@ -204,8 +228,8 @@ void x86_gas_emit_frame_addr(x86_gas_t *gas, const anvil_mir_instr_info_t *info)
     int dst = x86_gas_phys_of(gas, info->def);
     if (gas->failed)
         return;
-    int offset = (int)(info->has_imm ? info->imm : 0) - gas->frame_slot_offsets[info->frame_slot];
-    anvil_strbuf_appendf(&gas->code, "\tlea%s %s, %%%s\n", x86_gas_size_suffix(gas->pointer_bytes), x86_gas_frame(gas, offset), x86_gas_gpr(dst, gas->pointer_bytes));
+    const char *slot = slot_operand(gas, info->frame_slot, gas->frame_slot_offsets[info->frame_slot], info->has_imm ? info->imm : 0);
+    anvil_strbuf_appendf(&gas->code, "\tlea%s %s, %%%s\n", x86_gas_size_suffix(gas->pointer_bytes), slot, x86_gas_gpr(dst, gas->pointer_bytes));
 }
 
 /* The bytes a general register moves to and from spill slot `slot`. */
@@ -222,7 +246,7 @@ static bool spill_slot(x86_gas_t *gas, const anvil_mir_instr_info_t *info, anvil
         gas->failed = true;
         return false;
     }
-    *mem = x86_gas_frame(gas, -gas->spill_offsets[info->spill_slot]);
+    *mem = slot_operand(gas, -1, gas->spill_offsets[info->spill_slot], 0);
     *bytes = spill_bytes(gas, slot);
     return true;
 }
@@ -866,7 +890,7 @@ bool x86_gas_memory_operand(x86_gas_t *gas, size_t index, const anvil_mir_instr_
         snprintf(disp, sizeof(disp), "%lld", (long long)imm);
     /* A symbol relative to the instruction, a frame slot relative to the
      * frame register. */
-    const char *base_name = frame ? gas->frame_reg : absolute ? (gas->symbol_operands == X86_GAS_SYMBOL_PC_RELATIVE ? "rip" : NULL)
+    const char *base_name = frame ? slot_register(gas, slot) : absolute ? (gas->symbol_operands == X86_GAS_SYMBOL_PC_RELATIVE ? "rip" : NULL)
                                                               : x86_gas_gpr(x86_gas_phys_of(gas, base), gas->pointer_bytes);
     if (info->index_scale)
         snprintf(out, out_len, "%s(%s%s,%%%s,%u)", disp, base_name ? "%" : "", base_name ? base_name : "",

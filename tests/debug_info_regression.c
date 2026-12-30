@@ -521,6 +521,64 @@ static void test_slot_sources(void)
     anvil_ctx_destroy(ctx);
 }
 
+typedef struct {
+    anvil_arch_t arch;
+    anvil_abi_t abi;
+    bool dynamic;            /* a dynamic allocation beside the object */
+    unsigned operation;      /* DW_OP_breg of the register the realigned slots are based on */
+    const char *operand;     /* the memory operand the printer spells, from the offset */
+} realigned_target_t;
+
+/* The frame realigns (anvil_mir_frame_realignment) and bases its slots on
+ * the realigned stack pointer, or beside a dynamic allocation on the
+ * register that keeps it: i386 ESP or ESI, m68k a5, Linux s390x R15 or R11. */
+static const realigned_target_t realigned_targets[] = {
+    {ANVIL_ARCH_X86, ANVIL_ABI_SYSV, false, 0x74, "%lld(%%esp)"},  {ANVIL_ARCH_X86, ANVIL_ABI_SYSV, true, 0x76, "%lld(%%esi)"},
+    {ANVIL_ARCH_X86, ANVIL_ABI_WIN64, false, 0x74, "%lld(%%esp)"}, {ANVIL_ARCH_M68K, ANVIL_ABI_SYSV, false, 0x7d, "%lld(%%a5)"},
+    {ANVIL_ARCH_M68K, ANVIL_ABI_SYSV, true, 0x7d, "%lld(%%a5)"},   {ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, false, 0x7f, "%lld(%%r15)"},
+    {ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, true, 0x7b, "%lld(%%r11)"},
+};
+
+/* int far(int a) { _Alignas(64) int big = a; return big; }, with `dynamic`
+ * an area of `a` ints allocated beside it, unoptimized: big's location
+ * names the register and offset the code addresses it at. */
+static void test_realigned_location(const realigned_target_t *target)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(target->arch, NULL);
+    char *text = NULL;
+    size_t length = 0;
+    if (anvil_ctx_set_abi(ctx, target->abi) == ANVIL_OK) {
+        anvil_module_t *mod = anvil_module_create(ctx, "realigned");
+        unsigned file = anvil_module_add_debug_file(mod, "far.c", "/src");
+        anvil_debug_type_t *integer = anvil_debug_type_base(mod, "int", 4, ANVIL_DEBUG_ENCODING_SIGNED);
+        anvil_type_t *i32 = anvil_type_i32(ctx);
+        anvil_func_t *func = anvil_func_create(mod, "far", anvil_type_func(ctx, i32, &i32, 1, false), ANVIL_LINK_EXTERNAL);
+        CHECK(anvil_func_set_debug_loc(func, file, ADD_LINE, 1) == ANVIL_OK, "far's location");
+        anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+        anvil_set_debug_loc(ctx, file, ADD_LINE, 5);
+        anvil_value_t *big = anvil_build_alloca_aligned(ctx, i32, 64, "big");
+        CHECK(anvil_debug_declare_variable(big, "big", integer, file, ADD_LINE, 0) == ANVIL_OK, "big declared");
+        anvil_build_store(ctx, anvil_func_get_param(func, 0), big);
+        if (target->dynamic)
+            anvil_build_store(ctx, anvil_func_get_param(func, 0), anvil_build_alloca_dyn(ctx, i32, anvil_func_get_param(func, 0), "area"));
+        anvil_build_ret(ctx, anvil_build_load(ctx, i32, big, "value"));
+        anvil_clear_debug_loc(ctx);
+        anvil_ctx_set_opt_level(ctx, ANVIL_OPT_NONE);
+        if (anvil_module_codegen(mod, &text, &length) != ANVIL_OK)
+            text = NULL;
+    }
+    unsigned code = 0, operation = 0;
+    long long offset = 0;
+    char operand[64] = "";
+    bool found = text && variable_entry(text, "big", &code, &operation, &offset);
+    CHECK(found && code == LOCAL_LOCATED && operation == target->operation && snprintf(operand, sizeof(operand), target->operand, offset) > 0 &&
+              strstr(text, operand),
+          "arch %d abi %d%s: a realigned slot at its register and offset (operation 0x%x, %s)", (int)target->arch, (int)target->abi,
+          target->dynamic ? " dynamic" : "", operation, operand);
+    free(text);
+    anvil_ctx_destroy(ctx);
+}
+
 /* An allocation failing anywhere in code generation fails it, or it
  * completes with the entries; either way nothing is left behind. */
 static void test_allocation_failure(const entry_target_t *target)
@@ -674,6 +732,8 @@ int main(int argc, char **argv)
     for (size_t target = 0; target < sizeof(entry_targets) / sizeof(entry_targets[0]); target++)
         if (entry_targets[target].info_section)
             test_allocation_failure(&entry_targets[target]);
+    for (size_t target = 0; target < sizeof(realigned_targets) / sizeof(realigned_targets[0]); target++)
+        test_realigned_location(&realigned_targets[target]);
     test_unit_forms();
     test_languages();
     if (failures) {

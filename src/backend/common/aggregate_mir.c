@@ -7,13 +7,10 @@ anvil_mir_vreg_t anvil_agg_frame_object(anvil_mir_func_t *mir, size_t size, size
 {
     if (size == 0)
         return ANVIL_MIR_NO_VREG;
-    if (target.frame_align && align > target.frame_align)
-        return ANVIL_MIR_NO_VREG;
-    /* At least 8 bytes, up to the frame's own alignment. */
-    if (align < 8)
-        align = 8;
-    if (target.frame_align && align > target.frame_align)
-        align = target.frame_align;
+    /* At least 8 bytes, or the stack's alignment where that is less. */
+    size_t least = target.frame_align && target.frame_align < 8 ? target.frame_align : 8;
+    if (align < least)
+        align = least;
     return anvil_agg_slot_address(mir, anvil_mir_add_frame_slot(mir, size, (uint32_t)align), target);
 }
 

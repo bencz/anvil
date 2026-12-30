@@ -189,15 +189,21 @@ bool systemz_images_through_memory(const systemz_emit_t *emit)
 }
 
 /* The arena frame: slots and spills from the local area, then the values
- * and the address list of the widest call; R11 is its base. */
+ * and the address list of the widest call; R11 is its base, the save area
+ * R13 names at the entry or, in a frame that realigns, that address
+ * rounded up to the frame's alignment (frame_size then covers the
+ * distance). */
 bool systemz_mvs_prepare_frame(systemz_emit_t *emit)
 {
     emit->frame_reg = 11;
+    emit->entry_reg = -1;
+    emit->realign = emit->desc->abi_ops->realigns_frame ? anvil_mir_frame_realignment(emit->mir, 1) : 0;
     emit->fpr_save_offset = -1;
     emit->image_temp_offset = (int)emit->desc->fp_temp_offset;
     size_t num_instrs = anvil_mir_num_instrs(emit->mir), num_frame, num_spills;
     int offset;
-    anvil_mir_slot_rules_t rules = {1, emit->desc->stack_alignment, 0, emit->desc->stack_alignment, false, 0, 0};
+    uint32_t align = emit->realign ? emit->realign : emit->desc->stack_alignment;
+    anvil_mir_slot_rules_t rules = {1, align, 0, emit->desc->stack_alignment, false, 0, 0};
     if (!anvil_mir_layout_slots(emit->mir, (int)emit->desc->local_area_offset, &rules, &emit->frame_offsets, &num_frame, &emit->spill_offsets, &num_spills, &offset))
         return false;
     emit->num_frame_offsets = num_frame;
@@ -274,7 +280,36 @@ bool systemz_mvs_prepare_frame(systemz_emit_t *emit)
          !anvil_add_align_int(emit->outgoing_values_offset, max_call_value_bytes, (int)emit->desc->ptr_size, &emit->outgoing_param_list_offset) ||
          !anvil_add_align_int(emit->outgoing_param_list_offset, (int)(emit->max_call_args * emit->desc->ptr_size), 1, &offset)))
         return false;
+    if (emit->realign && !anvil_add_align_int(offset, (int)(emit->realign - emit->desc->stack_alignment), 1, &offset))
+        return false;
     return anvil_add_align_int(offset, 0, (int)emit->desc->stack_alignment, &emit->frame_size);
+}
+
+void systemz_mvs_emit_frame_base(systemz_emit_t *emit)
+{
+    const char *r11 = systemz_gpr(emit, SYSTEMZ_MVS_FRAME_BASE);
+    systemz_op(emit, systemz_register_form(emit, SYSTEMZ_COPY), "%s,%s", r11, systemz_gpr(emit, SYSTEMZ_MVS_SAVE_AREA));
+    if (!emit->realign)
+        return;
+    unsigned bits = 0;
+    anvil_mir_isel_mul_form(emit->realign, 32, &bits);
+    systemz_load_address(emit, r11, (int)emit->realign - 1, NULL, r11);
+    if (emit->desc->has_64bit_gprs) {
+        systemz_op(emit, "SRLG", "%s,%s,%u", r11, r11, bits);
+        systemz_op(emit, "SLLG", "%s,%s,%u", r11, r11, bits);
+    } else {
+        systemz_op(emit, "SRL", "%s,%u", r11, bits);
+        systemz_op(emit, "SLL", "%s,%u", r11, bits);
+    }
+}
+
+int systemz_mvs_save_area(systemz_emit_t *emit)
+{
+    if (!emit->realign)
+        return SYSTEMZ_MVS_FRAME_BASE;
+    systemz_op(emit, systemz_register_form(emit, SYSTEMZ_LOAD), "%s,%u(%s%s)", systemz_temp(emit, SYSTEMZ_MVS_RETURN_ADDRESS), (unsigned)emit->desc->ptr_size,
+               systemz_no_index(emit), systemz_gpr(emit, SYSTEMZ_MVS_SAVE_AREA));
+    return SYSTEMZ_MVS_RETURN_ADDRESS;
 }
 
 const char *systemz_load_immediate_on_condition(const systemz_emit_t *emit)
@@ -2799,28 +2834,35 @@ static void systemz_emit_store(systemz_emit_t *emit, anvil_mir_instr_info_t inst
  * displacement, LAY within the signed 20-bit one of the long-displacement
  * facility (neither touches the condition code), otherwise the offset
  * loaded and added with ALR or ALGR (which sets it). */
-void systemz_emit_frame_address(systemz_emit_t *emit, int reg, int offset)
+void systemz_emit_base_address(systemz_emit_t *emit, int reg, int base, int offset)
 {
     if (systemz_frame_slot_direct(emit, offset)) {
-        systemz_load_address(emit, systemz_temp(emit, reg), offset, NULL, systemz_gpr(emit, emit->frame_reg));
+        systemz_load_address(emit, systemz_temp(emit, reg), offset, NULL, systemz_gpr(emit, base));
         return;
     }
     systemz_emit_load_imm(emit, reg, offset);
-    systemz_op(emit, systemz_register_form(emit, SYSTEMZ_ADD), "%s,%s", systemz_temp(emit, reg), systemz_gpr(emit, emit->frame_reg));
+    systemz_op(emit, systemz_register_form(emit, SYSTEMZ_ADD), "%s,%s", systemz_temp(emit, reg), systemz_gpr(emit, base));
 }
 
-/* Frame byte `offset` as a storage operand: a displacement from the frame
- * base when it fits, otherwise based on emitter temporary `temp` (its
- * address from systemz_emit_frame_address). */
-const char *systemz_frame_operand(systemz_emit_t *emit, int offset, int temp, char *buf, size_t len)
+void systemz_emit_frame_address(systemz_emit_t *emit, int reg, int offset)
+{
+    systemz_emit_base_address(emit, reg, emit->frame_reg, offset);
+}
+
+const char *systemz_base_operand(systemz_emit_t *emit, int base, int offset, int temp, char *buf, size_t len)
 {
     if (systemz_short_displacement(offset)) {
-        snprintf(buf, len, "%d(%s%s)", offset, systemz_no_index(emit), systemz_gpr(emit, emit->frame_reg));
+        snprintf(buf, len, "%d(%s%s)", offset, systemz_no_index(emit), systemz_gpr(emit, base));
         return buf;
     }
-    systemz_emit_frame_address(emit, temp, offset);
+    systemz_emit_base_address(emit, temp, base, offset);
     snprintf(buf, len, "0(%s%s)", systemz_no_index(emit), systemz_temp(emit, temp));
     return buf;
+}
+
+const char *systemz_frame_operand(systemz_emit_t *emit, int offset, int temp, char *buf, size_t len)
+{
+    return systemz_base_operand(emit, emit->frame_reg, offset, temp, buf, len);
 }
 
 static void systemz_emit_frame_addr(systemz_emit_t *emit, anvil_mir_instr_info_t instr)
@@ -2974,7 +3016,7 @@ void systemz_mvs_emit_dynamic_alloca(systemz_emit_t *emit, anvil_mir_instr_info_
         systemz_load_address(emit, r1, align_mask, NULL, r1);
         systemz_op(emit, "N", "%s,%s", r1, align_operand);
     }
-    systemz_mvs_emit_chain(emit, 11, 1, true);
+    systemz_mvs_emit_chain(emit, systemz_mvs_save_area(emit), 1, true);
     systemz_op(emit, systemz_register_form(emit, SYSTEMZ_COPY), "%s,%s", r13, r1);
 }
 
@@ -2991,7 +3033,7 @@ void systemz_mvs_emit_stack_extent(systemz_emit_t *emit, anvil_mir_instr_info_t 
         return;
     }
     systemz_op(emit, copy, "%s,%s", r13, reg);
-    systemz_mvs_emit_chain(emit, 11, 13, false);
+    systemz_mvs_emit_chain(emit, systemz_mvs_save_area(emit), 13, false);
 }
 
 static void systemz_emit_instr_body(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index);

@@ -171,8 +171,8 @@ static void codegen_stmt_node(mcc_codegen_t *cg, mcc_ast_node_t *stmt)
                     ? codegen_vla_element_count(cg, var_type) : NULL;
                 if (!innermost || !count || !codegen_vla_enter(cg, stmt))
                     break;
-                alloca_val = anvil_build_alloca_dyn(cg->anvil_ctx, innermost,
-                                                    count, stmt->data.var_decl.name);
+                alloca_val = anvil_build_alloca_dyn_aligned(cg->anvil_ctx, innermost, count, codegen_object_alignment(stmt),
+                                                            stmt->data.var_decl.name);
             } else {
                 /* A variably modified type such as int (*)[n] evaluates its
                  * dimensions here, once (C11 6.7.6.2p5). */
