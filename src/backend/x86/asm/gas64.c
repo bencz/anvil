@@ -1106,9 +1106,7 @@ bool anvil_x86_64_emit_mir_abi(const anvil_mir_func_t *mir, anvil_abi_t abi, anv
         anvil_strbuf_destroy(&emit.base.code);
         return false;
     }
-
-    *output = anvil_strbuf_detach(&emit.base.code, len);
-    return *output != NULL;
+    return anvil_obj_finish_text(&emit.base.code, emit.desc->format, false, output, len) == ANVIL_OK;
 }
 
 bool anvil_x86_64_emit_mir(const anvil_mir_func_t *mir, char **output, size_t *len)

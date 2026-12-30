@@ -320,7 +320,12 @@ Further open items found during source review:
   keeps up to three leading
   characters, then `@` and a hash (8 characters in all, as OBJ externals
   require). `ENTRY`/`EXTRN` of a renamed symbol add `ALIAS C'source-name'`
-  (continued in column 16 when it passes column 71). Internal labels use `#`
+  (continued in column 16 when it passes column 71), except for a name a
+  `C''` constant cannot spell: one holding a quote, an ampersand or a UTF-8
+  character of U+0080 and above (an extended identifier, which no EBCDIC code
+  page holds), linked by its HLASM name alone, between ANVIL's modules, and
+  printed nowhere else in the source (the characters it keeps skip the
+  bytes of such characters: `f\303\251e` keeps `FE`). Internal labels use `#`
   (`NAME#B3`, `NAME#LIT`), which no mapped name contains: the HLASM syntax's
   local prefix (`systemz_local_label`).
 - External relocations and the selected character encoding still need

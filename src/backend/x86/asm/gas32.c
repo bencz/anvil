@@ -1030,9 +1030,7 @@ bool x86_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_func_t *func, anvil_a
         anvil_strbuf_destroy(&emit.base.code);
         return false;
     }
-
-    *output = anvil_strbuf_detach(&emit.base.code, len);
-    return *output != NULL;
+    return anvil_obj_finish_text(&emit.base.code, emit.plat->format, false, output, len) == ANVIL_OK;
 }
 
 /* The entry points without a CPU model assume the architecture's default. */

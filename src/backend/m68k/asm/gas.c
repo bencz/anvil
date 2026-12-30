@@ -2651,6 +2651,5 @@ bool anvil_m68k_emit_mir(const anvil_mir_func_t *mir, const anvil_func_t *func, 
         anvil_strbuf_destroy(&emit.code);
         return false;
     }
-    *output = anvil_strbuf_detach(&emit.code, len);
-    return *output != NULL;
+    return anvil_obj_finish_text(&emit.code, emit.abi->format, false, output, len) == ANVIL_OK;
 }

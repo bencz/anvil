@@ -293,6 +293,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/pair_lowering_regression \
 	$(BUILD_DIR)/tests/mir_legal_regression \
 	$(BUILD_DIR)/tests/printer_data_regression \
+	$(BUILD_DIR)/tests/symbol_spelling_regression \
 	$(BUILD_DIR)/tests/m68k_codegen_regression \
 	$(BUILD_DIR)/tests/decimal_regression \
 	$(BUILD_DIR)/tests/decimal_lower_regression \

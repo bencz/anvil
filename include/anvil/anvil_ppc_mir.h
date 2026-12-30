@@ -54,6 +54,11 @@ typedef struct {
     const int *scratch_fpr_regs;
     size_t num_scratch_fpr_regs;
     const struct anvil_ppc_abi_ops *abi_ops;
+    /* A quoted symbol in an instruction's operand goes in parentheses
+     * (anvil_obj_quote_extended_names): LLVM's PowerPC assembler reads one
+     * only so (`bl ("f\303\251")`; clang 23 rejects its own
+     * `bl "f\303\251"`), and GNU as reads it too. */
+    bool parenthesized_quoted_operands;
 } anvil_ppc_target_desc_t;
 
 const anvil_ppc_target_desc_t *

@@ -96,14 +96,28 @@ bool systemz_symbol_is_renamed(const char *src)
     return !src || !systemz_plain_name(src, strlen(src));
 }
 
+/* Whether the binder can know `src` by its source spelling: a C'' constant
+ * holds characters of the source code page, not quotes or ampersands (which
+ * the constant would need doubled), nor the bytes of a UTF-8 character,
+ * which no EBCDIC code page spells. */
+static bool systemz_alias_spellable(const char *src)
+{
+    for (const unsigned char *c = (const unsigned char *)src; *c; c++) {
+        if (*c == '\'' || *c == '&' || *c >= 0x80)
+            return false;
+    }
+    return true;
+}
+
 /* `ENTRY`/`EXTRN` for a source symbol; a renamed symbol also gets an ALIAS
- * so the binder resolves it by its source spelling. */
+ * so the binder resolves it by its source spelling, where one can carry it
+ * (otherwise its HLASM name alone links it, between ANVIL's modules). */
 void systemz_emit_external(anvil_strbuf_t *out, const char *directive, const char *src)
 {
     char name[16];
     systemz_symbol_name(name, sizeof(name), src);
     anvil_strbuf_appendf(out, "         %-5s %s\n", directive, name);
-    if (!src || !systemz_symbol_is_renamed(src) || strchr(src, '\'') || strchr(src, '&'))
+    if (!src || !systemz_symbol_is_renamed(src) || !systemz_alias_spellable(src))
         return;
 
     /* Statements end in column 71; a longer one continues with a mark in

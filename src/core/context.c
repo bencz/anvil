@@ -1119,13 +1119,34 @@ bool anvil_symbol_char(char c, bool first)
     return letter || c == '_' || (!first && (c == '.' || c == '$' || (c >= '0' && c <= '9')));
 }
 
+/* The length of the well-formed UTF-8 sequence of U+0080 or above at `c`
+ * (Unicode's table 3-7: no overlong form, no surrogate, nothing past
+ * U+10FFFF), or 0. */
+static size_t symbol_utf8_length(const unsigned char *c)
+{
+    size_t length = c[0] >= 0xC2 && c[0] <= 0xDF ? 2 : c[0] >= 0xE0 && c[0] <= 0xEF ? 3 : c[0] >= 0xF0 && c[0] <= 0xF4 ? 4 : 0;
+    unsigned char low = c[0] == 0xE0 ? 0xA0 : c[0] == 0xF0 ? 0x90 : 0x80;
+    unsigned char high = c[0] == 0xED ? 0x9F : c[0] == 0xF4 ? 0x8F : 0xBF;
+    if (length && (c[1] < low || c[1] > high))
+        return 0;
+    for (size_t i = 2; i < length; i++) {
+        if (c[i] < 0x80 || c[i] > 0xBF)
+            return 0;
+    }
+    return length;
+}
+
 bool anvil_symbol_name_check(anvil_ctx_t *ctx, const char *what, const char *name)
 {
     bool valid = name && *name;
-    for (const char *c = name; valid && *c; c++)
-        valid = anvil_symbol_char(*c, c == name);
+    for (const char *c = name; valid && *c;) {
+        size_t extended = (unsigned char)*c >= 0x80 ? symbol_utf8_length((const unsigned char *)c) : 0;
+        valid = extended || anvil_symbol_char(*c, c == name);
+        c += extended ? extended : 1;
+    }
     if (!valid)
-        anvil_set_error(ctx, ANVIL_ERR_INVALID_ARG, "%s name '%s' is not an assembler symbol (a letter or '_', then letters, digits, '_', '.', '$')", what,
+        anvil_set_error(ctx, ANVIL_ERR_INVALID_ARG,
+                        "%s name '%s' is not an assembler symbol (a letter, '_' or a UTF-8 character of U+0080 and above, then those, digits, '.', '$')", what,
                         name ? name : "");
     return valid;
 }

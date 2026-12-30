@@ -50,6 +50,10 @@ typedef struct anvil_obj_format {
     bool comm_align_log2;          /* `.comm` alignment as a power of two */
     bool got_relocations;          /* sym@GOT / sym@GOTOFF / _GLOBAL_OFFSET_TABLE_ (ELF) */
     size_t max_alignment;          /* the largest alignment ANVIL gives data in the format (a format limit, or for ELF a policy) */
+    /* The characters a symbol's spelling holds beyond letters, digits, '_',
+     * '.' and '$' (COFF: the '@' of the stdcall and fastcall decorations);
+     * NULL: none. */
+    const char *symbol_chars;
 } anvil_obj_format_t;
 
 extern const anvil_obj_format_t anvil_obj_format_elf;
@@ -86,8 +90,30 @@ void anvil_obj_emit_cstring_section(anvil_strbuf_t *out, const anvil_obj_format_
 /* The format's module trailer. */
 void anvil_obj_emit_module_end(anvil_strbuf_t *out, const anvil_obj_format_t *format);
 
-/* Code, then data, then the trailer, as one module; consumes both buffers. */
+/* Code, then data, then the trailer, as one module; consumes both buffers.
+ * The names are spelled as anvil_obj_quote_extended_names says. */
 anvil_error_t anvil_obj_finish_module(anvil_strbuf_t *code, anvil_strbuf_t *data, const anvil_obj_format_t *format,
                                       char **output, size_t *len);
+/* A printer's finished text (a module or one function's): `code`, consumed,
+ * with its names spelled as anvil_obj_quote_extended_names says. */
+anvil_error_t anvil_obj_finish_text(anvil_strbuf_t *code, const anvil_obj_format_t *format, bool parenthesize_operands, char **output, size_t *len);
+
+/* A symbol name may hold bytes of U+0080 and above (a front end's UTF-8,
+ * anvil_symbol_name_check); GNU as and LLVM's assemblers read a name of
+ * other characters than their identifier characters (letters, digits, '_',
+ * '.', '$', the format's symbol_chars) in double quotes.  Printers write
+ * names as they are, and their finished text (`*text`, `*len` bytes, NULL
+ * `len`: up to its NUL) gets each maximal run of those characters and
+ * such bytes that holds one of the bytes in double quotes: the symbol, a
+ * prefix ('_', ".L") and the local labels derived from it, wherever they
+ * stand (definitions, operands, directives, debug data).  Text in double
+ * quotes stays as it is (a run never takes a leading '$', an immediate's
+ * mark), so the text of a function, which its MIR printer finishes, passes
+ * again unchanged within its module's.  `parenthesize_operands`: a quoted name in an instruction's
+ * operand (not on a directive's line, which starts with '.', nor a label
+ * definition, followed by ':') also goes in parentheses, for an assembler
+ * that reads a quoted operand only so.  False, leaving `*text` as it was,
+ * when out of memory. */
+bool anvil_obj_quote_extended_names(const anvil_obj_format_t *format, bool parenthesize_operands, char **text, size_t *len);
 
 #endif

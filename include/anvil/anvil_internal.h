@@ -1537,8 +1537,11 @@ size_t anvil_object_alignment(const anvil_type_t *type, size_t align);
  * operand or a local label), then digits, '.' and '$' too.  The characters of a function
  * or global name, and of the labels printers derive from block names. */
 bool anvil_symbol_char(char c, bool first);
-/* Whether `name` is made of those characters only; otherwise sets the
- * context's error, naming the symbol as `what` ("Function", "Global"). */
+/* Whether `name` is made of those characters and of well-formed UTF-8
+ * characters of U+0080 and above (anywhere, the first place included;
+ * GNU printers quote such names, anvil_obj_quote_extended_names);
+ * otherwise sets the context's error, naming the symbol as `what`
+ * ("Function", "Global"). */
 bool anvil_symbol_name_check(anvil_ctx_t *ctx, const char *what, const char *name);
 
 /* Error handling */

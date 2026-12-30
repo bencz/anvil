@@ -36,6 +36,7 @@ const anvil_ppc_target_desc_t ppc32_target_desc = {
     .scratch_fpr_regs = ppc_scratch_fpr_regs,
     .num_scratch_fpr_regs = sizeof(ppc_scratch_fpr_regs) / sizeof(ppc_scratch_fpr_regs[0]),
     .abi_ops = &ppc_elf32_abi_ops,
+    .parenthesized_quoted_operands = true,
 };
 
 const anvil_backend_ops_t anvil_backend_ppc32 = {

@@ -77,6 +77,7 @@ const anvil_obj_format_t anvil_obj_format_coff = {
     .debug_offset = ".secrel32",
     /* IMAGE_SCN_ALIGN_8192BYTES is the largest section alignment. */
     .max_alignment = 8192,
+    .symbol_chars = "@",
 };
 
 void anvil_obj_emit_binding(anvil_strbuf_t *out, const anvil_obj_format_t *format, anvil_linkage_t linkage, const char *symbol)
@@ -153,12 +154,103 @@ anvil_error_t anvil_obj_finish_module(anvil_strbuf_t *code, anvil_strbuf_t *data
     anvil_strbuf_append(code, data_str);
     free(data_str);
     anvil_obj_emit_module_end(code, format);
+    return anvil_obj_finish_text(code, format, false, output, len);
+}
+
+anvil_error_t anvil_obj_finish_text(anvil_strbuf_t *code, const anvil_obj_format_t *format, bool parenthesize_operands, char **output, size_t *len)
+{
     if (code->failed) {
         anvil_strbuf_destroy(code);
         return ANVIL_ERR_NOMEM;
     }
     *output = anvil_strbuf_detach(code, len);
+    if (*output && !anvil_obj_quote_extended_names(format, parenthesize_operands, output, len)) {
+        free(*output);
+        *output = NULL;
+    }
     return *output ? ANVIL_OK : ANVIL_ERR_NOMEM;
+}
+
+static bool obj_name_byte(const anvil_obj_format_t *format, unsigned char c, bool first)
+{
+    if (c >= 0x80)
+        return true;
+    if (c == '$')
+        return !first;
+    if (anvil_symbol_char((char)c, false))
+        return true;
+    return c && format && format->symbol_chars && strchr(format->symbol_chars, c);
+}
+
+bool anvil_obj_quote_extended_names(const anvil_obj_format_t *format, bool parenthesize_operands, char **text, size_t *len)
+{
+    const unsigned char *in = (const unsigned char *)*text;
+    size_t length = len ? *len : strlen(*text);
+    size_t first_extended = 0;
+    while (first_extended < length && in[first_extended] < 0x80)
+        first_extended++;
+    if (first_extended == length)
+        return true;
+
+    anvil_strbuf_t out;
+    anvil_strbuf_init(&out);
+    bool quoted = false;
+    bool line_start = true;
+    bool directive = false;
+    for (size_t i = 0; i < length;) {
+        unsigned char c = in[i];
+        if (line_start && c != ' ' && c != '\t') {
+            directive = c == '.';
+            line_start = false;
+        }
+        if (quoted) {
+            size_t run = c == '\\' && i + 1 < length ? 2 : 1;
+            for (size_t k = 0; k < run; k++)
+                anvil_strbuf_append_char(&out, (char)in[i + k]);
+            quoted = !(c == '"' || c == '\n');
+            line_start = c == '\n';
+            i += run;
+            continue;
+        }
+        if (!obj_name_byte(format, c, true)) {
+            anvil_strbuf_append_char(&out, (char)c);
+            quoted = c == '"';
+            line_start |= c == '\n';
+            i++;
+            continue;
+        }
+        size_t end = i + 1;
+        bool extended = c >= 0x80;
+        while (end < length && obj_name_byte(format, in[end], false)) {
+            extended |= in[end] >= 0x80;
+            end++;
+        }
+        bool parenthesized = extended && parenthesize_operands && !directive && (end == length || in[end] != ':');
+        if (parenthesized)
+            anvil_strbuf_append_char(&out, '(');
+        if (extended)
+            anvil_strbuf_append_char(&out, '"');
+        for (size_t k = i; k < end; k++)
+            anvil_strbuf_append_char(&out, (char)in[k]);
+        if (extended)
+            anvil_strbuf_append_char(&out, '"');
+        if (parenthesized)
+            anvil_strbuf_append_char(&out, ')');
+        i = end;
+    }
+    if (out.failed) {
+        anvil_strbuf_destroy(&out);
+        return false;
+    }
+    size_t quoted_length = 0;
+    char *result = anvil_strbuf_detach(&out, &quoted_length);
+    if (!result)
+        return false;
+    free(*text);
+    *text = result;
+    if (len)
+        *len = quoted_length;
+    return true;
 }
 
 bool anvil_obj_emit_block_label(anvil_strbuf_t *out, const char *prefix, const anvil_mir_func_t *mir, anvil_mir_block_t block)

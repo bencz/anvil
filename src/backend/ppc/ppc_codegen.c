@@ -182,13 +182,7 @@ anvil_error_t anvil_ppc_codegen_module(anvil_backend_t *be, anvil_module_t *mod,
     }
     anvil_dwarf_module_end(&unit, &result);
     anvil_obj_emit_module_end(&result, &anvil_obj_format_elf);
-
-    if (result.failed) {
-        anvil_strbuf_destroy(&result);
-        return ANVIL_ERR_NOMEM;
-    }
-    *output = anvil_strbuf_detach(&result, len);
-    return *output ? ANVIL_OK : ANVIL_ERR_NOMEM;
+    return anvil_obj_finish_text(&result, &anvil_obj_format_elf, desc->parenthesized_quoted_operands, output, len);
 }
 
 const anvil_ppc_target_desc_t *ppc_backend_desc(const anvil_backend_t *be)
