@@ -23,9 +23,10 @@ static void pack(uint8_t *out, int64_t value)
 int main(void)
 {
     uint32_t seed = 12345;
+    /* Amounts from -300000.00 to 699999.99: both signs, and on both sides of the limit, so the compare with it comes out both greater and not greater. */
     for (size_t i = 0; i < sizeof(amounts) / AMOUNT_BYTES; i++) {
         seed = seed * 1103515245u + 12345u;
-        pack(amounts[i], (int64_t)(seed >> 8) % 100000000 - 30000000);
+        pack(amounts[i], (int64_t)(seed % 100000000) - 30000000);
     }
     uint8_t limit[AMOUNT_BYTES];
     pack(limit, 25000000);
