@@ -373,7 +373,9 @@ algorithms, and check that both programs print the same output.
   Instruction counts are not time, but they are exact and reproducible.
 * **`samples/mcc/tests/bench`** compiles the same C files with MCC (the C
   front end sample on ANVIL) and with clang. It includes front-end effects
-  such as C integer promotions and the floating-point policy.
+  such as C integer promotions and the floating-point policy. Both programs
+  take MCC's relocation model (the reference with `-fno-pie` where MCC's
+  code is static).
 * **`bench/compile`** measures compile time instead: MCC and clang compile
   three fixed csmith programs (`csmith_<seed>.c`, kept as csmith 2.4.0
   generated them) to x86-64 assembly at `-O1` and `-O2`, and the script

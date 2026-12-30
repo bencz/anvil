@@ -432,7 +432,11 @@ text relocations): the code of ANVIL's API in the runtime scripts and cobcy's,
 and MCC's where `mcc_link_flags MCC FLAGS` finds it static by asking MCC
 (`-print-reloc-model`: `-fno-pic` or `-fno-pie`, another target, as i386 on an
 x86-64 host, or a backend without position-independent code, SystemZ and
-m68k, R423). The runtime scripts (`tests/run_aggregate_abi.sh`,
+m68k, R423); `bench/ir` and the MCC bench build their references with
+`-fno-pie` where the measured code is static, and link both programs alike.
+Some tests that link ANVIL's static code on an x86 Linux host write the same
+`-no-pie` in their own commands (`run_x86` in `tests/platform/posix/host.c`,
+`call_reloc_core_regression`, the Smalltalk lowering tests). The runtime scripts (`tests/run_aggregate_abi.sh`,
 `run_decimal_runtime.sh`, `run_mem_runtime.sh`, `run_fcmp_i1_runtime.sh`) run
 what `host_runs` allows with the host's C compiler, and the other targets under
 qemu-user where it is installed. A check of one target's text assembles it
