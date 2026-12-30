@@ -87,7 +87,7 @@ order), the CPU model what the *implementation* adds.  Examples:
 | x86 EVEX forms (`x86_sse_evex_operand`: an instruction naming xmm16 to xmm31 or their ymm forms): `vpandq`/`vpandnq`/`vporq`/`vpxorq` and `vmovdqu64`/`vmovdqa64` for the VEX names (`sse_evex_names`); a lane compare into the mask register `k1` (`vpcmp[u]{b,w,d,q}` with its predicate, `vcmpps`/`vcmppd`) expanded by `vpmovm2{b,w,d,q}`; a lane select by `vpmovb2m` and `vpblendmb`; a mask's any-lane test by `vpmovb2m` and `kmovd`; a masked access by `vpmov{d,q}2m` and `vmovup{s,d}` under `k1` (`{z}` on a load); all ones by `vpternlogd $0xff`; `vextract{f,i}32x4` for the 128-bit extracts. Integer compares with no one-instruction VEX form (`!=`, `<=`, `>=`, the unsigned ones, 64-bit unsigned) take the `k1` form at any register (the AVX-512 rows) | AVX-512 F, VL, BW and DQ with AVX (`X86_EVEX_FEATURES`: Skylake-SP, Ice Lake, Zen 4 and later; a core with VL has the five) | the VEX forms on sixteen registers; 64-bit lane multiplies and unsigned compares stay scalar, 64-bit arithmetic shifts and minimum or maximum reductions too |
 | x86 FP select on the FP compare before it, without a branch (`anvil_mir_fp_select`) | a bound (`x > y ? x : y` and the other arm orders) one `maxss`/`minss`/`maxsd`/`minsd`, variables too, in a function that does not read the FP environment; else a mask: with `ANVIL_FEATURE_X86_AVX` one `vcmpss`/`vcmpsd` (every predicate; the quiet ones, such as `GT_OQ` 30, where the function reads the environment) and `vblendvps`/`vblendvpd`, always; without, where both arms are already computed (`anvil_mir_fp_select_mask_wanted`), one `cmpss`/`cmpsd` and `andps`/`andnps`/`orps` (every predicate but ONE and UEQ; only eq, unord, neq and ord where the function reads the environment). SSE on x86-64, `ANVIL_FEATURE_X86_SSE2` on i386 where the temporary it needs fits (`anvil_mir_select_temp_fits`) | the flags of `ucomis*` and a branch around one `movaps`; x87 values branch in the IR lowering |
 | i386 x87 compare with `fucomip` | `ANVIL_FEATURE_X86_CMOV` (P6 family) | `fucompp` + `fnstsw %ax` + `sahf` |
-| PowerPC decimal sums, differences and comparisons of packed operands (`bcdadd.`, `bcdsub.`; `ppc_decimal.c`) | `ANVIL_FEATURE_PPC_POWER8_VEC` and `ANVIL_FEATURE_PPC_DIRECT_MOVE` (POWER8+), 64-bit registers (ppc64, ppc64le) | the run-time routines (`runtime/anvil_decimal.c`) |
+| PowerPC decimal sums, differences and comparisons of packed operands (`bcdadd.`, `bcdsub.`; `ppc_decimal.c`), for fields the integer expansion does not take (past 8 bytes, or at `ANVIL_OPT_NONE`) | `ANVIL_FEATURE_PPC_POWER8_VEC` and `ANVIL_FEATURE_PPC_DIRECT_MOVE` (POWER8+), 64-bit registers (ppc64, ppc64le) | the run-time routines (`runtime/anvil_decimal.c`) |
 | PowerPC zoned decimals (IBM and ASCII) and conversions with integers (`bcdcfz.`, `bcdctz.`, `bcdcfsq.`, `bcdctsq.`) | `ANVIL_FEATURE_PPC_POWER9_VEC` (POWER9+) | the run-time routines |
 | SystemZ IEEE (BFP) arithmetic and constants | `ANVIL_FEATURE_ZARCH_BFP` (S/390 G5+, every z) | HFP only; IEEE formats are rejected |
 | SystemZ HFP <-> fixed conversions (`CDFR`, `CFDR`...) | `ANVIL_FEATURE_ZARCH_HFP_EXT` (G5+) | classic unnormalized-add sequence (S/370, G1-G4) |
@@ -122,31 +122,60 @@ order), the CPU model what the *implementation* adds.  Examples:
 ### Decimal arithmetic
 
 The decimal operations (doc/IR.md, "Decimal Arithmetic") are calls of run-time
-routines; a backend whose CPU has decimal instructions lowers the calls they
+routines. From `ANVIL_OPT_BASIC`, before the optimizer, code generation
+expands each sum, difference, move and comparison of packed fields of 8 bytes
+at most (`anvil_lower_decimal_ops`, `src/opt/decimal_lower.c`; the operands'
+digits aligned within 15 digits, 16 for a move's source) into loads, integer
+arithmetic and stores when the backend answers `ANVIL_DECIMAL_LOWER_INTEGERS`
+for it (`anvil_backend_ops_t.decimal_lowering`, required:
+`anvil_register_backend` refuses a backend without it). A field is loaded as a
+big-endian integer in the widest accesses that take its bytes whole
+(`anvil_opt_bytes_access_whole`: any address, and a native `BSWAP` on a
+little-endian target; bytes otherwise), its digits held four bits each in an
+`i64`; digits add by the bias of 6 each (a decimal carry then a binary one,
+the bias taken back from the digits that did not carry), a difference adds the
+nines' complement and one; the signs are `i32` flags, so selects test integers
+rather than materialized `i1` values; a comparison orders the digits as signed
+integers, its `(a > b) - (a < b)` result folded with a test against zero
+(`const_fold.c`, the three-way compare). The optimizer then sees the accesses:
+a receiver read again is forwarded, an invariant operand hoisted where nothing
+may write it. x86-64, i386, ARM64, m68k (`anvil_decimal_integer_lowering`) and
+PowerPC answer `INTEGERS` for every shape the expansion takes; on POWER8 and
+POWER9 too, where the expansion beats `bcdadd.` with its operands staged
+through the frame (the `decimal` kernel on a POWER9: 58.5 cycles an iteration,
+the BCD lowering 266 to 272, clang's routine calls 487; doc/REVIEW.md R419).
+The SystemZ family answers `CALL`: its storage-to-storage instructions take a
+field where it is, and raise the data exception an invalid digit or sign
+raises. A backend whose CPU has decimal instructions lowers the calls they
 take to `ANVIL_MIR_OP_DECIMAL` (`backend/common/decimal_mir.h`: the operands'
 types packed in its immediate and the digit rules of a 16-byte packed field;
-`anvil_ir_lower_decimal` in `decimal_mir.c`, declared in `ir_lower.h`). The SystemZ family uses its storage-to-storage
-instructions on every model (doc/MAINFRAME.md). PowerPC (`ppc_decimal.c`)
-chooses by the CPU's features: an operand is copied right-aligned into a
-16-byte frame slot and loaded into a register pair in big-endian order (on
-ppc64le the bytes are placed reversed within each doubleword, so plain
-`ld`/`std` serve every CPU); scales are aligned by shifting the pair around the sign nibble;
-on POWER8 the pair moves to v0/v1 (`mtvsrd` and `xxpermdi`; `mtvsrdd` on
-POWER9) for `bcdadd.`/`bcdsub.`, whose CR6 also decides a comparison; POWER9
-adds `bcdcfz.`/`bcdctz.` for zoned operands of 16 digits (a zoned operand is
-padded with its zero digit, as `bcdcfz.` requires of every byte) and
+`anvil_ir_lower_decimal` in `decimal_mir.c`, declared in `ir_lower.h`). The
+SystemZ family uses its storage-to-storage instructions on every model
+(doc/MAINFRAME.md). PowerPC (`ppc_decimal.c`) chooses by the CPU's features:
+an operand is copied right-aligned into a 16-byte frame slot and loaded into a
+register pair in big-endian order (on ppc64le the bytes are placed reversed
+within each doubleword, so plain `ld`/`std` serve every CPU); scales are
+aligned by shifting the pair around the sign nibble; on POWER8 the pair moves
+to v0/v1 (`mtvsrd` and `xxpermdi`; `mtvsrdd` on POWER9) for
+`bcdadd.`/`bcdsub.`, whose CR6 also decides a comparison; POWER9 adds
+`bcdcfz.`/`bcdctz.` for zoned operands of 16 digits (a zoned operand is padded
+with its zero digit, as `bcdcfz.` requires of every byte) and
 `bcdcfsq.`/`bcdctsq.` for the integer conversions. A move between packed
 decimals needs no BCD instruction: the pair's shifts do it on every 64-bit
-CPU, the source's sign made C or D (D for B). The result is checked for
-the digits its receiver drops, cut, made a positive zero where it is one, and
-its last bytes stored. r5-r12 and f0 are the operation's scratch registers;
-v0 and v1 are the printer's own. Multiplication and division have no BCD
-instruction and call the routines; so does everything on a 32-bit target
-(the field takes four of its registers).
-`tests/run_decimal_runtime.sh` runs them under qemu's POWER8 and POWER9 models.
-The other targets call the routines for every operation. On m68k, `abcd` and
-`sbcd` (absent on ColdFire) add and subtract one byte of packed digits with
-no sign handling; the backend does not use them.
+CPU, the source's sign made C or D (D for B). The result is checked for the
+digits its receiver drops, cut, made a positive zero where it is one, and its
+last bytes stored. r5-r12 and f0 are the operation's scratch registers; v0 and
+v1 are the printer's own. Multiplication and division have no BCD instruction
+and call the routines; so does everything on a 32-bit target (the field takes
+four of its registers). `tests/run_decimal_runtime.sh` runs them under qemu's
+POWER8 and POWER9 models. The other targets call the routines for the shapes
+the expansion does not take. On m68k, `abcd` and `sbcd` (absent on ColdFire)
+add and subtract one byte of packed digits with no sign handling; the backend
+does not use them: the expansion adds 16 digits in a few word operations,
+where `abcd` takes one instruction per byte through the extend bit and memory.
+i386 `daa` and `das` adjust one byte of the accumulator after a binary add;
+the expansion's bias does every digit of a word at once, and x86-64 has
+neither.
 
 `anvil_ctx_set_cpu()` accepts a model from the same family when it runs the
 context's architecture (x86-64 CPUs for i386, 64-bit PowerPC CPUs for ppc32 and
@@ -2200,6 +2229,10 @@ typedef struct {
     // "Block Memory Operations"): the shared expansion, the module's
     // routine, or natively by the backend (NULL: anvil_mem_default_lowering).
     anvil_mem_lowering_t (*mem_lowering)(anvil_backend_t *be, const anvil_mem_request_t *request);
+    // Required: how a decimal operation the integer expansion takes is
+    // performed: expanded into integers, or left a call ("Decimal
+    // arithmetic").
+    anvil_decimal_lowering_t (*decimal_lowering)(anvil_backend_t *be, const anvil_decimal_request_t *request);
     // Optional: the assembly syntax the target prints under `abi` (NULL:
     // the architecture's, anvil_arch_info_t.syntax, under every ABI).
     anvil_syntax_t (*abi_syntax)(anvil_backend_t *be, anvil_abi_t abi);

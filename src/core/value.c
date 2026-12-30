@@ -518,6 +518,21 @@ anvil_decimal_routine_t anvil_decimal_routine_of(const char *name)
     return ANVIL_DECIMAL_ROUTINES;
 }
 
+bool anvil_decimal_call_operands(const anvil_instr_t *call, anvil_decimal_routine_t routine, anvil_decimal_operand_t *operands)
+{
+    unsigned count = anvil_decimal_operand_count(routine);
+    bool takes_integer = routine == ANVIL_DECIMAL_FROM_INT;
+    if (call->op != ANVIL_OP_CALL || call->num_operands != 1 + 2 * count + takes_integer || !call->result)
+        return false;
+    for (unsigned i = 0; i < count; i++) {
+        const anvil_value_t *descriptor = call->operands[2 + 2 * i];
+        if (descriptor->kind != ANVIL_VAL_CONST_INT)
+            return false;
+        operands[i] = anvil_decimal_operand_of((uint32_t)descriptor->data.i);
+    }
+    return true;
+}
+
 uint32_t anvil_decimal_descriptor(const anvil_type_t *type)
 {
     return type->data.decimal.precision | type->data.decimal.scale << ANVIL_DECIMAL_DESC_SCALE_SHIFT |

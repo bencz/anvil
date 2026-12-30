@@ -182,6 +182,18 @@ static inline anvil_instr_t *anvil_opt_offset_address(anvil_ctx_t *ctx, anvil_va
     return address;
 }
 
+/* Whether `bytes` (2, 4 or 8) bytes at consecutive addresses are read or
+ * written whole by one integer access: the target takes integer accesses
+ * at any address (no anvil_arch_info_t.aligned_access_bytes for the CPU)
+ * and, for the bytes in the order opposite to its own (`reversed`), has a
+ * native BSWAP of their width (which the targets lower as a byte-reversed
+ * access where they have one). */
+static inline bool anvil_opt_bytes_access_whole(anvil_ctx_t *ctx, unsigned bytes, bool reversed)
+{
+    const anvil_arch_info_t *arch = anvil_ctx_get_arch_info(ctx);
+    return arch && !arch->aligned_access_bytes && (!reversed || anvil_bit_operation_native(ctx, ANVIL_OP_BSWAP, bytes * 8));
+}
+
 static inline bool anvil_opt_is_int_constant(const anvil_value_t *value, int64_t constant)
 {
     return value->kind == ANVIL_VAL_CONST_INT && value->data.i == constant;

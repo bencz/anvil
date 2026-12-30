@@ -105,14 +105,20 @@ static void binary(gen_t *g, binary_build build, anvil_type_t *d, anvil_type_t *
     anvil_build_ret(g->ctx, build(g->ctx, anvil_func_get_param(func, 0), d, anvil_func_get_param(func, 1), a, anvil_func_get_param(func, 2), b, "r"));
 }
 
-static gen_t generator(anvil_arch_t arch)
+static gen_t generator_abi(anvil_arch_t arch, anvil_abi_t abi)
 {
     gen_t g = { anvil_ctx_create_for_target(arch, NULL), NULL, NULL, NULL, NULL, 0 };
+    CHECK(abi == ANVIL_ABI_DEFAULT || anvil_ctx_set_abi(g.ctx, abi) == ANVIL_OK, "the context takes the ABI");
     g.module = anvil_module_create(g.ctx, "decimal");
     g.bytes = anvil_type_ptr(g.ctx, anvil_type_i8(g.ctx));
     g.i32 = anvil_type_i32(g.ctx);
     g.i64 = anvil_type_i64(g.ctx);
     return g;
+}
+
+static gen_t generator(anvil_arch_t arch)
+{
+    return generator_abi(arch, ANVIL_ABI_DEFAULT);
 }
 
 static void test_builder_limits(void)
@@ -264,6 +270,42 @@ static void test_systemz(anvil_arch_t arch, const char *name)
     anvil_ctx_destroy(g.ctx);
 }
 
+/* CP's result -1, 0 or 1: loaded on condition from the z13 (load on condition 2), through branches before it. */
+static void test_systemz_compare(anvil_arch_t arch, anvil_abi_t abi, const char *name, const char *cpu_name)
+{
+    gen_t g = generator_abi(arch, abi);
+    bool z13 = cpu_name != NULL;
+    char message[200];
+    /* S/370 and S/370-XA run no z/Architecture model. */
+    if (z13 && anvil_ctx_set_cpu_by_name(g.ctx, cpu_name) != ANVIL_OK) {
+        anvil_module_destroy(g.module);
+        anvil_ctx_destroy(g.ctx);
+        return;
+    }
+    anvil_type_t *packed_7_2 = anvil_type_decimal_packed(g.ctx, 7, 2);
+    anvil_type_t *packed_9_0 = anvil_type_decimal_packed(g.ctx, 9, 0);
+    anvil_type_t *params[] = { g.bytes, g.bytes };
+    anvil_func_t *func = function(&g, g.i32, params, 2);
+    anvil_build_ret(g.ctx, anvil_build_decimal_compare(g.ctx, anvil_func_get_param(func, 0), packed_7_2, anvil_func_get_param(func, 1), packed_9_0, "c"));
+    char *assembly = codegen(g.module);
+    /* Linux s390x prints the GNU syntax: lower case, %r registers, labels ending in a colon. */
+    bool gnu = abi == ANVIL_ABI_SYSV;
+    const char *compare = gnu ? "cp\t0(16,%r14),16(16,%r14)" : "CP    0(16,R14),16(16,R14)";
+    const char *low = gnu ? "locghi\t%r0,-1,4" : arch == ANVIL_ARCH_ZARCH ? "LOCGHI R0,-1,4" : "LOCHI R0,-1,4";
+    const char *high = gnu ? "locghi\t%r0,1,2" : arch == ANVIL_ARCH_ZARCH ? "LOCGHI R0,1,2" : "LOCHI R0,1,2";
+    bool loaded = assembly && strstr(assembly, low) && strstr(assembly, high);
+    bool any_loaded = assembly && (strstr(assembly, low) || strstr(assembly, high));
+    bool branches = assembly && strstr(assembly, gnu ? "_L0:" : "_L0\n") && strstr(assembly, gnu ? "_H0:" : "_H0\n");
+    snprintf(message, sizeof message, "%s %s: a comparison's result %s", name, z13 ? cpu_name : "default CPU",
+             z13 ? "loaded on condition" : "through branches");
+    CHECK(assembly && strstr(assembly, compare) && (z13 ? loaded && !branches : branches && !any_loaded), message);
+    if (failures)
+        fprintf(stderr, "%s\n", assembly ? assembly : anvil_ctx_get_error(g.ctx));
+    free(assembly);
+    anvil_module_destroy(g.module);
+    anvil_ctx_destroy(g.ctx);
+}
+
 /* A 9-digit decimal on a target of 32-bit registers: CVB, the high word of the i64 its sign. */
 static void test_cvb(void)
 {
@@ -383,11 +425,16 @@ int main(void)
     for (size_t i = 0; i < sizeof all / sizeof all[0]; i++) {
         test_constants(all[i].arch, all[i].name);
         test_record_zero(all[i].arch, all[i].name);
-        if (mainframe(all[i].arch))
+        if (mainframe(all[i].arch)) {
             test_systemz(all[i].arch, all[i].name);
+            test_systemz_compare(all[i].arch, ANVIL_ABI_DEFAULT, all[i].name, NULL);
+            test_systemz_compare(all[i].arch, ANVIL_ABI_DEFAULT, all[i].name, "z13");
+        }
         else if (all[i].arch != ANVIL_ARCH_PPC64LE)
             test_calls(all[i].arch, all[i].name);
     }
+    test_systemz_compare(ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, "Linux s390x", NULL);
+    test_systemz_compare(ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, "Linux s390x", "z13");
     for (int big = 0; big < 2; big++) {
         anvil_arch_t arch = big ? ANVIL_ARCH_PPC64 : ANVIL_ARCH_PPC64LE;
         const char *name = big ? "ppc64" : "ppc64le";

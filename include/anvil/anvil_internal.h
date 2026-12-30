@@ -72,6 +72,13 @@ static inline bool anvil_mem_op_reads_source(anvil_op_t op)
  * generation runs it at every optimization level.  A failure (no memory)
  * leaves every function verifiable, each operation lowered or as it was. */
 anvil_error_t anvil_lower_mem_ops(anvil_module_t *mod);
+/* Decimal operations on small packed fields that the backend lowers as
+ * integers (anvil_backend_ops_t.decimal_lowering) expanded into loads,
+ * integer arithmetic and stores (src/opt/decimal_lower.c); code generation
+ * runs it from ANVIL_OPT_BASIC, before the optimizer.  A failure (no
+ * memory) leaves every function verifiable, each operation expanded or as
+ * it was. */
+anvil_error_t anvil_lower_decimal_ops(anvil_module_t *mod);
 
 /* What an operation is, one table for every pass (src/core/op_info.c). */
 enum {
@@ -1107,20 +1114,8 @@ enum {
 };
 uint32_t anvil_decimal_descriptor(const anvil_type_t *type);
 
-/* The run-time routines of the decimal operations, which the builder calls
- * (anvil_build_decimal_*) and a target with decimal instructions may do in
- * them instead. */
-typedef enum {
-    ANVIL_DECIMAL_ADD,
-    ANVIL_DECIMAL_SUB,
-    ANVIL_DECIMAL_MUL,
-    ANVIL_DECIMAL_DIV,
-    ANVIL_DECIMAL_MOVE,
-    ANVIL_DECIMAL_COMPARE,
-    ANVIL_DECIMAL_TO_INT,
-    ANVIL_DECIMAL_FROM_INT,
-    ANVIL_DECIMAL_ROUTINES
-} anvil_decimal_routine_t;
+/* The run-time routines' names (anvil_decimal_routine_t), which the builder
+ * calls and a target with decimal instructions may do in them instead. */
 extern const char *const anvil_decimal_routine_names[ANVIL_DECIMAL_ROUTINES];
 /* The decimal operands a routine takes, each an address and a descriptor
  * argument in this order (then the integer of from_int): the receiver and
@@ -1143,6 +1138,25 @@ static inline unsigned anvil_decimal_operand_count(anvil_decimal_routine_t routi
 }
 /* The routine `name` names, or ANVIL_DECIMAL_ROUTINES for any other name. */
 anvil_decimal_routine_t anvil_decimal_routine_of(const char *name);
+/* The operand a run-time routine's descriptor argument names (anvil_decimal_descriptor). */
+static inline anvil_decimal_operand_t anvil_decimal_operand_of(uint32_t descriptor)
+{
+    anvil_decimal_operand_t operand = {
+        descriptor & ANVIL_DECIMAL_DESC_FIELD_MASK,
+        descriptor >> ANVIL_DECIMAL_DESC_SCALE_SHIFT & ANVIL_DECIMAL_DESC_FIELD_MASK,
+        (anvil_decimal_encoding_t)(descriptor >> ANVIL_DECIMAL_DESC_ENCODING_SHIFT & ANVIL_DECIMAL_DESC_FIELD_MASK),
+        (descriptor & ANVIL_DECIMAL_DESC_SIGNED) != 0,
+    };
+    return operand;
+}
+/* The bytes an operand takes in storage. */
+static inline unsigned anvil_decimal_operand_bytes(anvil_decimal_operand_t operand)
+{
+    return (unsigned)anvil_decimal_storage_bytes(operand.encoding, operand.precision);
+}
+/* The operands' types of `call`, a call of `routine` (its arguments each operand's address and descriptor, then
+ * the integer of from_int); false when a descriptor is not a constant. */
+bool anvil_decimal_call_operands(const anvil_instr_t *call, anvil_decimal_routine_t routine, anvil_decimal_operand_t *operands);
 
 /* Whether code must take `symbol`'s address from the global offset table
  * (and call it through the PLT) under the context's relocation model: in a

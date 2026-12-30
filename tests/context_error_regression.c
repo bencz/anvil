@@ -94,6 +94,14 @@ static void test_error_strings(void)
     }
 }
 
+/* A registered backend chooses how decimal operations lower (here as calls). */
+static anvil_decimal_lowering_t decimal_calls(anvil_backend_t *be, const anvil_decimal_request_t *request)
+{
+    (void)be;
+    (void)request;
+    return ANVIL_DECIMAL_LOWER_CALL;
+}
+
 int main(void)
 {
     anvil_backend_ops_t failing = { 0 };
@@ -101,6 +109,7 @@ int main(void)
     failing.arch = (anvil_arch_t)ARCH_FAILING;
     failing.init = failing_init;
     failing.codegen_module = no_codegen;
+    failing.decimal_lowering = decimal_calls;
     check(anvil_register_backend(&failing) == ANVIL_OK, "a backend registered before the built-in ones");
     test_create_for_target();
     test_set_target_message();

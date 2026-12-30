@@ -117,6 +117,8 @@ Evaluates constant expressions at compile time.
 | `select c, 1, zext d` / `select c, zext d, 0` (`d` boolean) | `zext(c \| d)` / `zext(c & d)`: C's `c \|\| d` and `c && d` as values |
 | `select x != 0, e, k` / `select x == 0, k, e` (`x` integer) | `e`, when `e` evaluated at `x = 0` folds to `k` through integer operations, a no-wrap add, sub, mul or neg only where its exact result at `x = 0` fits (the fold wraps): `select x != 0, ctlz x, 32` (u32) is `ctlz x` |
 | `ctpop`/`ctlz`/`cttz`/`bswap` of a constant | the count (zero counts its width) or the swapped constant |
+| `bswap (bswap x)` | `x` |
+| `zext(p > q) - zext(p < q)` compared with 0 (`<`, `<=`, `>`, `>=`, `==`, `!=`; both compares signed or both unsigned) | `p` compared with `q` in the same order (unsigned for the unsigned compares): the three-way compare's test |
 | `sitofp 7` / `uitofp 7` | `7.0`, rounded to nearest on IEEE 754 targets; under HFP only an exact value (a magnitude below 2^24 for `f32`, up to 2^53 for `f64`) |
 | `select (a < b), a, b` and the other orders and predicates of an integer compare of the two arms | `smin a, b` (`smax`, `umin`, `umax`), where the target prices it: always on vectors, on scalars when neither arm is a constant (a clamp keeps its compare for the saturation and range recognizers); `anvil_opt_min_max_of` is the one reader, which the loop vectorizer's min/max reductions share |
 | `select x < 0, -x, x` (and `x <= 0`, `x > 0`, `x >= 0` with the arms swapped, 0 on either side, the compare on the value x sign-extends) | `abs x` where the target prices it, else `(x ^ s) - s`, `s = x >> (w - 1)` |
@@ -1508,6 +1510,23 @@ call, as doc/IR.md describes; it allocates every block and instruction
 before it changes the function, so a failure leaves the operation as it
 was.
 
+### Decimal Operations (code generation) - O1
+
+Before the pipeline, from `ANVIL_OPT_BASIC`, `anvil_lower_decimal_ops`
+(`src/opt/decimal_lower.c`) expands each decimal sum, difference, move and
+comparison of packed fields of 8 bytes at most that the backend lowers as
+integers (`anvil_backend_ops_t.decimal_lowering`; doc/BACKENDS.md, "Decimal
+arithmetic") into the loads of its operands, integer arithmetic on their
+digits and the stores of its receiver, every load before the first store
+(the receiver may overlap an operand), each instruction with the call's
+location. The pipeline then treats them as any other code: load
+elimination forwards a receiver read again, LICM hoists an operand nothing
+in the loop may write, constant folding takes a byte swap of a byte swap
+back to its operand and a test of the comparison's `(a > b) - (a < b)`
+against zero to one compare of the keys. The expansion is made in a block
+of its own and moved in place of the call only when complete, so an
+allocation failure leaves the call (`decimal_lower_regression`).
+
 ### Scalar Replacement of Aggregates (`ANVIL_PASS_SROA`) - O2
 
 `src/opt/sroa.c`. A struct or array allocated in the entry block splits into
@@ -2236,6 +2255,8 @@ the shared helpers, not a rule of their own:
   preheader's branch the first outside predecessor's branch it takes over
   (`anvil_opt_create_preheader`), the return codegen preparation copies into a block ending in a call the
   original return's, and LICM's store marks the store's.
+- The integer expansion of decimal operations (`anvil_lower_decimal_ops`)
+  gives every instruction it makes the call's location.
 - The lowering of block memory operations (`anvil_lower_mem_ops`) gives
   every instruction it makes, the PHIs excepted, the operation's location:
   the straight code, the loops, the compares, a move's direction test, the
@@ -2292,4 +2313,5 @@ The pass manager is **not** thread-safe. Each thread should have its own context
 | `src/opt/demanded_bits.c` | Demanded bits: the bits of each integer value its readers observe |
 | `src/opt/sroa.c` | Scalar replacement of aggregates |
 | `src/opt/codegen_prepare.c` | Codegen preparation and the marks the backends read |
+| `src/opt/decimal_lower.c` | Code generation: small packed decimal operations as integer arithmetic |
 | `src/opt/aggregate_registers.c` | Codegen preparation: by-value aggregates copied part by part where the target moves them in registers |

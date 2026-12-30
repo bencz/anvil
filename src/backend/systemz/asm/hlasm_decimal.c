@@ -303,6 +303,14 @@ void systemz_emit_decimal(systemz_emit_t *emit, anvil_mir_instr_info_t instr, si
         label_text(&d, "H", 0, high, sizeof high);
         load_pair(&d, first, regs[0], second, regs[1]);
         fields(&d, "CP", FIELD_A, FIELD_BYTES, FIELD_B, FIELD_BYTES);
+        /* With load on condition 2 (z13), no branch: the result's 0 replaced by -1 or 1 under CP's condition code,
+         * as an integer compare's value is (systemz_emit_compare_value). */
+        if (emit->features & ANVIL_FEATURE_ZARCH_LOADSTORE2) {
+            const char *load = systemz_load_immediate_on_condition(emit);
+            op(&d, load, "%s,-1,%u", d.result, SYSTEMZ_CC_LOW);
+            op(&d, load, "%s,1,%u", d.result, SYSTEMZ_CC_HIGH);
+            break;
+        }
         systemz_branch(d.emit, SYSTEMZ_CC_LOW, low);
         systemz_branch(d.emit, SYSTEMZ_CC_HIGH, high);
         systemz_branch(d.emit, SYSTEMZ_CC_ANY, done);

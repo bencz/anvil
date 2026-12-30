@@ -1,19 +1,11 @@
 #include "decimal_mir.h"
 #include "ir_lower.h"
 
-bool anvil_decimal_call_operands(const anvil_instr_t *call, anvil_decimal_routine_t routine, anvil_decimal_operand_t *operands)
+anvil_decimal_lowering_t anvil_decimal_integer_lowering(anvil_backend_t *be, const anvil_decimal_request_t *request)
 {
-    unsigned count = anvil_decimal_operand_count(routine);
-    bool takes_integer = routine == ANVIL_DECIMAL_FROM_INT;
-    if (call->op != ANVIL_OP_CALL || call->num_operands != 1 + 2 * count + takes_integer || !call->result)
-        return false;
-    for (unsigned i = 0; i < count; i++) {
-        const anvil_value_t *descriptor = call->operands[2 + 2 * i];
-        if (descriptor->kind != ANVIL_VAL_CONST_INT)
-            return false;
-        operands[i] = anvil_decimal_operand_of((uint32_t)descriptor->data.i);
-    }
-    return true;
+    (void)be;
+    (void)request;
+    return ANVIL_DECIMAL_LOWER_INTEGERS;
 }
 
 int anvil_ir_lower_decimal_area(anvil_ir_lower_t *lower, size_t area_bytes)

@@ -109,12 +109,21 @@ static void run_case(bool is_signed, shape_t shape)
     anvil_ctx_destroy(ctx);
 }
 
+/* A registered backend chooses how decimal operations lower (here as calls). */
+static anvil_decimal_lowering_t decimal_calls(anvil_backend_t *be, const anvil_decimal_request_t *request)
+{
+    (void)be;
+    (void)request;
+    return ANVIL_DECIMAL_LOWER_CALL;
+}
+
 int main(void)
 {
     anvil_backend_ops_t priced = {0};
     priced.name = "priced";
     priced.arch = (anvil_arch_t)ARCH_PRICED;
     priced.codegen_module = no_codegen;
+    priced.decimal_lowering = decimal_calls;
     priced.vector_operation_cost = priced_operation;
     priced.division_cost = priced_division;
     if (anvil_register_backend(&priced) != ANVIL_OK) {

@@ -10,6 +10,7 @@
  */
 
 #include "arm64_internal.h"
+#include "../common/decimal_mir.h"
 #include "anvil/anvil_arm64_mir.h"
 #include "../common/gnu_data.h"
 #include <stdlib.h>
@@ -348,6 +349,7 @@ const anvil_backend_ops_t anvil_backend_arm64 = {
     .preferred_vector_bytes = arm64_preferred_vector_bytes,
     .shift_subtract_multiplies = arm64_shift_subtract_multiplies,
     .division_cost = arm64_division_cost,
+    .decimal_lowering = anvil_decimal_integer_lowering,
     .select_branchless = arm64_select_branchless,
     .compare_immediate = arm64_takes_compare_immediate,
     .operation_immediate = arm64_takes_operation_immediate,

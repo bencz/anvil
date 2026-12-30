@@ -1,8 +1,13 @@
 /* Generates functions that perform decimal operations (anvil_build_decimal_*)
- * on operands of every encoding, and decimal constants, for one target;
+ * on operands of every encoding, the shapes of decimal_shapes.h, and decimal
+ * constants, for one target, at -O0 or at the optimization level named
+ * (-O2: the integer expansion of small packed operations);
  * tests/decimal_runtime_shim.c, compiled by the platform C compiler, calls
  * them and checks the bytes, linked with runtime/anvil_decimal.c. */
 #include <anvil/anvil.h>
+#include <anvil/anvil_opt.h>
+
+#include "decimal_shapes.h"
 
 #include "target_name.h"
 
@@ -47,6 +52,49 @@ static bool binary(gen_t *g, const char *name, binary_build build, anvil_type_t 
     return result && anvil_build_ret(g->ctx, result);
 }
 
+static anvil_type_t *shape_type(gen_t *g, shape_operand_t operand)
+{
+    return operand.is_signed ? anvil_type_decimal_packed(g->ctx, operand.precision, operand.scale)
+                             : anvil_type_decimal_unsigned(g->ctx, ANVIL_DECIMAL_PACKED, operand.precision, operand.scale);
+}
+
+/* int32_t dec_shape(int32_t index, void *d, const void *a, const void *b): decimal_shapes[index]'s operation. */
+static bool shapes(gen_t *g)
+{
+    anvil_type_t *params[] = { g->i32, g->bytes, g->bytes, g->bytes };
+    anvil_func_t *func = function(g, "dec_shape", g->i32, params, 4);
+    if (!func)
+        return false;
+    anvil_value_t *index = anvil_func_get_param(func, 0), *d = anvil_func_get_param(func, 1);
+    anvil_value_t *a = anvil_func_get_param(func, 2), *b = anvil_func_get_param(func, 3);
+    for (size_t i = 0; i < DECIMAL_SHAPES; i++) {
+        const decimal_shape_t *shape = &decimal_shapes[i];
+        anvil_block_t *operation = anvil_block_create(func, "operation"), *next = anvil_block_create(func, "next");
+        anvil_value_t *chosen = anvil_build_cmp_eq(g->ctx, index, anvil_const_i32(g->ctx, (int32_t)i), "chosen");
+        if (!operation || !next || !chosen || !anvil_build_br_cond(g->ctx, chosen, operation, next))
+            return false;
+        anvil_set_insert_point(g->ctx, operation);
+        anvil_value_t *result = NULL;
+        switch (shape->operation) {
+        case SHAPE_ADD:
+        case SHAPE_SUB:
+            result = (shape->operation == SHAPE_ADD ? anvil_build_decimal_add : anvil_build_decimal_sub)(
+                g->ctx, d, shape_type(g, shape->d), a, shape_type(g, shape->a), b, shape_type(g, shape->b), "overflow");
+            break;
+        case SHAPE_COMPARE:
+            result = anvil_build_decimal_compare(g->ctx, a, shape_type(g, shape->a), b, shape_type(g, shape->b), "order");
+            break;
+        default:
+            result = anvil_build_decimal_move(g->ctx, d, shape_type(g, shape->d), a, shape_type(g, shape->a), "overflow");
+            break;
+        }
+        if (!result || !anvil_build_ret(g->ctx, result))
+            return false;
+        anvil_set_insert_point(g->ctx, next);
+    }
+    return anvil_build_ret(g->ctx, anvil_const_i32(g->ctx, 0));
+}
+
 static bool constant(gen_t *g, const char *name, anvil_type_t *type, const char *literal)
 {
     anvil_value_t *global = anvil_module_add_global(g->mod, name, type, ANVIL_LINK_EXTERNAL);
@@ -56,8 +104,8 @@ static bool constant(gen_t *g, const char *name, anvil_type_t *type, const char 
 
 int main(int argc, char **argv)
 {
-    if (argc != 3)
-        return fail("usage: decimal_runtime_codegen <target> <out.s>", NULL);
+    if (argc != 3 && !(argc == 4 && strcmp(argv[3], "-O2") == 0))
+        return fail("usage: decimal_runtime_codegen <target> <out.s> [-O2]", NULL);
     static const struct {
         const char *name;
         anvil_arch_t arch;
@@ -90,6 +138,8 @@ int main(int argc, char **argv)
     anvil_cpu_model_t cpu;
     if (cpu_name && (!anvil_cpu_model_lookup(targets[chosen].arch, cpu_name, &cpu) || anvil_ctx_set_cpu(g.ctx, cpu) != ANVIL_OK))
         return fail("no such CPU", g.ctx);
+    if (argc == 4 && anvil_ctx_set_opt_level(g.ctx, ANVIL_OPT_STANDARD) != ANVIL_OK)
+        return fail("no optimization level", g.ctx);
     g.mod = anvil_module_create(g.ctx, "decimal");
     g.bytes = anvil_type_ptr(g.ctx, anvil_type_i8(g.ctx));
     g.i32 = anvil_type_i32(g.ctx);
@@ -172,7 +222,7 @@ int main(int argc, char **argv)
                       : NULL;
         ok = result && anvil_build_ret(g.ctx, result);
     }
-    ok = ok && constant(&g, "dec_packed", anvil_type_decimal_packed(g.ctx, 5, 2), "-123.45") &&
+    ok = ok && shapes(&g) && constant(&g, "dec_packed", anvil_type_decimal_packed(g.ctx, 5, 2), "-123.45") &&
          constant(&g, "dec_zoned", anvil_type_decimal_zoned(g.ctx, 4, 1), "12.5") &&
          constant(&g, "dec_ascii", anvil_type_decimal(g.ctx, ANVIL_DECIMAL_ZONED_ASCII, 4, 1), "-12.5") &&
          constant(&g, "dec_unsigned", anvil_type_decimal_unsigned(g.ctx, ANVIL_DECIMAL_PACKED, 4, 0), "42");

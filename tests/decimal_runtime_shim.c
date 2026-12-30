@@ -6,6 +6,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "decimal_shapes.h"
+
 int32_t dec_add(void *d, const void *a, const void *b);
 int32_t dec_sub(void *d, const void *a, const void *b);
 int32_t dec_mul(void *d, const void *a, const void *b);
@@ -216,8 +218,103 @@ static int decimal_check(void)
     return 0;
 }
 
+int32_t dec_shape(int32_t index, void *d, const void *a, const void *b);
+int32_t __anvil_decimal_add(void *dst, uint32_t dst_desc, const void *a, uint32_t a_desc, const void *b, uint32_t b_desc);
+int32_t __anvil_decimal_sub(void *dst, uint32_t dst_desc, const void *a, uint32_t a_desc, const void *b, uint32_t b_desc);
+int32_t __anvil_decimal_move(void *dst, uint32_t dst_desc, const void *src, uint32_t src_desc);
+int32_t __anvil_decimal_compare(const void *a, uint32_t a_desc, const void *b, uint32_t b_desc);
+
+enum { SHAPE_RUNS = 3000, SHAPE_FIELD = 16, SHAPE_FAILURE = 100 };
+
+static uint64_t shape_state = 0x9E3779B97F4A7C15u;
+
+static unsigned shape_random(unsigned bound)
+{
+    shape_state ^= shape_state << 13;
+    shape_state ^= shape_state >> 7;
+    shape_state ^= shape_state << 17;
+    return (unsigned)(shape_state >> 32) % bound;
+}
+
+/* The descriptor an operation passes for an operand (doc/IR.md, "Decimal Arithmetic"): the precision in bits 0 to 7,
+ * the scale in bits 8 to 15, bit 24 for a signed decimal (packed: encoding 0). */
+enum { DESCRIPTOR_SCALE_SHIFT = 8, DESCRIPTOR_SIGNED_BIT = 24 };
+
+static uint32_t shape_descriptor(shape_operand_t operand)
+{
+    return operand.precision | operand.scale << DESCRIPTOR_SCALE_SHIFT | (operand.is_signed ? 1u << DESCRIPTOR_SIGNED_BIT : 0u);
+}
+
+/* A random packed field of `operand` in `field`: a run of digits (often none, or all nines), any valid sign. */
+static void shape_operand(unsigned char *field, shape_operand_t operand)
+{
+    static const unsigned char signs[] = { 0xC, 0xD, 0xF, 0xB, 0xA, 0xE };
+    unsigned bytes = (operand.precision + 2) / 2;
+    unsigned digits = shape_random(4) == 0 ? 0 : 1 + shape_random(operand.precision);
+    unsigned kind = shape_random(4);
+    for (unsigned i = 0; i < SHAPE_FIELD; i++)
+        field[i] = 0;
+    for (unsigned i = 0; i < digits; i++) {
+        unsigned digit = kind == 0 ? 9 : kind == 1 && i + 1 < digits ? 0 : shape_random(10);
+        unsigned nibble = bytes * 2 - 2 - i;
+        field[nibble / 2] |= (unsigned char)(nibble % 2 ? digit : digit << 4);
+    }
+    field[bytes - 1] |= signs[shape_random(sizeof signs)];
+}
+
+static int32_t shape_reference(const decimal_shape_t *shape, void *d, const void *a, const void *b)
+{
+    switch (shape->operation) {
+    case SHAPE_ADD:
+        return __anvil_decimal_add(d, shape_descriptor(shape->d), a, shape_descriptor(shape->a), b, shape_descriptor(shape->b));
+    case SHAPE_SUB:
+        return __anvil_decimal_sub(d, shape_descriptor(shape->d), a, shape_descriptor(shape->a), b, shape_descriptor(shape->b));
+    case SHAPE_COMPARE:
+        return __anvil_decimal_compare(a, shape_descriptor(shape->a), b, shape_descriptor(shape->b));
+    default:
+        return __anvil_decimal_move(d, shape_descriptor(shape->d), a, shape_descriptor(shape->a));
+    }
+}
+
+/* Each shape's generated code against the routines on random operands, the receiver also the first operand where
+ * their types are one; SHAPE_FAILURE plus the shape's index on a difference. */
+static int shape_check(void)
+{
+    for (unsigned index = 0; index < DECIMAL_SHAPES; index++) {
+        const decimal_shape_t *shape = &decimal_shapes[index];
+        bool alias = shape->operation != SHAPE_COMPARE && shape->d.precision == shape->a.precision && shape->d.scale == shape->a.scale &&
+                     shape->d.is_signed == shape->a.is_signed;
+        for (unsigned run = 0; run < SHAPE_RUNS; run++) {
+            unsigned char a[SHAPE_FIELD], b[SHAPE_FIELD], got[SHAPE_FIELD], want[SHAPE_FIELD];
+            shape_operand(a, shape->a);
+            shape_operand(b, shape->b.precision ? shape->b : shape->a);
+            for (unsigned i = 0; i < SHAPE_FIELD; i++)
+                got[i] = want[i] = (unsigned char)(0x5A + i);
+            int32_t generated, reference;
+            if (alias && run % 2) {
+                for (unsigned i = 0; i < SHAPE_FIELD; i++)
+                    got[i] = want[i] = a[i];
+                generated = dec_shape((int32_t)index, got, got, b);
+                reference = shape_reference(shape, want, want, b);
+            } else {
+                generated = dec_shape((int32_t)index, got, a, b);
+                reference = shape_reference(shape, want, a, b);
+            }
+            if (generated != reference || !same(got, want, SHAPE_FIELD))
+                return SHAPE_FAILURE + (int)index;
+        }
+    }
+    return 0;
+}
+
+static int all_checks(void)
+{
+    int failure = decimal_check();
+    return failure ? failure : shape_check();
+}
+
 #ifdef DECIMAL_FREESTANDING
-int test_main(void) { return decimal_check(); }
+int test_main(void) { return all_checks(); }
 #else
-int main(void) { return decimal_check(); }
+int main(void) { return all_checks(); }
 #endif

@@ -337,6 +337,11 @@ bool systemz_mvs_prepare_frame(systemz_emit_t *emit)
     return anvil_add_align_int(offset, 0, (int)emit->desc->stack_alignment, &emit->frame_size);
 }
 
+const char *systemz_load_immediate_on_condition(const systemz_emit_t *emit)
+{
+    return systemz_register_form(emit, SYSTEMZ_LOAD_IMMEDIATE_ON_CONDITION);
+}
+
 void systemz_emit_load_imm(systemz_emit_t *emit, int reg, int64_t imm)
 {
     if (emit->desc->has_64bit_gprs) {

@@ -2,6 +2,7 @@
  * globals (gnu_data.h). */
 
 #include "m68k_internal.h"
+#include "../common/decimal_mir.h"
 #include "../common/dwarf.h"
 #include "../common/gnu_data.h"
 
@@ -203,6 +204,7 @@ const anvil_backend_ops_t anvil_backend_m68k = {
     .build_va_copy_into = anvil_m68k_build_va_copy_into,
     .atomic_is_lock_free = m68k_atomic_is_lock_free,
     .vector_operation_cost = anvil_m68k_operation_cost,
+    .decimal_lowering = anvil_decimal_integer_lowering,
     .sibling_calls = m68k_sibling_calls,
     .compare_immediate = m68k_compare_immediate,
     .select_branchless = m68k_select_branchless,

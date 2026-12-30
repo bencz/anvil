@@ -712,6 +712,7 @@ anvil_syntax_t anvil_systemz_backend_abi_syntax(anvil_backend_t *be, anvil_abi_t
     .max_global_alignment = anvil_systemz_backend_max_global_alignment,            \
     .vector_operation_cost = anvil_systemz_vector_operation_cost,                  \
     .division_cost = anvil_systemz_division_cost,                                  \
+    .decimal_lowering = anvil_systemz_decimal_lowering,                            \
     .abi_syntax = anvil_systemz_backend_abi_syntax
 
 extern const anvil_mainframe_target_desc_t s370_target_desc;
@@ -739,6 +740,8 @@ void systemz_emit_external(anvil_strbuf_t *out, const char *directive, const cha
  * a call's stack arguments. */
 bool systemz_is_call_preparation(const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *instr);
 void systemz_emit_load_imm(systemz_emit_t *emit, int reg, int64_t imm);
+/* LOCHI, or LOCGHI for the variant's 64-bit registers (load on condition 2, z13). */
+const char *systemz_load_immediate_on_condition(const systemz_emit_t *emit);
 /* The physical register of an allocated vreg; general register `reg` set to frame byte `offset`'s address. */
 int systemz_phys_reg(systemz_emit_t *emit, anvil_mir_vreg_t vreg);
 void systemz_emit_frame_address(systemz_emit_t *emit, int reg, int offset);
@@ -804,5 +807,6 @@ enum {
 const anvil_vector_isa_t *systemz_isa_table(size_t *count);
 unsigned anvil_systemz_vector_operation_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type, anvil_vector_shape_t shape);
 unsigned anvil_systemz_division_cost(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type);
+anvil_decimal_lowering_t anvil_systemz_decimal_lowering(anvil_backend_t *be, const anvil_decimal_request_t *request);
 
 #endif

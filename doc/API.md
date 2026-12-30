@@ -3177,11 +3177,12 @@ typedef struct anvil_backend_ops {
     unsigned (*division_cost)(anvil_backend_t *be, anvil_op_t operation, anvil_type_t *type); // optional
     size_t (*aggregate_register_parts)(anvil_backend_t *be, anvil_cc_t cc, anvil_type_t *type, bool is_return,
                                        anvil_abi_part_t parts[ANVIL_ABI_MAX_PARTS]); // optional
+    anvil_decimal_lowering_t (*decimal_lowering)(anvil_backend_t *be, const anvil_decimal_request_t *request); // required
 } anvil_backend_ops_t;
 ```
 
-`anvil_register_backend` requires `name` and `codegen_module`; a NULL hook
-means what its row says.
+`anvil_register_backend` requires `name`, `codegen_module` and
+`decimal_lowering`; a NULL hook means what its row says.
 
 **Fields:**
 | Field | Description |
@@ -3224,5 +3225,6 @@ means what its row says.
 | `register_count` | How many general (or vector) registers the current CPU gives code to work in, for passes weighing register pressure (NULL: `num_gpr`/`num_fpr`) |
 | `default_cpu` | The CPU model the current ABI's platform assumes when the client names none (NULL or `ANVIL_CPU_GENERIC`: `anvil_arch_default_cpu`) |
 | `division_cost` | The price of one integer division or remainder at most a register wide, on the scale of `vector_operation_cost`'s scalar rows (NULL or 0: not known); a wider one, a run-time routine, takes a fixed price |
+| `decimal_lowering` | Required: how a decimal operation that the integer expansion takes (a sum, difference, move or comparison of packed fields of 8 bytes at most, doc/BACKENDS.md "Decimal arithmetic") is performed: `ANVIL_DECIMAL_LOWER_INTEGERS`, loads, integer arithmetic and stores from `ANVIL_OPT_BASIC`, or `ANVIL_DECIMAL_LOWER_CALL`, the call the backend lowers as it does every other decimal call. The request (`anvil_decimal_request_t`) names the routine (`anvil_decimal_routine_t`) and its `count` operands (`anvil_decimal_operand_t`: precision, scale, encoding, signedness; the receiver first) |
 
 **Note:** The `reset` function is called by `anvil_ctx_destroy()` before destroying modules. This ensures that any cached pointers to `anvil_value_t` in backend data structures (like stack slots or string tables) are cleared before the IR values are freed.

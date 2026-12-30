@@ -1,9 +1,11 @@
-/* For a target that performs decimal operations in its own instructions:
+/* The backends' decimal lowering: anvil_decimal_integer_lowering, the
+ * decimal_lowering hook of a target that expands decimal operations into
+ * integers; and for a target that performs them in its own instructions,
  * ANVIL_MIR_OP_DECIMAL's immediate (the decimal routine in its low bits,
  * then the decimal type of each operand in DECIMAL_MIR_OPERAND_BITS: the
- * precision, the scale, the encoding and whether it is signed), the
- * operands' types a routine's call names, and the digit rules of a 16-byte
- * packed field (what a target's decimal instructions take).  The lowering of such a call is ir_lower.h's
+ * precision, the scale, the encoding and whether it is signed) and the
+ * digit rules of a 16-byte packed field (what a target's decimal
+ * instructions take).  The lowering of such a call is ir_lower.h's
  * anvil_ir_lower_decimal. */
 #ifndef ANVIL_BACKEND_DECIMAL_MIR_H
 #define ANVIL_BACKEND_DECIMAL_MIR_H
@@ -18,7 +20,7 @@ enum {
     DECIMAL_MIR_DIGIT_BITS = 5,
     DECIMAL_MIR_ENCODING_BITS = 2,
     DECIMAL_MIR_OPERAND_BITS = 2 * DECIMAL_MIR_DIGIT_BITS + DECIMAL_MIR_ENCODING_BITS + 1,
-    DECIMAL_MIR_OPERANDS = 3,
+    DECIMAL_MIR_OPERANDS = ANVIL_DECIMAL_MAX_OPERANDS,
     /* A packed field of 16 bytes: 31 digits and the sign, the most an operation's operand has. */
     DECIMAL_FIELD_DIGITS = ANVIL_DECIMAL_OPERATION_DIGITS,
     DECIMAL_FIELD_BYTES = (DECIMAL_FIELD_DIGITS + 1) / 2
@@ -27,26 +29,6 @@ enum {
 _Static_assert(ANVIL_DECIMAL_ROUTINES <= 1 << DECIMAL_MIR_ROUTINE_BITS, "a routine fits its field");
 _Static_assert(ANVIL_DECIMAL_OPERATION_DIGITS < 1 << DECIMAL_MIR_DIGIT_BITS, "31 digits fit a field");
 _Static_assert(DECIMAL_MIR_ROUTINE_BITS + DECIMAL_MIR_OPERANDS * DECIMAL_MIR_OPERAND_BITS < 63, "the immediate holds them all");
-
-/* An operand's decimal type. */
-typedef struct {
-    unsigned precision;
-    unsigned scale;
-    anvil_decimal_encoding_t encoding;
-    bool is_signed;
-} anvil_decimal_operand_t;
-
-/* The operand a run-time routine's descriptor argument names (anvil_decimal_descriptor). */
-static inline anvil_decimal_operand_t anvil_decimal_operand_of(uint32_t descriptor)
-{
-    anvil_decimal_operand_t operand = {
-        descriptor & ANVIL_DECIMAL_DESC_FIELD_MASK,
-        descriptor >> ANVIL_DECIMAL_DESC_SCALE_SHIFT & ANVIL_DECIMAL_DESC_FIELD_MASK,
-        (anvil_decimal_encoding_t)(descriptor >> ANVIL_DECIMAL_DESC_ENCODING_SHIFT & ANVIL_DECIMAL_DESC_FIELD_MASK),
-        (descriptor & ANVIL_DECIMAL_DESC_SIGNED) != 0,
-    };
-    return operand;
-}
 
 static inline int64_t anvil_decimal_mir_imm(anvil_decimal_routine_t routine, const anvil_decimal_operand_t *operands, unsigned count)
 {
@@ -78,15 +60,10 @@ static inline anvil_decimal_operand_t anvil_decimal_mir_operand(int64_t imm, uns
     return operand;
 }
 
-/* The bytes an operand takes in storage. */
-static inline unsigned anvil_decimal_operand_bytes(anvil_decimal_operand_t operand)
-{
-    return (unsigned)anvil_decimal_storage_bytes(operand.encoding, operand.precision);
-}
-
-/* The operands' types of `call`, a call of `routine` (its arguments each operand's address and descriptor, then
- * the integer of from_int); false when a descriptor is not a constant. */
-bool anvil_decimal_call_operands(const anvil_instr_t *call, anvil_decimal_routine_t routine, anvil_decimal_operand_t *operands);
+/* anvil_backend_ops_t.decimal_lowering where the integer expansion beats the CPU's decimal instructions, or
+ * where it has none: every operation the expansion takes is expanded, which runs a small part of the routine's
+ * work (doc/BACKENDS.md, "Decimal arithmetic"). */
+anvil_decimal_lowering_t anvil_decimal_integer_lowering(anvil_backend_t *be, const anvil_decimal_request_t *request);
 
 /* Whether a value of `digits` keeps within a field after a shift left by `shift` (any shift right does). */
 static inline bool anvil_decimal_shift_fits(unsigned digits, int shift)

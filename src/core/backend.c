@@ -60,7 +60,7 @@ void anvil_init_backends(void)
 
 anvil_error_t anvil_register_backend(const anvil_backend_ops_t *ops)
 {
-    if (!ops || !ops->name || !ops->codegen_module ||
+    if (!ops || !ops->name || !ops->codegen_module || !ops->decimal_lowering ||
         (unsigned)ops->arch >= (unsigned)ANVIL_ARCH_COUNT) {
         return ANVIL_ERR_INVALID_ARG;
     }

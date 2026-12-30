@@ -543,6 +543,11 @@ const anvil_ppc_target_desc_t *ppc_backend_desc(const anvil_backend_t *be);
 /* Its entries (the doubleword-GPR forms need ANVIL_FEATURE_PPC_64BIT_MODE). */
 extern const size_t ppc_vector_isa_count;
 
+/* Decimal operations on packed fields of 8 bytes at most take the integer
+ * expansion also where POWER8's bcdadd. and bcdsub. are there, which reach a
+ * field only through the frame or direct moves around each operation (the
+ * decimal kernel on a POWER9: 58.5 cycles an iteration in integers, 266 in
+ * BCD; doc/BACKENDS.md, "Decimal arithmetic"). */
 #define ANVIL_PPC_BACKEND_OPS                                       \
     .init = anvil_ppc_backend_init,                                 \
     .cleanup = anvil_ppc_backend_cleanup,                           \
@@ -555,6 +560,7 @@ extern const size_t ppc_vector_isa_count;
     .preferred_vector_bytes = anvil_ppc_backend_preferred_vector_bytes, \
     .shift_subtract_multiplies = anvil_ppc_backend_shift_subtract_multiplies, \
     .division_cost = anvil_ppc_backend_division_cost,                         \
+    .decimal_lowering = anvil_decimal_integer_lowering,                       \
     .select_branchless = anvil_ppc_backend_select_branchless,                 \
     .compare_immediate = anvil_ppc_backend_compare_immediate,       \
     .aggregate_register_parts = anvil_ppc_backend_aggregate_register_parts, \

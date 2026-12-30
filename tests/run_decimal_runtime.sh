@@ -6,8 +6,10 @@
 # Wine, other targets through clang, ld.lld and qemu-user as freestanding
 # Linux programs, PowerPC also for POWER8 and POWER9 (their BCD
 # instructions) under qemu's models of them, m68k through GCC and qemu-user
-# on each CPU model.  A target is skipped when its toolchain or emulator is
-# missing; any failure fails the run.
+# on each CPU model.  Each target runs the code generated at -O0 (the
+# routines' calls, the backend's own decimal instructions) and at -O2 (the
+# integer expansion where the backend takes it).  A target is skipped when
+# its toolchain or emulator is missing; any failure fails the run.
 #
 # Usage: run_decimal_runtime.sh <build-dir>
 set -uo pipefail
@@ -34,10 +36,10 @@ qemu_for() {
 }
 
 generate() {    # target
-    "$gen" "$1" "$tmpdir/$1.s" >"$tmpdir/$1.gen.log" 2>&1
+    "$gen" "$1" "$tmpdir/$1.s" ${level:+"$level"} >"$tmpdir/$1.gen.log" 2>&1
     local status=$?
     if [ "$status" -ne 0 ]; then
-        echo "decimal $1: FAILED (generator)"
+        echo "decimal $1 ${level:--O0}: FAILED (generator)"
         cat "$tmpdir/$1.gen.log"
         failed=1
     fi
@@ -46,9 +48,9 @@ generate() {    # target
 
 report() {      # target status
     if [ "$2" -eq 0 ]; then
-        echo "decimal $1: passed"
+        echo "decimal $1 ${level:--O0}: passed"
     else
-        echo "decimal $1: FAILED (check $2)"
+        echo "decimal $1 ${level:--O0}: FAILED (check $2)"
         failed=1
     fi
 }
@@ -152,26 +154,33 @@ windows() {
     report win64 $?
 }
 
-if [ "$(uname -m)" = x86_64 ]; then
-    native x86_64
-    native i386 -m32
-    windows
-fi
-emulated aarch64 aarch64-linux-gnu aarch64 "$lld"
-emulated ppc32 powerpc-linux-gnu ppc "$lld"
-# ld.lld does not link the ELFv1 ABI.
-emulated ppc64 powerpc64-linux-gnu ppc64 powerpc64-linux-gnu-ld -mabi=elfv1
-emulated ppc64le powerpc64le-linux-gnu ppc64le "$lld" -mabi=elfv2
-# POWER8 and POWER9 perform decimal operations in their BCD instructions.
-qemu_cpu=(-cpu power8)
-emulated ppc64-power8 powerpc64-linux-gnu ppc64 powerpc64-linux-gnu-ld -mabi=elfv1
-emulated ppc64le-power8 powerpc64le-linux-gnu ppc64le "$lld" -mabi=elfv2
-qemu_cpu=(-cpu power9)
-emulated ppc64-power9 powerpc64-linux-gnu ppc64 powerpc64-linux-gnu-ld -mabi=elfv1
-emulated ppc64le-power9 powerpc64le-linux-gnu ppc64le "$lld" -mabi=elfv2
-# Every m68k CPU model on qemu's model of it (gnu_m68k_model).
-for cpu in "${gnu_m68k_models[@]}"; do
-    gnu_m68k_model "$cpu"
-    gnu_emulated "m68k-$cpu" m68k-linux-gnu m68k "$qemu_model" "$soft_float" -mcpu="$cpu"
+run_all() {
+    if [ "$(uname -m)" = x86_64 ]; then
+        native x86_64
+        native i386 -m32
+        windows
+    fi
+    emulated aarch64 aarch64-linux-gnu aarch64 "$lld"
+    emulated ppc32 powerpc-linux-gnu ppc "$lld"
+    # ld.lld does not link the ELFv1 ABI.
+    emulated ppc64 powerpc64-linux-gnu ppc64 powerpc64-linux-gnu-ld -mabi=elfv1
+    emulated ppc64le powerpc64le-linux-gnu ppc64le "$lld" -mabi=elfv2
+    # POWER8 and POWER9 perform decimal operations in their BCD instructions.
+    qemu_cpu=(-cpu power8)
+    emulated ppc64-power8 powerpc64-linux-gnu ppc64 powerpc64-linux-gnu-ld -mabi=elfv1
+    emulated ppc64le-power8 powerpc64le-linux-gnu ppc64le "$lld" -mabi=elfv2
+    qemu_cpu=(-cpu power9)
+    emulated ppc64-power9 powerpc64-linux-gnu ppc64 powerpc64-linux-gnu-ld -mabi=elfv1
+    emulated ppc64le-power9 powerpc64le-linux-gnu ppc64le "$lld" -mabi=elfv2
+    # Every m68k CPU model on qemu's model of it (gnu_m68k_model).
+    for cpu in "${gnu_m68k_models[@]}"; do
+        gnu_m68k_model "$cpu"
+        gnu_emulated "m68k-$cpu" m68k-linux-gnu m68k "$qemu_model" "$soft_float" -mcpu="$cpu"
+    done
+}
+
+for level in "" -O2; do
+    qemu_cpu=()
+    run_all
 done
 exit "$failed"

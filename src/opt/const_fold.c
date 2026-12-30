@@ -803,6 +803,16 @@ static bool only_reader(const anvil_opt_uses_t *uses, const anvil_value_t *value
     return indexed || anvil_opt_count_readers(uses->func, value, 2) == 1;
 }
 
+/* BSWAP of a BSWAP of the same type: its operand. */
+static anvil_value_t *byte_swap_undone(const anvil_instr_t *instr)
+{
+    const anvil_value_t *operand = instr->operands[0];
+    const anvil_instr_t *inner = operand->kind == ANVIL_VAL_INSTR ? operand->data.instr : NULL;
+    return inner && inner->op == ANVIL_OP_BSWAP && inner->num_operands == 1 && anvil_types_equal(inner->operands[0]->type, instr->result->type)
+               ? inner->operands[0]
+               : NULL;
+}
+
 /* -(-x) is x; -select(c, a, b), the select read by the negation alone, is
  * select(c, -a, -b) where each arm's negation folds (a negation, or a
  * constant).  False when nothing folds or an allocation fails, the
@@ -932,6 +942,38 @@ static anvil_value_t *fold_boolean_compare(anvil_ctx_t *ctx, anvil_instr_t *inst
     negated->fcmp_pred = inverse_pred;
     anvil_opt_insert_before(instr, negated);
     return negated->result;
+}
+
+/* The compare a zero extension of an i1 (`value`) extends, or NULL. */
+static const anvil_instr_t *extended_compare(const anvil_value_t *value)
+{
+    const anvil_instr_t *extension = value->kind == ANVIL_VAL_INSTR ? value->data.instr : NULL;
+    const anvil_value_t *bit = extension && extension->op == ANVIL_OP_ZEXT && extension->num_operands == 1 ? extension->operands[0] : NULL;
+    const anvil_instr_t *compare = bit && bit->kind == ANVIL_VAL_INSTR ? bit->data.instr : NULL;
+    return compare && anvil_op_is_compare(compare->op) && compare->num_operands == 2 ? compare : NULL;
+}
+
+/* v op 0 for v the three-way compare (p > q) - (p < q) (the zero extensions of two compares, both signed or both
+ * unsigned): p op q, in the compares' order. */
+static anvil_value_t *fold_three_way_compare(anvil_ctx_t *ctx, anvil_instr_t *instr)
+{
+    const anvil_instr_t *difference = instr->operands[0]->kind == ANVIL_VAL_INSTR ? instr->operands[0]->data.instr : NULL;
+    if (!anvil_opt_is_int_constant(instr->operands[1], 0) || anvil_op_is_unsigned_compare(instr->op) || !difference ||
+        difference->op != ANVIL_OP_SUB || difference->num_operands != 2)
+        return NULL;
+    const anvil_instr_t *greater = extended_compare(difference->operands[0]), *less = extended_compare(difference->operands[1]);
+    if (!greater || !less || !anvil_opt_same_operand(greater->operands[0], less->operands[0]) ||
+        !anvil_opt_same_operand(greater->operands[1], less->operands[1]))
+        return NULL;
+    bool is_unsigned = greater->op == ANVIL_OP_CMP_UGT;
+    if ((greater->op != ANVIL_OP_CMP_GT && !is_unsigned) || less->op != (is_unsigned ? ANVIL_OP_CMP_ULT : ANVIL_OP_CMP_LT))
+        return NULL;
+    anvil_op_t op = is_unsigned ? anvil_op_unsigned_order(instr->op) : instr->op;
+    anvil_instr_t *compare = anvil_opt_make_instr(ctx, op, instr->result->type, greater->operands[0], greater->operands[1], "order");
+    if (!compare)
+        return NULL;
+    anvil_opt_insert_before(instr, compare);
+    return compare->result;
 }
 
 /* `x op 1` for op ADD or SUB, x in *base. */
@@ -1428,6 +1470,8 @@ anvil_pass_result_t anvil_pass_const_fold(anvil_func_t *func)
                         folded = try_fold_cmp(ctx, instr->op, lhs, rhs);
                         if (!folded)
                             folded = fold_boolean_compare(ctx, instr);
+                        if (!folded)
+                            folded = fold_three_way_compare(ctx, instr);
                         break;
                         
                     default:
@@ -1447,12 +1491,16 @@ anvil_pass_result_t anvil_pass_const_fold(anvil_func_t *func)
                         if (!folded && fold_negation(ctx, &uses, instr, &folded) && !folded)
                             changed = true;
                         break;
+                    case ANVIL_OP_BSWAP:
+                        folded = try_fold_unop(ctx, instr->op, val, instr->result->type);
+                        if (!folded)
+                            folded = byte_swap_undone(instr);
+                        break;
                     case ANVIL_OP_ABS:
                     case ANVIL_OP_NOT:
                     case ANVIL_OP_CTPOP:
                     case ANVIL_OP_CTLZ:
                     case ANVIL_OP_CTTZ:
-                    case ANVIL_OP_BSWAP:
                     case ANVIL_OP_FNEG:
                     case ANVIL_OP_FABS:
                     case ANVIL_OP_FSQRT:

@@ -172,6 +172,16 @@ unsigned anvil_systemz_division_cost(anvil_backend_t *be, anvil_op_t operation, 
     return !desc->has_64bit_gprs ? 5 : bits > 32 ? 60 : 30;
 }
 
+/* Every model has the storage-to-storage decimal instructions (ZAP, AP, SP,
+ * CP), which take a packed field where it is and raise the data exception
+ * an invalid digit or sign raises: the call stays, performed in them. */
+anvil_decimal_lowering_t anvil_systemz_decimal_lowering(anvil_backend_t *be, const anvil_decimal_request_t *request)
+{
+    (void)be;
+    (void)request;
+    return ANVIL_DECIMAL_LOWER_CALL;
+}
+
 /* Without 64-bit registers a 64-bit operand compares in two word compares. */
 bool anvil_systemz_backend_compare_immediate(anvil_backend_t *be, int64_t value, unsigned bits, bool is_unsigned)
 {

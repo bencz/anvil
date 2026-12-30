@@ -165,6 +165,7 @@ OPT_SRCS = \
 	$(SRC_DIR)/opt/switch_table.c \
 	$(SRC_DIR)/opt/codegen_prepare.c \
 	$(SRC_DIR)/opt/mem_lower.c \
+	$(SRC_DIR)/opt/decimal_lower.c \
 	$(SRC_DIR)/opt/aggregate_registers.c \
 	$(SRC_DIR)/opt/mem2reg.c \
 	$(SRC_DIR)/opt/sroa.c \
@@ -294,6 +295,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/printer_data_regression \
 	$(BUILD_DIR)/tests/m68k_codegen_regression \
 	$(BUILD_DIR)/tests/decimal_regression \
+	$(BUILD_DIR)/tests/decimal_lower_regression \
 	$(BUILD_DIR)/tests/mem_ops_regression \
 	$(BUILD_DIR)/tests/loop_idiom_regression \
 	$(BUILD_DIR)/tests/decimal_routine_regression \

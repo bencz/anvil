@@ -1408,12 +1408,17 @@ first use: `__anvil_decimal_add`, `_sub`, `_mul`, `_div`, `_move`,
 an `i32` descriptor (precision in bits 0-7, scale in bits 8-15, the encoding
 in bits 16-23, bit 24 for a signed decimal), then the `i64` of `from_int`. A
 program links `runtime/anvil_decimal.c` (freestanding C11, built for the
-target), which implements them digit by digit; to every pass the
-operations are calls, so nothing moves memory across them. A target with
+target), which works on the packed digits a word at a time; to every pass a
+call that remains is a call, so nothing moves memory across it. A target with
 decimal instructions performs the shapes they take itself: the SystemZ
 family uses `ZAP`, `AP`, `SP`, `MP`, `DP`, `CP`, `SRP`, `PACK`, `UNPK`, `CVB`,
 `CVBG` and `CVDG` (doc/MAINFRAME.md, "Decimal arithmetic"), and calls the
-routine for the others. PowerPC chooses by the CPU's features: POWER8
+routine for the others. From `ANVIL_OPT_BASIC`, before the optimizer, a sum,
+difference, move or comparison of packed fields of 8 bytes at most becomes
+loads, integer arithmetic on the digits and stores where the backend lowers
+it so (`anvil_backend_ops_t.decimal_lowering`; every target but the SystemZ
+family, doc/BACKENDS.md, "Decimal arithmetic"): the passes then see its
+accesses like any others. PowerPC chooses by the CPU's features: POWER8
 (`ANVIL_FEATURE_PPC_POWER8_VEC`) adds, subtracts and compares packed operands
 in `bcdadd.`/`bcdsub.`, POWER9 also converts zoned operands and integers,
 and a move between packed operands is shifts in registers on every 64-bit

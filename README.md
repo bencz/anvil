@@ -197,9 +197,11 @@ int main(void)
   `fma` through contraction (`anvil_func_set_fp_contraction`).
 * **Decimal**: `anvil_build_decimal_add`/`sub`/`mul`/`div`/`move`/`compare`
   and conversions to and from `i64`, on packed and zoned decimals in storage;
-  calls of `runtime/anvil_decimal.c`, which the program links, or the decimal
-  instructions where the CPU has them and they take the operands (SystemZ;
-  POWER8's and POWER9's BCD instructions).
+  from `-O1` sums, differences, moves and comparisons of packed fields of 8
+  bytes at most become integer arithmetic on their digits (every target but
+  SystemZ); the rest are calls of `runtime/anvil_decimal.c`, which the program
+  links, or the decimal instructions where the CPU has them and they take the
+  operands (SystemZ; POWER8's and POWER9's BCD instructions).
 * **Other**: `phi` (with `anvil_phi_add_incoming`), `select`, vectors, atomics
   (8 to 64 bits: compare/exchange, read-modify-write and fences), `va_arg` /
   `va_copy`.
@@ -530,6 +532,7 @@ How to reproduce:
 bench/ir/run.sh --arch=x86_64 --runs=10   # also x86 (i386, --cpu=pentium4 by default), arm64, ppc64, ppc64le, ppc32, s390x (--cpu=z10), m68k (against GCC, --cpu=68020)
 bench/ir/run.sh --arch=arm64 --asm=/tmp/asm   # keep both compilers' assembly side by side
 bench/ir/run.sh --arch=x86 --insns   # x86-64/i386: instructions executed (perf), unaffected by machine load
+bench/ir/run.sh --arch=ppc64le --cpu=power9 --intrinsics decimal   # the reference written with the target's intrinsics (ref/intrinsics/)
 bench/ir/run.sh --arch=arm64 --cpu=neoverse-v2   # ANVIL, clang (-mcpu) and qemu (-cpu) on one CPU; --qemu-cpu=, --ref-cflags=, --runner= override
 samples/mcc/tests/bench/run_bench.sh --runs=10
 samples/mcc/tests/bench/run_bench.sh --runs=10 --cc=./cc32 '--mcc-flags=-std=c99 -arch=x86 -mcpu=pentium4'   # cc32: a script running clang -m32 -march=pentium4 "$@"

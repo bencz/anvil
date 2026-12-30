@@ -473,6 +473,11 @@ static anvil_error_t module_codegen(anvil_module_t *mod, char **output, size_t *
     verify_err = check_param_attr_support(mod);
     if (verify_err != ANVIL_OK) return verify_err;
 
+    if (anvil_ctx_get_opt_level(ctx) >= ANVIL_OPT_BASIC) {
+        anvil_error_t decimal_err = anvil_lower_decimal_ops(mod);
+        if (decimal_err != ANVIL_OK)
+            return decimal_err;
+    }
     anvil_error_t opt_err = anvil_module_optimize(mod);
     if (opt_err != ANVIL_OK) return opt_err;
     /* Block memory operations first: the preparation sees their code, and a routine they call is no dead function. */

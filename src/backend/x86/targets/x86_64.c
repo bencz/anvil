@@ -1,4 +1,5 @@
 #include "../x86_address.h"
+#include "../../common/decimal_mir.h"
 #include "../x86_64_internal.h"
 #include "../x86_tuning.h"
 #include "../asm/x86_sse_vector.h"
@@ -110,6 +111,7 @@ const anvil_backend_ops_t anvil_backend_x86_64 = {
     .indexed_displacement = x86_indexed_displacement,
     .shift_subtract_multiplies = x86_shift_subtract_multiplies,
     .division_cost = x86_division_cost,
+    .decimal_lowering = anvil_decimal_integer_lowering,
     .select_spreads_constant_adds = x86_select_spreads_constant_adds,
     .select_branchless = x64_select_branchless,
     .compare_immediate = x86_64_compare_immediate,

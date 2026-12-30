@@ -1768,6 +1768,47 @@ typedef struct {
  * straight-line expansion where there is one, the routine otherwise. */
 anvil_mem_lowering_t anvil_mem_default_lowering(const anvil_mem_request_t *request);
 
+/* The decimal operations (anvil_build_decimal_*), each a call of its
+ * run-time routine (doc/IR.md, "Decimal Arithmetic"). */
+typedef enum {
+    ANVIL_DECIMAL_ADD,
+    ANVIL_DECIMAL_SUB,
+    ANVIL_DECIMAL_MUL,
+    ANVIL_DECIMAL_DIV,
+    ANVIL_DECIMAL_MOVE,
+    ANVIL_DECIMAL_COMPARE,
+    ANVIL_DECIMAL_TO_INT,
+    ANVIL_DECIMAL_FROM_INT,
+    ANVIL_DECIMAL_ROUTINES
+} anvil_decimal_routine_t;
+
+/* A decimal operand's type. */
+typedef struct {
+    unsigned precision;
+    unsigned scale;
+    anvil_decimal_encoding_t encoding;
+    bool is_signed;
+} anvil_decimal_operand_t;
+
+/* How code generation performs a decimal operation (doc/BACKENDS.md,
+ * "Decimal arithmetic"). */
+typedef enum {
+    ANVIL_DECIMAL_LOWER_CALL,     /* the call: its run-time routine, or the backend's own decimal instructions in its place */
+    ANVIL_DECIMAL_LOWER_INTEGERS  /* loads of the operands, integer arithmetic on their digits, stores of the receiver */
+} anvil_decimal_lowering_t;
+
+/* The most decimal operands an operation has: a receiver and two operands. */
+enum { ANVIL_DECIMAL_MAX_OPERANDS = 3 };
+
+/* A decimal operation of a shape the integer expansion takes, which a
+ * backend chooses the lowering of: its operands in the routine's order
+ * (the receiver first for the arithmetic and a move). */
+typedef struct {
+    anvil_decimal_routine_t routine;
+    unsigned count;
+    anvil_decimal_operand_t operands[ANVIL_DECIMAL_MAX_OPERANDS];
+} anvil_decimal_request_t;
+
 /* A select a pass would make, which a backend tells it costs a branch or
  * not (anvil_backend_ops_t.select_branchless). */
 typedef enum {
@@ -1910,6 +1951,11 @@ typedef struct anvil_backend_ops {
      * the backend's lowering, which then performs every operation it
      * returned NATIVE for. */
     anvil_mem_lowering_t (*mem_lowering)(anvil_backend_t *be, const anvil_mem_request_t *request);
+    /* How the current CPU performs decimal operation `request`, which
+     * code generation from ANVIL_OPT_BASIC would expand into integer
+     * arithmetic (ANVIL_DECIMAL_LOWER_INTEGERS) or leave a call (CALL).
+     * Required: anvil_register_backend refuses a backend without it. */
+    anvil_decimal_lowering_t (*decimal_lowering)(anvil_backend_t *be, const anvil_decimal_request_t *request);
     /* The cost of one integer division or remainder (`operation`: SDIV,
      * UDIV, SMOD, UMOD) of the scalar `type`, at most a register wide, for
      * the current target, comparable with the scalar prices of
