@@ -316,10 +316,35 @@ rounded to nearest from `value` once, ties away from zero: the same encoder give
 the images of f32 and f64 constants and data.
 
 A magnitude below HFP's smallest (about 5.4e-79) is its true zero, as the hardware gives an underflow
-with the exponent-underflow mask off.
+with the exponent-underflow mask off. A value HFP cannot hold (an infinity, a NaN, a magnitude past
+about 7.2e75) is the largest magnitude of its sign (a NaN's positive), the one rule code generation
+applies to f32 and f64 constants of code and data; `anvil_ctx_float_fits` tells a front end which
+values those are, so that it can diagnose them.
 
-**Returns:** `ANVIL_OK`; `ANVIL_ERR_INVALID_ARG` for another size or a value the format cannot hold (HFP has
-no infinity or NaN, and its magnitudes end near 7.2e75); `ANVIL_ERR_NO_TARGET` before a target is selected.
+**Returns:** `ANVIL_OK`; `ANVIL_ERR_INVALID_ARG` for another size or without a context or buffer;
+`ANVIL_ERR_NO_TARGET` before a target is selected.
+
+### anvil_ctx_float_fits
+
+```c
+bool anvil_ctx_float_fits(anvil_ctx_t *ctx, double value, size_t size);
+```
+
+Whether the target's floating-point format of `size` bytes (4 or 8) holds `value` once rounded to it.
+False for a finite value past the format's largest magnitude (1e40 as an IEEE binary32, 1e76 as HFP
+short or long) and, under `ANVIL_FP_HFP`, for an infinity or a NaN, which HFP lacks. A value below the
+smallest magnitude fits (it is the format's zero or a subnormal). C11 6.4.4p2 requires a diagnostic for
+a floating constant out of its type's range: a front end asks this before it makes a constant or lays
+out data, as MCC (a warning, as clang and GCC give) and cobcy (for a COMP-1 or COMP-2 VALUE) do; code
+generation and `anvil_ctx_encode_float` then give the largest magnitude of the sign.
+
+The answer is the target format's. An f32 constant of the IR holds a binary32 value on every target
+(`anvil_const_f32` takes a `float`), so one past binary32's range (3.4e38) is an infinity before code
+generation sees it, HFP short's wider range notwithstanding: a front end making f32 constants checks
+binary32's range as well (MCC does), and one laying out HFP data itself (`anvil_ctx_encode_float`)
+has the whole of HFP short's.
+
+**Returns:** the answer; false without a context, before a target is selected, or for another size.
 
 ## CPU Model API
 
@@ -2479,8 +2504,7 @@ typedef enum {
     ANVIL_ABI_DARWIN,       // Darwin/macOS (Mach-O, underscore prefix)
     ANVIL_ABI_WIN64,        // Windows x64 ABI
     ANVIL_ABI_MVS,          // IBM MVS and z/OS: ANVIL's arena linkage
-    ANVIL_ABI_MVS_OS,       // IBM MVS and z/OS: the standard OS linkage
-    ANVIL_ABI_COUNT         // the number of values, for range checks
+    ANVIL_ABI_MVS_OS        // IBM MVS and z/OS: the standard OS linkage
 } anvil_abi_t;
 ```
 
@@ -2488,12 +2512,15 @@ Set with `anvil_ctx_set_abi`. On x86_64 the SysV, Darwin, and Win64 variants are
 all honored by the backend. The SystemZ HLASM targets (S/370, S/370-XA, S/390,
 z/Architecture) take two linkages. `ANVIL_ABI_MVS`, the default, is ANVIL's
 arena linkage, for calls among ANVIL code. `ANVIL_ABI_MVS_OS` is the standard
-linkage of MVS and z/OS that GCCMVS, PDPCLIB, JCC, Metal C, COBOL, PL/I and
-assembler programs use: R13 the save area (72 bytes, or the F4SA on
-z/Architecture), frames taken at the next available byte the caller keeps,
-R1 the argument list, results in R15 (and R0) or F0
-(doc/MAINFRAME.md, "The OS linkage of MVS and z/OS"). XPLINK is not
-supported.
+linkage of MVS and z/OS that GCCMVS, PDPCLIB, JCC, COBOL, PL/I and assembler
+programs use, and AMODE 64 Metal C for integer and pointer arguments and
+results (Metal C returns float, double and aggregate results in a buffer the
+first parameter addresses, and keeps the NAB at 8 in AMODE 31): R13 the
+save area (72 bytes, or the F4SA on z/Architecture), frames taken at the
+next available byte the caller keeps, R1 the argument list, results in R15
+(and R0) or F0 (doc/MAINFRAME.md, "The OS linkage of MVS and z/OS"). The
+OS linkage spells external names as GCCMVS does (`__gtout` is `@@GTOUT`).
+XPLINK is not supported.
 
 ### anvil_cc_t
 
@@ -2507,8 +2534,7 @@ typedef enum {
     ANVIL_CC_WIN64,         // Windows x64
     ANVIL_CC_MVS,           // MVS linkage (mainframe): the arena's; under ANVIL_ABI_MVS_OS, ANVIL_CC_MVS_OS
     ANVIL_CC_MVS_OS,        // OS linkage: a list of the arguments' values
-    ANVIL_CC_MVS_OS_REF,    // OS linkage: a list of addresses, the last flagged
-    ANVIL_CC_COUNT          // the number of values, for range checks
+    ANVIL_CC_MVS_OS_REF     // OS linkage: a list of addresses, the last flagged
 } anvil_cc_t;
 ```
 

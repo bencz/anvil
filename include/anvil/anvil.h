@@ -114,8 +114,8 @@ typedef enum {
     ANVIL_ABI_DARWIN,        /* Darwin/macOS (Mach-O, underscore prefix) */
     ANVIL_ABI_WIN64,         /* Windows x64 ABI */
     ANVIL_ABI_MVS,           /* IBM MVS and z/OS: ANVIL's arena linkage (calls among ANVIL code alone) */
-    ANVIL_ABI_MVS_OS,        /* IBM MVS and z/OS: the standard OS linkage of chained save areas and parameter lists (doc/MAINFRAME.md) */
-    ANVIL_ABI_COUNT
+    ANVIL_ABI_MVS_OS         /* IBM MVS and z/OS: the standard OS linkage of chained save areas and parameter lists (doc/MAINFRAME.md) */
+    /* A linkage added after the last moves the library's count with it (ANVIL_ABI_COUNT). */
 } anvil_abi_t;
 
 /* How generated code reaches symbols.  STATIC: absolute or PC-relative
@@ -377,8 +377,8 @@ typedef enum {
     ANVIL_CC_WIN64,          /* Windows x64 */
     ANVIL_CC_MVS,            /* MVS linkage (mainframe): the arena's; under ANVIL_ABI_MVS_OS the same as ANVIL_CC_MVS_OS */
     ANVIL_CC_MVS_OS,         /* OS linkage, a list of the arguments' values (GCCMVS, PDPCLIB, JCC, Metal C) */
-    ANVIL_CC_MVS_OS_REF,     /* OS linkage, a list of addresses, the last flagged: a pointer argument by reference, another by content (COBOL, PL/I) */
-    ANVIL_CC_COUNT
+    ANVIL_CC_MVS_OS_REF      /* OS linkage, a list of addresses, the last flagged: a pointer argument by reference, another by content (COBOL, PL/I) */
+    /* A convention added after the last moves the library's count with it (ANVIL_CC_COUNT). */
 } anvil_cc_t;
 
 /* Linkage types */
@@ -564,10 +564,21 @@ anvil_error_t anvil_ctx_set_fp_environment_access(anvil_ctx_t *ctx, bool accesse
  * front end that lays out data itself: IEEE 754 binary32 (`value` rounded
  * to it) or binary64, or under ANVIL_FP_HFP IBM hexadecimal floating point
  * short or long, rounded to nearest from `value` once (below HFP's smallest
- * magnitude, about 5.4e-79, its true zero).  ANVIL_ERR_INVALID_ARG for
- * another size or a value the format cannot hold (HFP has no infinity or
- * NaN, and its exponent range ends near 7.2e75). */
+ * magnitude, about 5.4e-79, its true zero).  A value HFP cannot hold (an
+ * infinity, a NaN, a magnitude past about 7.2e75) becomes the largest
+ * magnitude of its sign, as code generation makes a constant of code or
+ * data; anvil_ctx_float_fits tells which.  ANVIL_ERR_INVALID_ARG for
+ * another size. */
 anvil_error_t anvil_ctx_encode_float(anvil_ctx_t *ctx, double value, size_t size, unsigned char *out);
+/* Whether the target's floating-point format of `size` bytes (4 or 8)
+ * holds `value`, rounded to it: false for a finite value past its largest
+ * magnitude (1e40 as an IEEE binary32, 1e76 as HFP) and, under ANVIL_FP_HFP,
+ * for an infinity or a NaN, which HFP lacks.  A front end diagnoses such a
+ * constant (C11 6.4.4p2); code generation and anvil_ctx_encode_float give
+ * the largest magnitude of its sign.  An f32 constant (anvil_const_f32)
+ * holds a binary32 value on every target, so a front end making one also
+ * checks binary32's range. */
+bool anvil_ctx_float_fits(anvil_ctx_t *ctx, double value, size_t size);
 
 /* Get architecture info, for the context's CPU (valid until its target or
  * CPU changes) */

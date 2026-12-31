@@ -148,7 +148,7 @@ anvil_error_t anvil_mainframe_codegen_module(anvil_backend_t *be, anvil_module_t
         free(func_text);
     }
     if (ok)
-        ok = desc->asm_ops->emit_globals(desc->asm_ops, &out, mod, fp_format, (size_t)desc->ptr_size);
+        ok = desc->asm_ops->emit_globals(desc, &out, mod, fp_format, (size_t)desc->ptr_size);
     if (ok)
         desc->asm_ops->emit_module_end(&out, &unit);
     else

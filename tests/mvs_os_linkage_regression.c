@@ -581,12 +581,12 @@ static void test_linkage_ranges(const form_t *form)
     if (!ctx)
         return;
     anvil_cc_t effective;
-    CHECK(anvil_ctx_set_abi(ctx, ANVIL_ABI_COUNT) == ANVIL_ERR_INVALID_ARG, "a linkage past the last should be refused");
+    CHECK(anvil_ctx_set_abi(ctx, (anvil_abi_t)ANVIL_ABI_COUNT) == ANVIL_ERR_INVALID_ARG, "a linkage past the last should be refused");
     CHECK(anvil_ctx_get_abi(ctx) == ANVIL_ABI_MVS_OS, "a refused linkage should keep the one selected");
-    CHECK(!anvil_cc_resolve(ctx, ANVIL_CC_COUNT, &effective), "a convention past the last should be refused");
+    CHECK(!anvil_cc_resolve(ctx, (anvil_cc_t)ANVIL_CC_COUNT, &effective), "a convention past the last should be refused");
     CHECK(anvil_cc_resolve(ctx, ANVIL_CC_MVS_OS_REF, &effective) && effective == ANVIL_CC_MVS_OS_REF, "the last convention should resolve");
     anvil_type_t *i32 = anvil_type_i32(ctx);
-    CHECK(anvil_type_func_cc(ctx, i32, &i32, 1, false, ANVIL_CC_COUNT) == NULL, "a function type should refuse a convention past the last");
+    CHECK(anvil_type_func_cc(ctx, i32, &i32, 1, false, (anvil_cc_t)ANVIL_CC_COUNT) == NULL, "a function type should refuse a convention past the last");
     anvil_ctx_destroy(ctx);
 }
 
@@ -950,6 +950,64 @@ static void test_default_is_arena(const form_t *form)
     anvil_ctx_destroy(ctx);
 }
 
+/* A call to __gtout and a global my_var, under `abi`: the module's text. */
+static char *names_module(const form_t *form, anvil_abi_t abi)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(form->arch, NULL);
+    if (!ctx)
+        return NULL;
+    CHECK(anvil_ctx_set_abi(ctx, abi) == ANVIL_OK, "the linkage should be selectable");
+    CHECK(anvil_ctx_set_cpu(ctx, form->cpu) == ANVIL_OK, "the CPU model should be selectable");
+    anvil_module_t *mod = anvil_module_create(ctx, "names");
+    anvil_type_t *i32 = anvil_type_i32(ctx);
+    anvil_type_t *pointer = anvil_type_ptr(ctx, i32);
+    anvil_func_t *streams = anvil_func_declare(mod, "__gtout", anvil_type_func(ctx, pointer, NULL, 0, false));
+    anvil_func_t *far = anvil_func_declare(mod, "long_named_function_x", anvil_type_func(ctx, i32, NULL, 0, false));
+    anvil_value_t *variable = anvil_module_add_global(mod, "my_var", i32, ANVIL_LINK_EXTERNAL);
+    anvil_func_t *user = anvil_func_create(mod, "user", anvil_type_func(ctx, i32, NULL, 0, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(user));
+    anvil_value_t *stream = NULL, *count = NULL;
+    CHECK(anvil_build_call_checked(ctx, anvil_func_get_value(streams), NULL, 0, "stream", &stream), "the call should build");
+    CHECK(anvil_build_call_checked(ctx, anvil_func_get_value(far), NULL, 0, "count", &count), "the call should build");
+    anvil_value_t *sum = anvil_build_add(ctx, anvil_build_load(ctx, i32, stream, "first"), anvil_build_load(ctx, i32, variable, "value"), "sum");
+    anvil_build_ret(ctx, anvil_build_add(ctx, sum, count, "total"));
+    char *text = codegen(form, ctx, mod, abi == ANVIL_ABI_MVS_OS ? "the OS linkage's names" : "the arena's names");
+    anvil_module_destroy(mod);
+    anvil_ctx_destroy(ctx);
+    return text;
+}
+
+/* The OS linkage spells external names as GCCMVS, PDPCLIB and Metal C
+ * (NOLONGNAME) do on every form: '_' as '@' (__gtout is @@GTOUT, my_var
+ * MY@VAR), a renamed name marked by '$'.  The arena keeps HLASM's spelling
+ * ('_' kept, '@' marking a renamed name) where the assembler has '_'; under
+ * Assembler XF (S/370), which has none, both spell as GCCMVS. */
+static void test_external_names(const form_t *form)
+{
+    int before = failures;
+    bool xf = form->arch == ANVIL_ARCH_S370;
+    char *text = names_module(form, ANVIL_ABI_MVS_OS);
+    expect(form, text, "EXTRN @@GTOUT", "the OS linkage spells __gtout as GCCMVS does");
+    expect(form, text, "ENTRY MY@VAR", "the OS linkage spells my_var as GCCMVS does");
+    expect(form, text, "\nMY@VAR   EQU   *", "the label defining my_var spells as its ENTRY");
+    expect(form, text, form->wide ? ",MY@VAR\n" : "=A(MY@VAR)", "the reference to my_var spells as its label");
+    expect(form, text, "EXTRN LON$1UIE", "the OS linkage marks a renamed name by '$'");
+    if (!xf)
+        expect(form, text, "LON$1UIE ALIAS C'long_named_function_x'", "the renamed name's ALIAS spells as its EXTRN");
+    reject(form, text, "__GTOUT", "no reference keeps the underscores");
+    reject(form, text, "MY_VAR", "no label keeps the underscore");
+    dump_on_failure(before, text);
+    free(text);
+    before = failures;
+    text = names_module(form, ANVIL_ABI_MVS);
+    expect(form, text, xf ? "EXTRN @@GTOUT" : "EXTRN __GTOUT", "the arena keeps its spelling of __gtout");
+    expect(form, text, xf ? "ENTRY MY@VAR" : "ENTRY MY_VAR", "the arena keeps its spelling of my_var");
+    expect(form, text, xf ? "\nMY@VAR   EQU   *" : "\nMY_VAR   EQU   *", "the label defining my_var spells as its ENTRY");
+    expect(form, text, xf ? "EXTRN LON$1UIE" : "EXTRN LON@1UIE", "the arena keeps its mark of a renamed name");
+    dump_on_failure(before, text);
+    free(text);
+}
+
 int main(int argc, char **argv)
 {
     for (int a = 1; a < argc; a++)
@@ -974,6 +1032,7 @@ int main(int argc, char **argv)
         test_allocation_failures(form, sweep_module, "the sweep's module");
         test_allocation_failures(form, definitions_module, "the definitions' module");
         test_default_is_arena(form);
+        test_external_names(form);
     }
     test_no_vector_arguments();
     if (failures) {

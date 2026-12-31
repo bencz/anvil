@@ -48,14 +48,15 @@ MCC is a small C compiler sample built on ANVIL. Its main purpose in this reposi
   - ANVIL verifies and optimizes that IR before invoking a selected backend.
   - Any registered ANVIL backend can be selected with `-arch=...` (or `--target=...`). The mainframe targets
     also take a name of architecture, system and linkage: `s370-mvs`, `s370xa-mvs`, `s390-mvs` and
-    `zarch-zos` select the OS linkage of MVS and z/OS (`ANVIL_ABI_MVS_OS`, what GCCMVS, PDPCLIB, Metal C,
-    COBOL and assembler programs call through); `s370-arena`, `s370xa-arena`, `s390-arena` and
-    `zarch-arena` ANVIL's arena linkage, the one `s370`, `s370_xa`, `s390` and `zarch` keep; `s390x-linux`
-    is `s390x`. ANVIL's doc/MAINFRAME.md states the linkages; `tests/run_tk5.py` runs `s370-mvs` code
-    under MVS 3.8. On the S/370 targets (Assembler XF) a lowercase name of at most 8 characters spells as GCCMVS
-    spells it (uppercase, `_` as `@`); the HLASM targets keep `_`. Strings and character constants are
-    written in the execution character set: IBM-1047 on the mainframe HLASM targets, UTF-8 elsewhere
-    (`-fexec-charset=` chooses; docs/LEXER.md, "Execution Character Set").
+    `zarch-zos` select the OS linkage of MVS and z/OS (`ANVIL_ABI_MVS_OS`, what GCCMVS, PDPCLIB, COBOL and
+    assembler programs call through, and AMODE 64 Metal C for integer and pointer arguments and results);
+    `s370-arena`, `s370xa-arena`, `s390-arena` and `zarch-arena` ANVIL's arena linkage, the one `s370`,
+    `s370_xa`, `s390` and `zarch` keep; `s390x-linux` is `s390x`. ANVIL's doc/MAINFRAME.md states the
+    linkages; `tests/run_tk5.py` runs `s370-mvs` code under MVS 3.8. Under the OS linkage, and on the S/370
+    targets (Assembler XF) under either, a lowercase name of at most 8 characters spells as GCCMVS spells it
+    (uppercase, `_` as `@`: `__gtout` is `@@GTOUT`); the arena keeps `_` on the other HLASM targets.
+    Strings and character constants are written in the execution character set: IBM-1047 on the mainframe
+    HLASM targets, UTF-8 elsewhere (`-fexec-charset=` chooses; docs/LEXER.md, "Execution Character Set").
   - The executable stress suite currently validates the most complete runtime path available on the host.
 
 The accepted `-std=` names select implemented subsets, not full ISO/GNU

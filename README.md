@@ -69,8 +69,11 @@ descriptors and backend vtables, never in the passes. The
 - **MVS** (the default): ANVIL's arena linkage, for calls among ANVIL code.
 - **MVS OS linkage** (`ANVIL_ABI_MVS_OS`): the standard linkage of MVS and
   z/OS (save areas chained through R13, R1's parameter list), which GCCMVS,
-  PDPCLIB, JCC, Metal C, COBOL and PL/I code call and are called through
-  (see [SystemZ notes](#systemz-family-notes)); XPLINK is not supported.
+  PDPCLIB, JCC, COBOL and PL/I code call and are called through, and AMODE 64
+  Metal C for integer and pointer arguments and results (Metal C returns
+  other results through a buffer and keeps its AMODE 31 NAB elsewhere: see
+  [doc/MAINFRAME.md](doc/MAINFRAME.md), "The OS linkage of MVS and z/OS");
+  XPLINK is not supported.
 
 ## Building
 

@@ -10,6 +10,7 @@
 
 #include "codegen_internal.h"
 #include <limits.h>
+#include <math.h>
 #include <string.h>
 
 static bool is_char_array(mcc_type_t *type)
@@ -310,6 +311,37 @@ bool codegen_integer_constant(mcc_codegen_t *cg, mcc_ast_node_t *e, int64_t *out
 
 static anvil_value_t *address_value(mcc_codegen_t *cg, mcc_ast_node_t *e);
 
+static void float_range_warning(mcc_codegen_t *cg, size_t size, mcc_location_t where)
+{
+    bool single = size == anvil_type_size(anvil_type_f32(cg->anvil_ctx));
+    mcc_warning_at(cg->mcc_ctx, where, "floating constant exceeds the range of '%s' on this target", single ? "float" : "double");
+}
+
+void codegen_check_float_range(mcc_codegen_t *cg, double value, size_t size, mcc_location_t where)
+{
+    bool single = size == anvil_type_size(anvil_type_f32(cg->anvil_ctx));
+    bool binary32 = !single || !isfinite(value) || isfinite((float)value);
+    if (!anvil_ctx_float_fits(cg->anvil_ctx, value, size) || !binary32)
+        float_range_warning(cg, size, where);
+}
+
+static size_t codegen_float_literal_size(mcc_codegen_t *cg, mcc_ast_node_t *literal)
+{
+    bool single = literal->data.float_lit.suffix == FLOAT_SUFFIX_F;
+    return anvil_type_size(single ? anvil_type_f32(cg->anvil_ctx) : anvil_type_f64(cg->anvil_ctx));
+}
+
+double codegen_float_literal(mcc_codegen_t *cg, mcc_ast_node_t *literal)
+{
+    double value = literal->data.float_lit.value;
+    size_t size = codegen_float_literal_size(cg, literal);
+    if (isinf(value))
+        float_range_warning(cg, size, literal->location);
+    else
+        codegen_check_float_range(cg, value, size, literal->location);
+    return literal->data.float_lit.suffix == FLOAT_SUFFIX_F ? (double)(float)value : value;
+}
+
 /* Arithmetic constant expression of floating type (C11 6.6p8). */
 static bool floating_constant(mcc_codegen_t *cg, mcc_ast_node_t *e, double *out)
 {
@@ -324,7 +356,7 @@ static bool floating_constant(mcc_codegen_t *cg, mcc_ast_node_t *e, double *out)
         return true;
     }
     switch (e->kind) {
-        case AST_FLOAT_LIT: *out = e->data.float_lit.value; return true;
+        case AST_FLOAT_LIT: *out = codegen_float_literal(cg, e); return true;
         case AST_UNARY_EXPR:
             if (!floating_constant(cg, e->data.unary_expr.operand, &a)) return false;
             if (e->data.unary_expr.op == UNOP_NEG) { *out = -a; return true; }
@@ -333,13 +365,21 @@ static bool floating_constant(mcc_codegen_t *cg, mcc_ast_node_t *e, double *out)
         case AST_BINARY_EXPR:
             if (!floating_constant(cg, e->data.binary_expr.lhs, &a) ||
                 !floating_constant(cg, e->data.binary_expr.rhs, &b)) return false;
+            /* A float operation converts both operands to float first (an integer one included) and gives a float (FLT_EVAL_METHOD 0). */
+            if (type && type->kind == TYPE_FLOAT) {
+                a = (float)a;
+                b = (float)b;
+            }
             switch (e->data.binary_expr.op) {
-                case BINOP_ADD: *out = a + b; return true;
-                case BINOP_SUB: *out = a - b; return true;
-                case BINOP_MUL: *out = a * b; return true;
-                case BINOP_DIV: *out = a / b; return true;
+                case BINOP_ADD: *out = a + b; break;
+                case BINOP_SUB: *out = a - b; break;
+                case BINOP_MUL: *out = a * b; break;
+                case BINOP_DIV: *out = a / b; break;
                 default: return false;
             }
+            if (type && type->kind == TYPE_FLOAT)
+                *out = (float)*out;
+            return true;
         case AST_CAST_EXPR:
             if (!floating_constant(cg, e->data.cast_expr.expr, &a)) return false;
             if (mcc_type_is_floating(mcc_type_through_typedefs(e->data.cast_expr.target_type))) {
@@ -584,9 +624,11 @@ static anvil_value_t *leaf_constant(mcc_codegen_t *cg, mcc_type_t *type,
         if (init->kind == AST_CHAR_LIT)
             return codegen_const_int_for_type(cg, anvil_type,
                                               (int64_t)init->data.char_lit.value);
-        if (init->kind == AST_FLOAT_LIT)
-            return codegen_const_int_for_type(cg, anvil_type,
-                                              (int64_t)init->data.float_lit.value);
+        if (init->kind == AST_FLOAT_LIT) {
+            double value = codegen_float_literal(cg, init);
+            if (!isfinite(value)) return NULL;
+            return codegen_const_int_for_type(cg, anvil_type, (int64_t)value);
+        }
         if (init->kind == AST_SIZEOF_EXPR || init->kind == AST_ALIGNOF_EXPR) {
             bool size = init->kind == AST_SIZEOF_EXPR;
             mcc_type_t *arg = size ? init->data.sizeof_expr.type_arg
@@ -602,7 +644,14 @@ static anvil_value_t *leaf_constant(mcc_codegen_t *cg, mcc_type_t *type,
     }
     if (mcc_type_is_floating(object)) {
         double value;
+        /* The folded value at its expression's type (C11 6.6p4), when none of its literals warned already; its conversion
+         * to the object's type, undefined past that type's range (6.3.1.5), has no diagnostic, as with clang and GCC. */
+        int warnings = cg->mcc_ctx->warning_count;
         if (!floating_constant(cg, init, &value)) return NULL;
+        mcc_type_t *expression = mcc_type_through_typedefs(init->type);
+        if (cg->mcc_ctx->warning_count == warnings && expression && mcc_type_is_floating(expression))
+            codegen_check_float_range(cg, value, anvil_type_size(expression->kind == TYPE_FLOAT ? anvil_type_f32(cg->anvil_ctx)
+                                                                                                  : anvil_type_f64(cg->anvil_ctx)), init->location);
         return anvil_type_size(anvil_type) == 4
             ? anvil_const_f32(cg->anvil_ctx, (float)value)
             : anvil_const_f64(cg->anvil_ctx, value);

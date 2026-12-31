@@ -54,24 +54,10 @@ static bool systemz_plain_name(const char *src, size_t length)
     return true;
 }
 
-/* Every source symbol maps to one name, the same in every module: plain
- * names uppercase, any other name (mixed case, other characters, longer
- * than an object deck external's 8 characters, a register equate's) keeps
- * up to three leading characters and gets `marker` and a hash of the full
- * name.  The marker never occurs in a plain name, and internal labels use
- * '#', so the classes cannot collide. */
-static bool systemz_spell_symbol(char *dest, size_t max_len, const char *src, char marker)
+/* A renamed name: up to three leading characters, `marker` and a hash of
+ * the full name, 8 characters in all. */
+static void systemz_spell_hashed(char *dest, const char *src, size_t length, char marker)
 {
-    if (!dest || max_len < SYSTEMZ_SHORT_SYMBOL + 1)
-        return false;
-    if (!src || !src[0])
-        src = "anon";
-    size_t length = strlen(src);
-    if (systemz_plain_name(src, length)) {
-        systemz_uppercase(dest, src, max_len);
-        return length < max_len;
-    }
-
     uint64_t hash = anvil_hash_bytes(src, length);
 
     static const char digits[] = "0123456789ABCDEFGHIJKLMNOPQRSTUV";
@@ -92,12 +78,33 @@ static bool systemz_spell_symbol(char *dest, size_t max_len, const char *src, ch
         hash >>= 5;
     }
     dest[out] = '\0';
-    return true;
 }
 
-bool systemz_symbol_name(char *dest, size_t max_len, const char *src)
+/* Every source symbol maps to one name, the same in every module: plain
+ * names uppercase, any other name (mixed case, other characters, longer
+ * than an object deck external's 8 characters, a register equate's) keeps
+ * up to three leading characters and gets a marker and a hash of the full
+ * name.  The marker never occurs in a plain name, and internal labels use
+ * '#', so the classes cannot collide.  HLASM's marker is '@'; GCCMVS's
+ * names spell '_' as '@', so theirs is '$'. */
+bool systemz_symbol_name(char *dest, size_t max_len, const char *src, bool gccmvs)
 {
-    return systemz_spell_symbol(dest, max_len, src, '@');
+    if (!dest || max_len < SYSTEMZ_SHORT_SYMBOL + 1)
+        return false;
+    if (!src || !src[0])
+        src = "anon";
+    size_t length = strlen(src);
+    bool fits = true;
+    if (systemz_plain_name(src, length)) {
+        systemz_uppercase(dest, src, max_len);
+        fits = length < max_len;
+    } else {
+        systemz_spell_hashed(dest, src, length, gccmvs ? '$' : '@');
+    }
+    for (char *c = dest; gccmvs && *c; c++)
+        if (*c == '_')
+            *c = '@';
+    return fits;
 }
 
 bool systemz_symbol_is_renamed(const char *src)
@@ -121,10 +128,10 @@ static bool systemz_alias_spellable(const char *src)
 /* `ENTRY`/`EXTRN` for a source symbol; a renamed symbol also gets an ALIAS
  * so the binder resolves it by its source spelling, where one can carry it
  * (otherwise its HLASM name alone links it, between ANVIL's modules). */
-void systemz_emit_external(anvil_strbuf_t *out, const char *directive, const char *src)
+void systemz_emit_external(anvil_strbuf_t *out, const char *directive, const char *src, bool gccmvs)
 {
     char name[SYSTEMZ_SHORT_SYMBOL + 1];
-    systemz_symbol_name(name, sizeof(name), src);
+    systemz_symbol_name(name, sizeof(name), src, gccmvs);
     anvil_strbuf_appendf(out, "         %-5s %s\n", directive, name);
     if (!src || !systemz_symbol_is_renamed(src) || !systemz_alias_spellable(src))
         return;
@@ -143,17 +150,11 @@ void systemz_emit_external(anvil_strbuf_t *out, const char *directive, const cha
     }
 }
 
-/* HLASM's spelling with '@' for '_', which Assembler XF lacks, so a plain
- * name reads as GCCMVS spells it (PDPCLIB's PRINTF, @@CRT0); a renamed
- * one is marked by '$', which no plain name holds. */
-bool systemz_xf_symbol_name(char *dest, size_t max_len, const char *src)
+/* GCCMVS's spelling, whatever the linkage: Assembler XF has no '_'. */
+bool systemz_xf_symbol_name(char *dest, size_t max_len, const char *src, bool gccmvs)
 {
-    if (!systemz_spell_symbol(dest, max_len, src, '$'))
-        return false;
-    for (char *c = dest; *c; c++)
-        if (*c == '_')
-            *c = '@';
-    return true;
+    (void)gccmvs;
+    return systemz_symbol_name(dest, max_len, src, true);
 }
 
 void systemz_hlasm_remark(anvil_strbuf_t *out, size_t start, const char *remark)
@@ -167,10 +168,10 @@ void systemz_hlasm_remark(anvil_strbuf_t *out, size_t start, const char *remark)
 }
 
 /* Without ALIAS, a renamed symbol's source name is a remark beside it. */
-void systemz_xf_emit_external(anvil_strbuf_t *out, const char *directive, const char *src)
+void systemz_xf_emit_external(anvil_strbuf_t *out, const char *directive, const char *src, bool gccmvs)
 {
     char name[SYSTEMZ_SHORT_SYMBOL + 1];
-    systemz_xf_symbol_name(name, sizeof(name), src);
+    systemz_xf_symbol_name(name, sizeof(name), src, gccmvs);
     size_t start = out->len;
     anvil_strbuf_appendf(out, "         %-5s %s", directive, name);
     systemz_hlasm_remark(out, start, src && (systemz_symbol_is_renamed(src) || strchr(src, '_')) ? src : NULL);
@@ -197,12 +198,14 @@ static int systemz_xf_spelling_order(const void *a, const void *b)
     return order ? order : strcmp(left->source, right->source);
 }
 
-/* The module's name, functions and globals spelled and sorted: two
- * neighbours alike under different source names are renamed symbols whose
- * hashes meet in Assembler XF's 8 characters. */
-bool systemz_xf_names_distinct(anvil_module_t *mod)
+/* The module's name, functions and globals, and the names its calls may
+ * reach with no declaration (the linkage's run-time helpers, the decimal
+ * routines), spelled and sorted: two neighbours alike under different
+ * source names are renamed symbols whose hashes meet in Assembler XF's 8
+ * characters. */
+bool systemz_xf_names_distinct(anvil_module_t *mod, const anvil_runtime_helpers_t *helpers)
 {
-    size_t count = 1;
+    size_t count = 1 + ANVIL_DECIMAL_ROUTINES + (helpers ? ANVIL_RUNTIME_HELPER_NAMES : 0);
     for (const anvil_func_t *func = mod->funcs; func; func = func->next)
         count++;
     for (const anvil_global_t *g = mod->globals; g; g = g->next)
@@ -217,8 +220,13 @@ bool systemz_xf_names_distinct(anvil_module_t *mod)
         names[n++].source = func->name ? func->name : "";
     for (const anvil_global_t *g = mod->globals; g; g = g->next)
         names[n++].source = g->value && g->value->name ? g->value->name : "";
+    for (size_t i = 0; helpers && i < ANVIL_RUNTIME_HELPER_NAMES; i++)
+        if (anvil_runtime_helper_name(helpers, i))
+            names[n++].source = anvil_runtime_helper_name(helpers, i);
+    for (int routine = 0; routine < ANVIL_DECIMAL_ROUTINES; routine++)
+        names[n++].source = anvil_decimal_routine_names[routine];
     for (size_t i = 0; i < n; i++)
-        systemz_xf_symbol_name(names[i].name, sizeof(names[i].name), names[i].source);
+        systemz_xf_symbol_name(names[i].name, sizeof(names[i].name), names[i].source, true);
     qsort(names, n, sizeof(*names), systemz_xf_spelling_order);
     bool distinct = true;
     for (size_t i = 1; i < n && distinct; i++) {

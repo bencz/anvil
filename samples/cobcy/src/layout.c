@@ -785,8 +785,11 @@ bool encode_value(const data_item *item, const literal *lit, unsigned char *out,
     cob_move(&source, &field);
     literal_data_release(lit, data);
     if (floating) {
+        /* A value past the format's range (HFP's ends near 7.2e75) is its largest magnitude of the sign. */
+        if (!anvil_ctx_float_fits(target, value, (size_t)item->size))
+            warning_at(item->loc, "'%s': the value %g exceeds the range of this target's floating point", item->name ? item->name : "FILLER", value);
         if (anvil_ctx_encode_float(target, value, (size_t)item->size, out) != ANVIL_OK) {
-            error_at(item->loc, "'%s': the value %g has no form in this target's floating point", item->name ? item->name : "FILLER", value);
+            error_at(item->loc, "'%s': %s", item->name ? item->name : "FILLER", anvil_ctx_get_error(target));
             return false;
         }
         return true;

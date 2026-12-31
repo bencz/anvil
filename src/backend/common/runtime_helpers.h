@@ -11,7 +11,10 @@
 #include "anvil/anvil.h"
 
 #include <stdbool.h>
+#include <string.h>
 
+/* Names alone, every member a `const char *` or an array of them:
+ * anvil_runtime_helper_name reads the table as one array of names. */
 typedef struct {
     const char *mul64, *sdiv64, *udiv64, *smod64, *umod64;
     const char *shl64, *lshr64, *ashr64;
@@ -45,6 +48,18 @@ typedef struct {
 
 /* libgcc's (and compiler-rt's) names. */
 extern const anvil_runtime_helpers_t anvil_libgcc_helpers;
+
+/* The table holds names alone: its names one by one, by index below
+ * ANVIL_RUNTIME_HELPER_NAMES (NULL where the ABI names none). */
+#define ANVIL_RUNTIME_HELPER_NAMES (sizeof(anvil_runtime_helpers_t) / sizeof(const char *))
+_Static_assert(sizeof(anvil_runtime_helpers_t) % sizeof(const char *) == 0, "the helper table holds names alone");
+
+static inline const char *anvil_runtime_helper_name(const anvil_runtime_helpers_t *helpers, size_t index)
+{
+    const char *name;
+    memcpy(&name, (const char *)helpers + index * sizeof(name), sizeof(name));
+    return name;
+}
 
 static inline const char *anvil_runtime_int_to_fp(const anvil_runtime_helpers_t *helpers, bool is_unsigned, bool wide, bool is_double)
 {

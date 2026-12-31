@@ -765,6 +765,21 @@ Division by zero and a shift count out of range are
 errors; the count is checked at its own type, before any conversion, so
 `1 << 4294967296LL` does not fold as a shift by 0.
 
+A floating constant out of its type's range on the target warns, as clang's
+`-Wliteral-range` and GCC's `-Woverflow` do (C11 6.4.4p2, and 6.6p4 for a
+static initializer): code generation asks ANVIL whether the target's format
+holds the value (`anvil_ctx_float_fits`, `codegen_check_float_range`), a
+float also against binary32's range, which an f32 constant holds on every
+target. A literal is checked at its own type (1e400, or 1e300 under HFP,
+whose range ends near 7.2e75), a folded static initializer at its
+expression's type when no literal of it warned (`1e75 * 100` under HFP); a
+value converted to an object past that object's range is undefined (C11
+6.3.1.5) and, as with clang and GCC, has no diagnostic (`float f = 1e39;`).
+Folding a static initializer keeps C's types: an f-suffixed literal is its
+float value, and a float operation converts its operands (an integer one
+included) to float and rounds its result to float (`double d = 0.1f;` holds
+0.1f, not 0.1; `16777217 - 16777216.0f` is 0).
+
 A dimension that is not an integer constant expression stays a VLA (`sizeof`
 and `_Alignof` of an expression are constants: their operand is not
 evaluated), and its bound is an expression of the scope that declares it: `sema_analyze_vla_bounds`

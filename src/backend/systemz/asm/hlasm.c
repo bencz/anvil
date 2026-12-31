@@ -2,19 +2,6 @@
 #include "../../common/asm_addend.h"
 #include "../../common/ir_lower.h"
 
-uint64_t systemz_hfp_constant_bits(double value, size_t size)
-{
-    uint64_t bits;
-    if (anvil_fp_hfp_bits(value, size, &bits))
-        return bits;
-    /* HFP has no infinities or NaNs, nor magnitudes past 16^63: the
-     * largest magnitude, every bit below the sign (NaN as positive). */
-    uint64_t sign = UINT64_C(1) << (size * CHAR_BIT - 1);
-    uint64_t max = sign - 1;
-    return value < 0 ? (max | sign) : max;
-}
-
-
 static const char *const systemz_forms[SYSTEMZ_FORM_COUNT][3] = {
     [SYSTEMZ_COPY] = {"LR", "LGR", NULL},
     [SYSTEMZ_XOR] = {"XR", "XGR", NULL},
@@ -375,7 +362,7 @@ static void systemz_emit_load_fp_imm(systemz_emit_t *emit, int reg, uint16_t siz
     size_t size = (size_t)anvil_mir_size_bytes(size_bits);
     bool single = size == sizeof(float);
     if (!systemz_use_ieee_fp(emit))
-        bits = systemz_hfp_constant_bits(anvil_fp_ieee_value(bits, size), size);
+        bits = anvil_fp_hfp_constant_bits(anvil_fp_ieee_value(bits, size), size);
     if (single)
         systemz_op(emit, "LE", "%s,%s", systemz_fpr(emit, reg), systemz_literal(emit, SYSTEMZ_LITERAL_BITS, (unsigned)size, (int64_t)(uint32_t)bits, NULL));
     else
@@ -2401,16 +2388,17 @@ static void systemz_emit_mov(systemz_emit_t *emit, anvil_mir_instr_info_t instr)
  * spelling would not fit. */
 bool systemz_emit_symbol_name(const systemz_emit_t *emit, char *dest, size_t max_len, const char *src)
 {
-    return src && emit->desc->asm_ops->symbol_name(dest, max_len, src);
+    return src && emit->desc->asm_ops->symbol_name(dest, max_len, src, emit->desc->abi_ops->gccmvs_names);
 }
 
-/* General register `reg` times a dynamic allocation's element size.  With
- * 32-bit registers `reg` is the odd register of an even-odd pair: M writes
- * the product's high word to the even one. */
 void systemz_emit_scaled_count(systemz_emit_t *emit, int reg, long long elem_size)
 {
     if (elem_size == 1)
         return;
+    if (!emit->desc->has_64bit_gprs && (reg & 1) == 0) {
+        emit->code.failed = true;
+        return;
+    }
     const char *name = systemz_temp(emit, reg);
     if (!emit->desc->has_64bit_gprs)
         systemz_op(emit, "M", "%s,%s", systemz_temp(emit, reg - 1), systemz_literal(emit, SYSTEMZ_LITERAL_INTEGER, 4, elem_size, NULL));
@@ -2418,6 +2406,17 @@ void systemz_emit_scaled_count(systemz_emit_t *emit, int reg, long long elem_siz
         systemz_op(emit, "MSGFI", "%s,%lld", name, elem_size);
     else
         systemz_op(emit, "MSG", "%s,%s", name, systemz_literal(emit, SYSTEMZ_LITERAL_INTEGER, 8, (int64_t)(elem_size), NULL));
+}
+
+void systemz_emit_round_up(systemz_emit_t *emit, const char *reg, unsigned align_mask)
+{
+    if (emit->desc->has_64bit_gprs) {
+        systemz_op(emit, "AGHI", "%s,%u", reg, align_mask);
+        systemz_op(emit, "NILL", "%s,%u", reg, UINT16_MAX & ~align_mask);
+        return;
+    }
+    systemz_load_address(emit, reg, align_mask, NULL, reg);
+    systemz_op(emit, "N", "%s,%s", reg, systemz_literal(emit, SYSTEMZ_LITERAL_BITS, 4, (int64_t)(UINT32_MAX & ~align_mask), NULL));
 }
 
 static void systemz_emit_symbol_addr(systemz_emit_t *emit, anvil_mir_instr_info_t instr)
@@ -3081,33 +3080,24 @@ void systemz_mvs_emit_dynamic_alloca(systemz_emit_t *emit, anvil_mir_instr_info_
     const char *r0 = systemz_temp(emit, 0), *r1 = systemz_temp(emit, 1), *r13 = systemz_gpr(emit, 13);
     unsigned align_mask = ARENA_ALIGN - 1;
     if (emit->desc->has_64bit_gprs) {
-        unsigned low_mask = UINT16_MAX & ~align_mask;
         systemz_op(emit, "LGR", "%s,%s", r0, src);
         systemz_emit_scaled_count(emit, 0, elem_size);
         systemz_op(emit, "LGR", "%s,%s", dst, r13);
         systemz_op(emit, "AGHI", "%s,%u", dst, local);
-        systemz_op(emit, "AGHI", "%s,%u", dst, align_mask);
-        systemz_op(emit, "NILL", "%s,%u", dst, low_mask);
+        systemz_emit_round_up(emit, dst, align_mask);
         systemz_op(emit, "AGR", "%s,%s", r0, dst);
         systemz_op(emit, "LGR", "%s,%s", r1, r0);
-        systemz_op(emit, "AGHI", "%s,%u", r1, align_mask);
-        systemz_op(emit, "NILL", "%s,%u", r1, low_mask);
     } else {
-        const char *mask = systemz_literal(emit, SYSTEMZ_LITERAL_BITS, 4, (int64_t)(UINT32_MAX & ~align_mask), NULL);
-        char align_operand[SYSTEMZ_OPERAND_CAP];
-        snprintf(align_operand, sizeof(align_operand), "%s", mask);
         systemz_op(emit, "LR", "%s,%s", r1, src);
         systemz_emit_scaled_count(emit, 1, elem_size);
         systemz_op(emit, "LR", "%s,%s", r0, r1);
         systemz_op(emit, "LR", "%s,%s", dst, r13);
         systemz_load_address(emit, dst, local, NULL, dst);
-        systemz_load_address(emit, dst, align_mask, NULL, dst);
-        systemz_op(emit, "N", "%s,%s", dst, align_operand);
+        systemz_emit_round_up(emit, dst, align_mask);
         systemz_op(emit, "AR", "%s,%s", r0, dst);
         systemz_op(emit, "LR", "%s,%s", r1, r0);
-        systemz_load_address(emit, r1, align_mask, NULL, r1);
-        systemz_op(emit, "N", "%s,%s", r1, align_operand);
     }
+    systemz_emit_round_up(emit, r1, align_mask);
     systemz_mvs_emit_chain(emit, systemz_mvs_save_area(emit), 1, true);
     systemz_op(emit, systemz_register_form(emit, SYSTEMZ_COPY), "%s,%s", r13, r1);
 }

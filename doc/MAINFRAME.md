@@ -239,10 +239,11 @@ tests that use those instructions cannot run there.
 
 `ANVIL_ABI_MVS_OS` (`abi/mvs_os.c`) is the standard linkage of MVS and z/OS
 as the C compilers of MVS without Language Environment use it (GCCMVS with
-PDPCLIB, JCC, Metal C) and as COBOL, PL/I and assembler programs call
-through it. Its calling convention is `ANVIL_CC_MVS_OS` (the default of the
-ABI), the list holding the arguments' values, and `ANVIL_CC_MVS_OS_REF`, the
-list holding addresses (a function type may name either). In an address
+PDPCLIB, JCC, and Metal C for integer and pointer arguments and results in
+AMODE 64; the partner table below lists where each differs) and as COBOL,
+PL/I and assembler programs call through it. Its calling convention is
+`ANVIL_CC_MVS_OS` (the default of the ABI), the list holding the arguments'
+values, and `ANVIL_CC_MVS_OS_REF`, the list holding addresses (a function type may name either). In an address
 list a pointer argument is its own entry, so the storage it addresses passes
 by reference (COBOL's `BY REFERENCE`: the callee's stores reach the
 caller); another argument's entry is the address of a copy the caller makes
@@ -262,19 +263,25 @@ through the address of a copy of it.
 | Dynamic allocation | at the frame's NAB, which then moves past it (so a later call's frame lies beyond it) | the same |
 
 Floating point follows the CPU model (HFP on S/370 and S/370-XA, HFP or BFP on
-S/390 G5 and z/Architecture). An HFP constant, in an instruction's literal
-or in data, takes the value rounded to HFP (`anvil_fp_hfp_bits`); one HFP
-cannot hold (an infinity, a NaN, a magnitude above about 7.2e75) is the largest
-magnitude of its sign (`systemz_hfp_constant_bits`), and one below the
-smallest, about 5.4e-79, is zero. A 64-bit multiplication is inline; 64-bit
-division, variable shifts and conversions call the libgcc-named helpers as
-under the arena, so their run-time library must supply them in this linkage
-(PDPCLIB has none: GCCMVS compiles no `long long`). Block memory
-operations are performed inline, as under the arena ("Block memory
-operations"), so the linkage's code calls no C library routine of its own
-accord. A definition under `ANVIL_CC_MVS_OS_REF` cannot be variadic (its
-list holds no type to walk by), and neither list takes a vector argument or
-result (the error names the linkage).
+S/390 G5 and z/Architecture). An HFP constant, in an instruction's literal or
+in data, takes the value rounded to HFP (`anvil_fp_hfp_bits`); one HFP cannot
+hold (an infinity, a NaN, a magnitude above about 7.2e75) is the largest
+magnitude of its sign, and one below the smallest, about 5.4e-79, is zero: one
+rule in core (`anvil_fp_hfp_constant_bits`) for the printers and
+`anvil_ctx_encode_float`. A front end diagnoses such a constant through
+`anvil_ctx_float_fits` (MCC warns, as clang and GCC do for a constant past
+IEEE's range; cobcy warns for a COMP-1 or COMP-2 value, which its 18-digit
+literals keep within HFP's range). An f32 constant holds a binary32 value, so
+a float constant past 3.4e38 cannot be made and an HFP short constant is
+rounded twice; MCC's `float.h` and `math.h` state IEEE's limits (R457). A
+64-bit multiplication is inline; 64-bit division, variable shifts and
+conversions call the libgcc-named helpers as under the arena, so their
+run-time library must supply them in this linkage (PDPCLIB has none: GCCMVS
+compiles no `long long`). Block memory operations are performed inline, as
+under the arena ("Block memory operations"), so the linkage's code calls no C
+library routine of its own accord. A definition under `ANVIL_CC_MVS_OS_REF`
+cannot be variadic (its list holds no type to walk by), and neither list takes
+a vector argument or result (the error names the linkage).
 
 The contract, from these sources:
 
@@ -308,8 +315,8 @@ per point:
 |---|---|---|
 | GCCMVS and PDPCLIB | NAB at 76, value lists, R15, F0, aggregate result through R0 | GCCMVS returns a 64-bit integer in memory (it compiles none on MVS); its names are truncated to 8 characters (below) |
 | JCC | value lists, R15, R15 and R0 | JCC keeps no NAB at 76 (its stack is its own): its frames do not chain with ANVIL's |
-| Metal C, AMODE 64 | F4SA, NAB at 136, 8-byte value slots | Metal C returns non-integral results (floating point too) through a buffer |
-| Metal C, AMODE 31 | value lists, R15 and R0 | Metal C keeps the NAB at 8 (the forward-chain word), ANVIL and GCCMVS at 76; it flags the last entry of a variadic call's list when that entry is a pointer |
+| Metal C, AMODE 64 | F4SA, NAB at 136, 8-byte value slots, integer and pointer results in R15 | Metal C returns non-integral results (float, double, aggregates) in a buffer whose address is the first parameter, ANVIL in F0 or at the address R0 carries |
+| Metal C, AMODE 31 | value lists, integer and pointer results in R15 and R0 | Metal C keeps the NAB at 8 (the forward-chain word), ANVIL and GCCMVS at 76, so their frames do not chain; it returns non-integral results (float, double, aggregates) in a buffer whose address is the first parameter, ANVIL in F0 or at the address R0 carries; it flags the last entry of a variadic call's list when that entry is a pointer |
 | LE non-XPLINK | NAB at 76 | LE's prologue checks the NAB against its stack's end and extends it (through the CAA in R12), which ANVIL's does not |
 | COBOL, PL/I, assembler (CALL ...,VL) | address lists with the flagged last entry (`ANVIL_CC_MVS_OS_REF`) | such a caller provides a 72-byte save area and no NAB: ANVIL code entered from one needs a run-time to have set up its stack |
 
@@ -337,15 +344,17 @@ language is a subset of HLASM's: `systemz_xf_ops` keeps the HLASM printer
 and changes these facts (`systemz_xf_syntax`, `hlasm_names.c`):
 
 - Symbols have at most 8 characters of `A` to `Z`, `0` to `9`, `$`, `#` and
-  `@`. A source name spells as under HLASM ("Names", below) with `_` written
-  `@` (GCCMVS's spelling of a name of at most 8 characters) and `$` in place
-  of the `@` that marks a renamed one, so a plain name, which holds no `$`,
-  never spells as a renamed one (`many_pairs` is `MAN$SMUI`, `man_smui`
-  `MAN@SMUI`), and local labels start with `#`. There is no `ALIAS`, so a
+  `@`. A source name spells as GCCMVS spells it under either linkage (the
+  OS linkage's spelling, "Names", below): `_` written `@` and `$` marking a
+  renamed name, so a plain name, which holds no `$`, never spells as a
+  renamed one (`many_pairs` is `MAN$SMUI`, `man_smui` `MAN@SMUI`), and
+  local labels start with `#`. There is no `ALIAS`, so a
   renamed symbol's `ENTRY` or `EXTRN` carries the source name as a remark.
   Two renamed symbols can still meet when their hashes do in the characters
-  left after the prefix: the module's functions and globals are checked
-  (`systemz_xf_names_distinct`, an error naming both), and two modules
+  left after the prefix: the module's section, functions and globals, the
+  linkage's run-time helper names and the decimal routines' (which calls
+  reach with no declaration) are checked (`systemz_xf_names_distinct`, an
+  error naming both), and two modules
   meeting so are not (the linkage editor binds the names alike), as under
   HLASM.
 - Local labels are numbered: `#`, three base-36 digits of the function's
@@ -362,7 +371,9 @@ An SI operand is `D(B)` on every form (`TM`): HLASM also takes no index there.
 Assembler XF limits a module to 399 external symbols (`ENTRY` and `EXTRN`
 included), which ANVIL does not check.
 
-GCCMVS truncates a longer name to 8 characters, where ANVIL keeps its hashed
+Under the OS linkage on every form, and on S/370 under either linkage, a
+name of at most 8 characters spells as GCCMVS's ("Names", below). GCCMVS
+truncates a longer name to 8 characters, where ANVIL keeps its hashed
 spelling (a truncation would make two names of a module alike, such as
 `kfactors16` and `kfactors32`): a name the two compilers share must have at
 most 8 characters.
@@ -474,7 +485,13 @@ Further open items found during source review:
   ampersand or a UTF-8 character of U+0080 and above (an extended identifier,
   which no EBCDIC code page holds), linked by its HLASM name alone, between
   ANVIL's modules, and printed nowhere else in the source (the characters it
-  keeps skip the bytes of such characters: `f\303\251e` keeps `FE`). Internal labels use `#`
+  keeps skip the bytes of such characters: `fÃ©e` keeps `FE`).
+  That is the arena's spelling. The OS linkage's descriptor states that its
+  names spell as GCCMVS, PDPCLIB and Metal C (NOLONGNAME) spell them, on
+  every form (`gccmvs_names`): `_` as `@` and `$` marking a renamed name
+  (`__gtout` is `@@GTOUT`, the name PDPCLIB's stream header calls, and
+  `my_var` `MY@VAR`), so the OS linkage's code links with theirs.
+  Internal labels use `#`
   (`NAME#B3`, `NAME#LIT`), which no mapped name contains: the HLASM syntax's
   local prefix (`systemz_local_label`). The module's control section takes
   the module's name, or, when one of its symbols has that name too (a

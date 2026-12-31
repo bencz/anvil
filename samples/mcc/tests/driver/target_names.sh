@@ -4,8 +4,9 @@
 # area's address at 76 in the 72-byte area, the caller's chained at 4),
 # zarch-zos the z/OS one (F4SA: the next area at 136, the caller's at
 # 128, the area marked 'F4SA'), each -arena name ANVIL's arena (a frame
-# above the caller's, no chained area); the OS linkage's headers declare
-# PDPCLIB's standard streams, which the arena's do not.
+# above the caller's, no chained area); under the OS linkage the headers
+# declare PDPCLIB's standard streams, which the arena's do not, and their
+# names spell as GCCMVS spells them on every form (__gtout is @@GTOUT).
 #
 # Usage: target_names.sh MCC OUTPUT_DIR
 
@@ -40,7 +41,8 @@ check()
 
 for target in s370-mvs s370xa-mvs s390-mvs; do
     check $target "L     R15,76(,R13)" "LR    R11,R13"
-    check $target "GTOUT" "STDOUT" "$STREAMS"
+    check $target "EXTRN @@GTOUT" "STDOUT" "$STREAMS"
+    check $target "EXTRN @@GTOUT" "__GTOUT" "$STREAMS"
 done
 check zarch-zos "MVC   4(4,R15),=X'C6F4E2C1'" "LGR   R11,R13"
 for target in s370-arena s370xa-arena s390-arena; do

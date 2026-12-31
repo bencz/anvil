@@ -13,7 +13,7 @@
     .addr_bits = 31, \
     .word_size = 4, \
     .num_fpr = 16, \
-    .save_area_size = 72, \
+    .save_area_size = SYSTEMZ_SAVE_AREA_BYTES, \
     .stack_alignment = 8, \
     .amode = "31", \
     .rmode = "ANY", \
@@ -38,10 +38,10 @@ const anvil_mainframe_target_desc_t s390_target_desc = {
     .variant = ANVIL_MAINFRAME_VARIANT_S390,
     .name = "IBM S/390",
     S390_FACTS,
-    .fp_temp_offset = 72,
-    .local_area_offset = 88,
+    .fp_temp_offset = SYSTEMZ_SAVE_AREA_BYTES,
+    .local_area_offset = SYSTEMZ_ARENA_LOCAL_AREA_31,
     .alloc_gpr_regs = systemz_alloc_gprs,
-    .num_alloc_gpr_regs = sizeof(systemz_alloc_gprs) / sizeof(systemz_alloc_gprs[0]),
+    .num_alloc_gpr_regs = SYSTEMZ_ARENA_ALLOC_GPRS,
     .abi_ops = &systemz_mvs_arena_31_abi_ops
 };
 
@@ -52,8 +52,8 @@ const anvil_mainframe_target_desc_t s390_os_target_desc = {
     S390_FACTS,
     .fp_temp_offset = SYSTEMZ_OS_FP_TEMP_31,
     .local_area_offset = SYSTEMZ_OS_LOCAL_AREA_31,
-    .alloc_gpr_regs = systemz_os_alloc_gprs,
-    .num_alloc_gpr_regs = sizeof(systemz_os_alloc_gprs) / sizeof(systemz_os_alloc_gprs[0]),
+    .alloc_gpr_regs = systemz_alloc_gprs,
+    .num_alloc_gpr_regs = SYSTEMZ_OS_ALLOC_GPRS,
     .abi_ops = &systemz_mvs_os_31_abi_ops
 };
 

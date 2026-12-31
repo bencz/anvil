@@ -17,7 +17,7 @@
     .addr_bits = 64, \
     .word_size = 8, \
     .num_fpr = 16, \
-    .save_area_size = 144, \
+    .save_area_size = SYSTEMZ_F4SA_BYTES, \
     .stack_alignment = 8, \
     .amode = "64", \
     .rmode = "ANY", \
@@ -42,10 +42,10 @@ const anvil_mainframe_target_desc_t zarch_target_desc = {
     .variant = ANVIL_MAINFRAME_VARIANT_ZARCH,
     .name = "IBM Z/ARCHITECTURE",
     ZARCH_FACTS,
-    .fp_temp_offset = 144,
-    .local_area_offset = 160,
+    .fp_temp_offset = SYSTEMZ_F4SA_BYTES,
+    .local_area_offset = SYSTEMZ_ARENA_LOCAL_AREA_64,
     .alloc_gpr_regs = systemz_alloc_gprs,
-    .num_alloc_gpr_regs = sizeof(systemz_alloc_gprs) / sizeof(systemz_alloc_gprs[0]),
+    .num_alloc_gpr_regs = SYSTEMZ_ARENA_ALLOC_GPRS,
     .abi_ops = &systemz_mvs_arena_64_abi_ops
 };
 
@@ -56,8 +56,8 @@ const anvil_mainframe_target_desc_t zarch_os_target_desc = {
     ZARCH_FACTS,
     .fp_temp_offset = SYSTEMZ_OS_FP_TEMP_64,
     .local_area_offset = SYSTEMZ_OS_LOCAL_AREA_64,
-    .alloc_gpr_regs = systemz_os_alloc_gprs,
-    .num_alloc_gpr_regs = sizeof(systemz_os_alloc_gprs) / sizeof(systemz_os_alloc_gprs[0]),
+    .alloc_gpr_regs = systemz_alloc_gprs,
+    .num_alloc_gpr_regs = SYSTEMZ_OS_ALLOC_GPRS,
     .abi_ops = &systemz_mvs_os_64_abi_ops
 };
 

@@ -16,8 +16,9 @@ enum { GAS_DATA_ALIGN = 2, GAS_FUNCTION_ALIGN = 8 };
 
 /* A source symbol as GNU as reads it: as written, quoted when it would
  * read as a register (R1, F2). */
-static bool gas_symbol_name(char *dest, size_t max_len, const char *src)
+static bool gas_symbol_name(char *dest, size_t max_len, const char *src, bool gccmvs)
 {
+    (void)gccmvs;
     if (!dest || max_len == 0)
         return false;
     if (!src || !src[0])
@@ -165,9 +166,10 @@ static anvil_gnu_globals_config_t gas_globals_config(size_t pointer_size)
     };
 }
 
-static bool gas_emit_globals(const systemz_asm_ops_t *ops, anvil_strbuf_t *out, anvil_module_t *mod, anvil_fp_format_t fp_format, size_t pointer_size)
+static bool gas_emit_globals(const anvil_mainframe_target_desc_t *desc, anvil_strbuf_t *out, anvil_module_t *mod, anvil_fp_format_t fp_format,
+                             size_t pointer_size)
 {
-    (void)ops;
+    (void)desc;
     (void)fp_format;
     anvil_gnu_globals_config_t config = gas_globals_config(pointer_size);
     return anvil_gnu_emit_globals(out, mod, &config);

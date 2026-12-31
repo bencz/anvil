@@ -732,7 +732,7 @@ static anvil_cpu_model_t ctx_default_cpu(anvil_ctx_t *ctx)
 anvil_error_t anvil_ctx_set_abi(anvil_ctx_t *ctx, anvil_abi_t abi)
 {
     if (!ctx) return ANVIL_ERR_INVALID_ARG;
-    if ((unsigned)abi >= (unsigned)ANVIL_ABI_COUNT) {
+    if ((unsigned)abi >= ANVIL_ABI_COUNT) {
         return ANVIL_ERR_INVALID_ARG;
     }
     if (!ctx->target_configured) {
@@ -1008,6 +1008,35 @@ bool anvil_fp_hfp_bits(double value, size_t size, uint64_t *bits)
     return true;
 }
 
+uint64_t anvil_fp_hfp_constant_bits(double value, size_t size)
+{
+    uint64_t bits;
+    if (anvil_fp_hfp_bits(value, size, &bits))
+        return bits;
+    /* HFP has no infinities or NaNs, nor magnitudes past 16^63: the
+     * largest magnitude, every bit below the sign (NaN as positive). */
+    uint64_t sign = UINT64_C(1) << (size * CHAR_BIT - 1);
+    uint64_t max = sign - 1;
+    return value < 0 ? (max | sign) : max;
+}
+
+/* IEEE 754 binary32 exponent field, all ones for an infinity or a NaN. */
+enum { IEEE_SINGLE_FRACTION_BITS = 23, IEEE_SINGLE_EXPONENT_MASK = 0xFF };
+
+bool anvil_ctx_float_fits(anvil_ctx_t *ctx, double value, size_t size)
+{
+    if (!ctx || !ctx->target_configured || (size != 4 && size != 8))
+        return false;
+    uint64_t bits;
+    if (!anvil_fp_format_is_ieee(ctx->fp_format))
+        return anvil_fp_hfp_bits(value, size, &bits);
+    bool finite = value == value && value - value == 0.0;
+    if (size == 8 || !finite)
+        return true;
+    bits = anvil_fp_ieee_bits(value, size);
+    return ((bits >> IEEE_SINGLE_FRACTION_BITS) & IEEE_SINGLE_EXPONENT_MASK) != IEEE_SINGLE_EXPONENT_MASK;
+}
+
 anvil_error_t anvil_ctx_encode_float(anvil_ctx_t *ctx, double value, size_t size, unsigned char *out)
 {
     if (!ctx || !out)
@@ -1020,13 +1049,7 @@ anvil_error_t anvil_ctx_encode_float(anvil_ctx_t *ctx, double value, size_t size
         anvil_set_error(ctx, ANVIL_ERR_NO_TARGET, "Select a target before encoding a floating-point number");
         return ANVIL_ERR_NO_TARGET;
     }
-    uint64_t bits;
-    if (anvil_fp_format_is_ieee(ctx->fp_format)) {
-        bits = anvil_fp_ieee_bits(value, size);
-    } else if (!anvil_fp_hfp_bits(value, size, &bits)) {
-        anvil_set_error(ctx, ANVIL_ERR_INVALID_ARG, "%g has no hexadecimal floating-point form", value);
-        return ANVIL_ERR_INVALID_ARG;
-    }
+    uint64_t bits = anvil_fp_format_is_ieee(ctx->fp_format) ? anvil_fp_ieee_bits(value, size) : anvil_fp_hfp_constant_bits(value, size);
     bool big = arch_info_table[ctx->arch].endian == ANVIL_ENDIAN_BIG;
     for (size_t i = 0; i < size; i++)
         out[i] = (unsigned char)(bits >> (8 * (big ? size - 1 - i : i)));

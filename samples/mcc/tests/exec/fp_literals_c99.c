@@ -1,7 +1,10 @@
 /* Test: floating literals in registers keep their exact bits (signed zeros,
  * denormals, the largest magnitude, values an instruction encodes and
  * values it does not, hexadecimal ones with and without a period), next to
- * scalar globals of every width read and written in place. */
+ * scalar globals of every width read and written in place.  A double
+ * initialised by an f-suffixed literal holds the float's value (0.1f is
+ * not 0.1), and a float operation converts an integer operand to float
+ * first (16777217 - 16777216.0f is 0). */
 #include <float.h>
 #include <stdio.h>
 #include <string.h>
@@ -27,6 +30,9 @@ short half_word = -3;
 long long wide_word = 0x123456789abcdefLL;
 unsigned char flag;
 struct { int first; int second; long long third; } record = { 1, 2, 3 };
+double from_float = 0.1f;
+double from_float_sum = 0.1f + 0.2f;
+float from_integer = 16777217 - 16777216.0f;
 
 double negative_zero(void) { return -0.0; }
 double positive_zero(void) { return 0.0; }
@@ -64,6 +70,7 @@ int main(void)
     printf("%016llx %016llx %016llx %016llx\n", bits64(negative_zero()), bits64(positive_zero()), bits64(smallest_denormal()),
            bits64(largest_denormal()));
     printf("%016llx %016llx %016llx\n", bits64(largest()), bits64(encodable()), bits64(pool()));
+    printf("%016llx %016llx %08x\n", bits64(from_float), bits64(from_float_sum), bits32(from_integer));
     printf("%08x %08x %08x %08x\n", bits32(fnegative_zero()), bits32(fsmallest_denormal()), bits32(fencodable()), bits32(fpool()));
     for (int i = 0; i < 4; i++) {
         double s = scale(inputs[i]);

@@ -964,7 +964,7 @@ bool anvil_cc_resolve(const anvil_ctx_t *ctx, anvil_cc_t requested,
 {
     if (effective) *effective = ANVIL_CC_DEFAULT;
     if (!ctx || !ctx->target_configured || !effective ||
-        (unsigned)requested >= (unsigned)ANVIL_CC_COUNT) {
+        (unsigned)requested >= ANVIL_CC_COUNT) {
         return false;
     }
 

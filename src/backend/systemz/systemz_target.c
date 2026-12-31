@@ -4,8 +4,7 @@
  * emitter's own temporaries.  The spill scratch registers are part of the
  * pools, reserved only for a function whose reloads cannot be placed
  * otherwise (the emitter never writes them as temporaries). */
-const int systemz_alloc_gprs[] = {2, 3, 4, 5, 6, 7, 8, 9, 10};
-const int systemz_os_alloc_gprs[] = {2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
+const int systemz_alloc_gprs[] = {2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
 /* Three: an indexed store reloads its value, base and index. */
 const int systemz_scratch_gprs[] = {10, 9, 8};
 /* FPRs by CPU facility: F0, F2, F4 and F6 on every model; F1-F15 (the

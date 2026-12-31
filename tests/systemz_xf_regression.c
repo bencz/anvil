@@ -9,6 +9,8 @@
 
 #include <anvil/anvil.h>
 
+#include "../src/backend/systemz/systemz_internal.h"
+
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -168,6 +170,32 @@ static void test_collision(void)
     anvil_ctx_destroy(ctx);
 }
 
+/* The names a call reaches with no declaration take part: a run-time
+ * helper whose spelling meets a function's is refused like two functions
+ * (a table naming collide_2969 against a function collide_7302), libgcc's
+ * names and the decimal routines' pass, and a function named as one of
+ * them is that name, not a second one. */
+static void test_undeclared_names(void)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_S370, NULL);
+    anvil_module_t *mod = anvil_module_create(ctx, "helpers");
+    anvil_type_t *i32 = anvil_type_i32(ctx);
+    anvil_func_t *one = unary_function(ctx, mod, "collide_7302", i32, i32, ANVIL_LINK_EXTERNAL);
+    anvil_build_ret(ctx, anvil_func_get_param(one, 0));
+    anvil_func_t *two = unary_function(ctx, mod, "__divdi3", i32, i32, ANVIL_LINK_EXTERNAL);
+    anvil_build_ret(ctx, anvil_func_get_param(two, 0));
+    anvil_func_t *three = unary_function(ctx, mod, "__anvil_decimal_add", i32, i32, ANVIL_LINK_EXTERNAL);
+    anvil_build_ret(ctx, anvil_func_get_param(three, 0));
+    anvil_runtime_helpers_t clashing = anvil_libgcc_helpers;
+    clashing.mul32 = "collide_2969";
+    CHECK(!systemz_xf_names_distinct(mod, &clashing), "a helper whose spelling meets a function's is refused");
+    const char *error = anvil_ctx_get_error(ctx);
+    CHECK(error && strstr(error, "'collide_2969'") && strstr(error, "'collide_7302'"), "the error names the helper and the function");
+    CHECK(systemz_xf_names_distinct(mod, &anvil_libgcc_helpers), "libgcc's names and the decimal routines spell apart from the module's");
+    anvil_module_destroy(mod);
+    anvil_ctx_destroy(ctx);
+}
+
 /* The facts of every 31-bit form, under the arena as under the OS linkage:
  * a call to an internal function loads an A-type constant, one to an
  * external a V-type constant; the HFP truncation's sign test is D(B). */
@@ -302,6 +330,7 @@ int main(void)
     test_string_labels();
     test_section_apart_from_symbols();
     test_collision();
+    test_undeclared_names();
     test_forms();
     if (failures) {
         fprintf(stderr, "systemz_xf_regression: %d failure(s)\n", failures);

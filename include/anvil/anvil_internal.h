@@ -1070,6 +1070,11 @@ static inline bool anvil_fp_format_is_ieee(anvil_fp_format_t format)
  * zero), a magnitude below the smallest the true zero; false for a NaN, an
  * infinity or a magnitude past the largest. */
 bool anvil_fp_hfp_bits(double value, size_t size, uint64_t *bits);
+/* The HFP image of `value` for a constant of code or data, the one rule of
+ * the printers and anvil_ctx_encode_float: anvil_fp_hfp_bits's, or for a
+ * value HFP cannot hold the largest magnitude of its sign (a NaN's
+ * positive); anvil_ctx_float_fits tells a front end which values. */
+uint64_t anvil_fp_hfp_constant_bits(double value, size_t size);
 /* `value` as IEEE 754 binary32 (`size` 4, rounded to it) or binary64 bits. */
 uint64_t anvil_fp_ieee_bits(double value, size_t size);
 /* The value IEEE 754 binary32 (`size` 4: the low 32 of `bits`) or binary64
@@ -1452,6 +1457,11 @@ bool anvil_func_fp_environment_free(const anvil_func_t *func);
 bool anvil_func_fp_hexadecimal(const anvil_func_t *func);
 bool anvil_cc_resolve(const anvil_ctx_t *ctx, anvil_cc_t requested,
                       anvil_cc_t *effective);
+/* The numbers of anvil_abi_t and anvil_cc_t values, for range checks: the
+ * last enumerator plus one, kept out of the public enums so that a user's
+ * switch over them needs no case for a count. */
+#define ANVIL_ABI_COUNT ((unsigned)ANVIL_ABI_MVS_OS + 1u)
+#define ANVIL_CC_COUNT ((unsigned)ANVIL_CC_MVS_OS_REF + 1u)
 typedef enum {
     ANVIL_GEP_STEP_SCALE,
     ANVIL_GEP_STEP_FIELD_OFFSET

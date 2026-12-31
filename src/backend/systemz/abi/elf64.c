@@ -586,8 +586,7 @@ static void elf_emit_dynamic_alloca(systemz_emit_t *emit, anvil_mir_instr_info_t
     int align = (int)emit->desc->stack_alignment;
     systemz_op(emit, "LGR", "%s,%s", systemz_temp(emit, 0), systemz_vreg_reg_name(emit, count));
     systemz_emit_scaled_count(emit, 0, (long long)instr.imm);
-    systemz_op(emit, "AGHI", "%s,%d", systemz_temp(emit, 0), align - 1);
-    systemz_op(emit, "NILL", "%s,%u", systemz_temp(emit, 0), (unsigned)(UINT16_MAX & ~(align - 1)));
+    systemz_emit_round_up(emit, systemz_temp(emit, 0), (unsigned)(align - 1));
     systemz_op(emit, "SGR", "%s,%s", sp, systemz_temp(emit, 0));
     if (systemz_short_displacement(emit->outgoing_values_offset)) {
         systemz_load_address(emit, dst, emit->outgoing_values_offset, NULL, sp);

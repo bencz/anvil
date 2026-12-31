@@ -374,6 +374,10 @@ static void test_encode_float(anvil_arch_t arch, const char *name)
         check_encoded(ctx, name, -0.1, 4, UINT64_C(0xBDCCCCCD), "binary32, rounded to it");
         snprintf(message, sizeof(message), "%s: IEEE has an infinity", name);
         CHECK(anvil_ctx_encode_float(ctx, 1e300 * 1e300, 8, bytes) == ANVIL_OK, message);
+        snprintf(message, sizeof(message), "%s: binary64 holds 1e300 and an infinity, binary32 not 1e40", name);
+        CHECK(anvil_ctx_float_fits(ctx, 1e300, 8) && anvil_ctx_float_fits(ctx, 1e300 * 1e300, 4) && anvil_ctx_float_fits(ctx, 3e38, 4) &&
+                  !anvil_ctx_float_fits(ctx, 1e40, 4) && !anvil_ctx_float_fits(ctx, -1e40, 4),
+              message);
     } else {
         check_encoded(ctx, name, 1.0, 8, UINT64_C(0x4110000000000000), "HFP long 1");
         check_encoded(ctx, name, -1.5, 8, UINT64_C(0xC118000000000000), "HFP long -1.5");
@@ -383,9 +387,15 @@ static void test_encode_float(anvil_arch_t arch, const char *name)
         check_encoded(ctx, name, 0x1p-260, 8, UINT64_C(0x0010000000000000), "HFP long near the smallest exponent");
         check_encoded(ctx, name, 1e-100, 8, 0, "HFP long: a magnitude below the smallest is the true zero");
         check_encoded(ctx, name, -1e-100, 4, 0, "HFP short: a negative one too");
-        snprintf(message, sizeof(message), "%s: HFP has no infinity and no 1e300", name);
-        CHECK(anvil_ctx_encode_float(ctx, 1e300, 8, bytes) == ANVIL_ERR_INVALID_ARG &&
-                  anvil_ctx_encode_float(ctx, 0.0 / 0.0, 4, bytes) == ANVIL_ERR_INVALID_ARG,
+        /* What HFP cannot hold is the largest magnitude of its sign, as code generation makes it; the query tells a front
+         * end which values those are, to diagnose them. */
+        check_encoded(ctx, name, 1e300, 8, UINT64_C(0x7FFFFFFFFFFFFFFF), "HFP long: 1e300 is the largest magnitude");
+        check_encoded(ctx, name, -1e300 * 1e300, 8, UINT64_C(0xFFFFFFFFFFFFFFFF), "HFP long: -infinity is the largest negative");
+        check_encoded(ctx, name, 0.0 / 0.0, 4, UINT64_C(0x7FFFFFFF), "HFP short: a NaN is the largest positive");
+        snprintf(message, sizeof(message), "%s: HFP holds 7e75 and 1e-100 (its true zero), not 1e76, an infinity or a NaN", name);
+        CHECK(anvil_ctx_float_fits(ctx, 7e75, 8) && anvil_ctx_float_fits(ctx, 7e75, 4) && anvil_ctx_float_fits(ctx, 1e-100, 8) &&
+                  !anvil_ctx_float_fits(ctx, 1e76, 8) && !anvil_ctx_float_fits(ctx, -1e300, 4) && !anvil_ctx_float_fits(ctx, 1e300 * 1e300, 8) &&
+                  !anvil_ctx_float_fits(ctx, 0.0 / 0.0, 8),
               message);
         anvil_module_t *module = anvil_module_create(ctx, "hfp");
         anvil_value_t *global = anvil_module_add_global(module, "number", anvil_type_f64(ctx), ANVIL_LINK_EXTERNAL);
@@ -428,7 +438,7 @@ static void test_encode_float(anvil_arch_t arch, const char *name)
         anvil_module_destroy(module);
     }
     snprintf(message, sizeof(message), "%s: 4 or 8 bytes only", name);
-    CHECK(anvil_ctx_encode_float(ctx, 1.0, 2, bytes) == ANVIL_ERR_INVALID_ARG, message);
+    CHECK(anvil_ctx_encode_float(ctx, 1.0, 2, bytes) == ANVIL_ERR_INVALID_ARG && !anvil_ctx_float_fits(ctx, 1.0, 2), message);
     anvil_ctx_destroy(ctx);
 }
 
@@ -448,6 +458,13 @@ int main(void)
         if (!hlasm_target(all[i].arch))
             test_labels(all[i].arch, ANVIL_ABI_DEFAULT, all[i].name);
     }
+    /* No context, or one with no target, has no format to hold a value. */
+    anvil_ctx_t *bare = anvil_ctx_create();
+    if (!bare || anvil_ctx_float_fits(NULL, 1.0, 8) || anvil_ctx_float_fits(bare, 1.0, 8)) {
+        fprintf(stderr, "[FAIL] anvil_ctx_float_fits answers without a target\n");
+        failures++;
+    }
+    anvil_ctx_destroy(bare);
     test_addend_text();
     test_code_addends();
     test_labels(ANVIL_ARCH_X86_64, ANVIL_ABI_WIN64, "x86-64 Win64");

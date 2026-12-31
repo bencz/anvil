@@ -1,0 +1,9 @@
+float_range.c:12:16: warning: floating constant exceeds the range of 'float' on this target
+float_range.c:13:15: warning: floating constant exceeds the range of 'double' on this target
+float_range.c:14:25: warning: floating constant exceeds the range of 'double' on this target
+float_range.c:15:25: warning: floating constant exceeds the range of 'double' on this target
+float_range.c:16:16: warning: floating constant exceeds the range of 'double' on this target
+float_range.c:17:20: warning: floating constant exceeds the range of 'double' on this target
+float_range.c:18:20: warning: floating constant exceeds the range of 'double' on this target
+float_range.c:20:22: warning: floating constant exceeds the range of 'double' on this target
+float_range.c:26:12: warning: floating constant exceeds the range of 'double' on this target

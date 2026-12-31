@@ -610,13 +610,18 @@ typedef struct anvil_systemz_abi_ops {
     bool (*build_va_copy_into)(anvil_backend_t *be, anvil_value_t *destination, anvil_value_t *cursor);
     /* The run-time library's helper names. */
     const anvil_runtime_helpers_t *runtime_helpers;
+    /* External names spelled as GCCMVS, PDPCLIB and Metal C (NOLONGNAME)
+     * spell them, on every form: '_' as '@', a renamed name marked by '$'.
+     * Otherwise HLASM's spelling: '_' kept, a renamed name marked by '@'
+     * (Assembler XF, which has no '_', always takes GCCMVS's). */
+    bool gccmvs_names;
 } systemz_abi_ops_t;
 
 typedef struct anvil_systemz_asm_ops {
     const char *name;
     anvil_syntax_t syntax;
     const systemz_syntax_t *spelling;
-    bool (*emit_globals)(const struct anvil_systemz_asm_ops *ops, anvil_strbuf_t *out, anvil_module_t *mod, anvil_fp_format_t fp_format,
+    bool (*emit_globals)(const anvil_mainframe_target_desc_t *desc, anvil_strbuf_t *out, anvil_module_t *mod, anvil_fp_format_t fp_format,
                          size_t pointer_size);
     /* Once per module, before the functions: section, addressing modes,
      * register equates and symbol bindings, and the debug unit (dwarf.h;
@@ -626,12 +631,13 @@ typedef struct anvil_systemz_asm_ops {
      * reason) when the module's symbols cannot be spelled apart. */
     bool (*emit_module_begin)(anvil_strbuf_t *out, anvil_module_t *mod, const anvil_mainframe_target_desc_t *desc, anvil_dwarf_unit_t *unit);
     void (*emit_module_end)(anvil_strbuf_t *out, anvil_dwarf_unit_t *unit);
-    /* The spelling of a source symbol in this syntax; false when it does
+    /* The spelling of a source symbol in this syntax, under the linkage's
+     * names (gccmvs: systemz_abi_ops_t's gccmvs_names); false when it does
      * not fit in max_len bytes (the spelling is then cut). */
-    bool (*symbol_name)(char *dest, size_t max_len, const char *src);
+    bool (*symbol_name)(char *dest, size_t max_len, const char *src, bool gccmvs);
     /* ENTRY or EXTRN of a source symbol, with what the binder needs to
      * resolve it by its source spelling (NULL: GNU's bindings). */
-    void (*emit_external)(anvil_strbuf_t *out, const char *directive, const char *src);
+    void (*emit_external)(anvil_strbuf_t *out, const char *directive, const char *src, bool gccmvs);
     /* The object format a GNU syntax writes (NULL: HLASM's object deck,
      * whose data directives align to SYSTEMZ_HLASM_MAX_DATA_ALIGN). */
     const anvil_obj_format_t *format;
@@ -678,9 +684,11 @@ extern const systemz_syntax_t systemz_hlasm_syntax;
 extern const systemz_syntax_t systemz_xf_syntax;
 extern const systemz_syntax_t systemz_gas_syntax;
 
-extern const int systemz_alloc_gprs[9];
-/* The OS linkage's pool: R11 joins it, as R13 bases the frame. */
-extern const int systemz_os_alloc_gprs[10];
+/* The GPR pool, R2 to R11: the OS linkage allocates all of it (R13 bases
+ * its frame), the arena all but R11, its frame register. */
+extern const int systemz_alloc_gprs[10];
+#define SYSTEMZ_OS_ALLOC_GPRS (sizeof(systemz_alloc_gprs) / sizeof(systemz_alloc_gprs[0]))
+#define SYSTEMZ_ARENA_ALLOC_GPRS (SYSTEMZ_OS_ALLOC_GPRS - 1)
 extern const int systemz_scratch_gprs[3];
 extern const int systemz_s370_fprs[3];
 extern const int systemz_s370_scratch_fprs[2];
@@ -754,7 +762,17 @@ void systemz_emit_integer_normalize(systemz_emit_t *emit, const char *reg, uint1
 const char *systemz_frame_operand(systemz_emit_t *emit, int offset, int temp, char *buf, size_t len);
 const char *systemz_base_operand(systemz_emit_t *emit, int base, int offset, int temp, char *buf, size_t len);
 bool systemz_emit_symbol_name(const systemz_emit_t *emit, char *dest, size_t max_len, const char *src);
+/* GPR `reg` times elem_size, in place.  On the 31-bit forms M multiplies
+ * the odd register of an even/odd pair, named by the even one, and writes
+ * the product's high word there: `reg` must be odd (an even one fails the
+ * emission) and reg - 1 is clobbered. */
 void systemz_emit_scaled_count(systemz_emit_t *emit, int reg, long long elem_size);
+/* `reg` (not R0, which LA would read as no base on the 31-bit forms; an
+ * address or a byte count, whose sum with align_mask cannot overflow)
+ * rounded up to a multiple of align_mask + 1, in place: a power
+ * of two of at most 4 KB, as LA's displacement reaches on the 31-bit forms
+ * (AGHI's immediate reaches 32 KB on the 64-bit forms). */
+void systemz_emit_round_up(systemz_emit_t *emit, const char *reg, unsigned align_mask);
 bool systemz_mvs_prepare_frame(systemz_emit_t *emit);
 void systemz_mvs_emit_incoming_arg(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index);
 void systemz_mvs_emit_call_stack_arg(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index);
@@ -908,15 +926,25 @@ anvil_syntax_t anvil_systemz_backend_abi_syntax(anvil_backend_t *be, anvil_abi_t
 #define SYSTEMZ_ELF_SAVE_AREA 160
 
 /* The OS linkage's frame (abi/mvs_os.c): under 24 and 31 bits the 72-byte
- * save area, a reserved word, the NAB word at 76 and the image temporary
- * at 80, the outgoing values from 88 (GCCMVS's layout); under 64 bits the
- * 144-byte F4SA (its forward chain the NAB), the image temporary at 144
- * and the outgoing values from 152. */
+ * save area, a reserved word, the NAB word at 76 and the 8-byte image
+ * temporary at 80, the outgoing values from 88 (GCCMVS's layout); under 64
+ * bits the 144-byte F4SA (its forward chain the NAB), the image temporary
+ * at 144 and the outgoing values from 152.  The arena's save areas have
+ * the same sizes (its 64-bit one the 72-byte area's words as doublewords),
+ * then 16 bytes of image temporary before its local area. */
 enum {
-    SYSTEMZ_OS_FP_TEMP_31 = 80,
-    SYSTEMZ_OS_LOCAL_AREA_31 = 88,
-    SYSTEMZ_OS_FP_TEMP_64 = 144,
-    SYSTEMZ_OS_LOCAL_AREA_64 = 152
+    SYSTEMZ_SAVE_AREA_BYTES = 72,
+    SYSTEMZ_F4SA_BYTES = 144,
+    SYSTEMZ_ARENA_TEMP_BYTES = 16,
+    SYSTEMZ_ARENA_LOCAL_AREA_31 = SYSTEMZ_SAVE_AREA_BYTES + SYSTEMZ_ARENA_TEMP_BYTES,
+    SYSTEMZ_ARENA_LOCAL_AREA_64 = SYSTEMZ_F4SA_BYTES + SYSTEMZ_ARENA_TEMP_BYTES,
+    SYSTEMZ_F4SA_BACK_CHAIN = 128,
+    SYSTEMZ_OS_NAB_64 = SYSTEMZ_F4SA_BACK_CHAIN + 8,
+    SYSTEMZ_OS_NAB_31 = SYSTEMZ_SAVE_AREA_BYTES + 4,
+    SYSTEMZ_OS_FP_TEMP_31 = SYSTEMZ_SAVE_AREA_BYTES + 8,
+    SYSTEMZ_OS_LOCAL_AREA_31 = SYSTEMZ_OS_FP_TEMP_31 + 8,
+    SYSTEMZ_OS_FP_TEMP_64 = SYSTEMZ_F4SA_BYTES,
+    SYSTEMZ_OS_LOCAL_AREA_64 = SYSTEMZ_OS_FP_TEMP_64 + 8
 };
 
 #define ANVIL_SYSTEMZ_BACKEND_OPS                                                  \
@@ -969,19 +997,21 @@ void systemz_uppercase(char *dest, const char *src, size_t max_len);
 /* An object deck's external names, and Assembler XF's every symbol, hold
  * at most 8 characters. */
 enum { SYSTEMZ_SHORT_SYMBOL = 8 };
-/* The HLASM spelling (at most 8 characters) of a source symbol, and
- * whether it differs from the plain uppercase name (an ALIAS then carries
- * the source spelling for externals). */
-bool systemz_symbol_name(char *dest, size_t max_len, const char *src);
+/* The HLASM spelling (at most 8 characters) of a source symbol, HLASM's or
+ * with `gccmvs` GCCMVS's, and whether it differs from the plain uppercase
+ * name (an ALIAS then carries the source spelling for externals). */
+bool systemz_symbol_name(char *dest, size_t max_len, const char *src, bool gccmvs);
 bool systemz_symbol_is_renamed(const char *src);
-void systemz_emit_external(anvil_strbuf_t *out, const char *directive, const char *src);
-/* Assembler XF's spelling: HLASM's with '@' for '_' (GCCMVS's spelling of
- * a plain name, which PDPCLIB's follow).  It has no ALIAS: ENTRY and EXTRN
- * name the spelling alone.  systemz_xf_names_distinct fails (the module's
- * context naming both) when two of the module's symbols spell alike. */
-bool systemz_xf_symbol_name(char *dest, size_t max_len, const char *src);
-void systemz_xf_emit_external(anvil_strbuf_t *out, const char *directive, const char *src);
-bool systemz_xf_names_distinct(anvil_module_t *mod);
+void systemz_emit_external(anvil_strbuf_t *out, const char *directive, const char *src, bool gccmvs);
+/* Assembler XF's spelling: GCCMVS's under every linkage, as XF has no '_'.
+ * It has no ALIAS: ENTRY and EXTRN name the spelling alone.
+ * systemz_xf_names_distinct fails (the module's context naming both) when
+ * two of the names the module defines or references spell alike: its
+ * section, functions and globals, the linkage's run-time helpers and the
+ * decimal routines, which calls name without a declaration. */
+bool systemz_xf_symbol_name(char *dest, size_t max_len, const char *src, bool gccmvs);
+void systemz_xf_emit_external(anvil_strbuf_t *out, const char *directive, const char *src, bool gccmvs);
+bool systemz_xf_names_distinct(anvil_module_t *mod, const anvil_runtime_helpers_t *helpers);
 /* The source name the module's control section spells from: the module's
  * name, or with a symbol of the module named so too (a section and a label
  * cannot share a name) that name and ".section", which spells as a renamed
@@ -1035,11 +1065,8 @@ uint64_t systemz_atomic_scratch(const anvil_mir_func_t *mir, size_t index, const
  * printed. */
 bool systemz_emit_mir(anvil_ctx_t *ctx, const anvil_mir_func_t *mir, anvil_mainframe_variant_t variant, anvil_fp_format_t fp_format,
                       anvil_cpu_features_t features, const anvil_module_t *module, unsigned ordinal, char **output, size_t *len);
-/* The HFP image of `value` in `size` bytes, for a constant of code or
- * data: a value HFP cannot hold is the largest magnitude of its sign. */
-uint64_t systemz_hfp_constant_bits(double value, size_t size);
-/* The module's data, its symbols spelled and bound as `ops` spell them. */
-bool systemz_emit_globals(const systemz_asm_ops_t *ops, anvil_strbuf_t *out, anvil_module_t *mod, anvil_fp_format_t fp_format, size_t pointer_size);
+/* The module's data, its symbols spelled and bound as the descriptor's syntax and linkage spell them. */
+bool systemz_emit_globals(const anvil_mainframe_target_desc_t *desc, anvil_strbuf_t *out, anvil_module_t *mod, anvil_fp_format_t fp_format, size_t pointer_size);
 
 bool anvil_systemz_mark_registerless(anvil_mir_func_t *mir, const anvil_mainframe_target_desc_t *desc, anvil_cpu_features_t features);
 /* Whether a CPU's features move a value's image between a floating and a

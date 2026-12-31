@@ -105,7 +105,7 @@ static bool systemz_emit_global_strings(anvil_strbuf_t *out, const systemz_globa
 
 /* HFP data is emitted as exact hex so it never depends on the assembler's
  * decimal conversion. */
-static bool systemz_emit_global_initializer(const systemz_asm_ops_t *ops, anvil_strbuf_t *out, anvil_type_t *type, anvil_value_t *init,
+static bool systemz_emit_global_initializer(const anvil_mainframe_target_desc_t *desc, anvil_strbuf_t *out, anvil_type_t *type, anvil_value_t *init,
                                            anvil_fp_format_t fp_format, size_t pointer_size, systemz_global_string_pool_t *strings)
 {
     if (!out || !type || type->size == 0)
@@ -129,7 +129,7 @@ static bool systemz_emit_global_initializer(const systemz_asm_ops_t *ops, anvil_
         if (!anvil_fp_format_is_ieee(fp_format) && (type->kind == ANVIL_TYPE_F32 || type->kind == ANVIL_TYPE_F64)) {
             size_t size = type->kind == ANVIL_TYPE_F32 ? sizeof(float) : sizeof(double);
             double value = size == sizeof(float) ? (double)(float)init->data.f : init->data.f;
-            uint64_t bits = systemz_hfp_constant_bits(value, size);
+            uint64_t bits = anvil_fp_hfp_constant_bits(value, size);
             if (size == sizeof(float))
                 anvil_strbuf_appendf(out, "DC    XL4'%08X'\n", (unsigned)bits);
             else
@@ -178,7 +178,7 @@ static bool systemz_emit_global_initializer(const systemz_asm_ops_t *ops, anvil_
         if (type->kind != ANVIL_TYPE_PTR || type->size != pointer_size || !init->data.reloc.symbol || !init->data.reloc.symbol->name)
             return false;
         char upper[SYSTEMZ_SHORT_SYMBOL + 1];
-        ops->symbol_name(upper, sizeof(upper), init->data.reloc.symbol->name);
+        desc->asm_ops->symbol_name(upper, sizeof(upper), init->data.reloc.symbol->name, desc->abi_ops->gccmvs_names);
         char addend[ANVIL_ASM_ADDEND_SIZE];
         anvil_strbuf_appendf(out, "DC    %s(%s%s)\n", pointer_size == 8 ? "AD" : "A", upper, anvil_asm_addend(addend, init->data.reloc.addend));
         return !out->failed;
@@ -187,7 +187,7 @@ static bool systemz_emit_global_initializer(const systemz_asm_ops_t *ops, anvil_
         if (type->kind != ANVIL_TYPE_ARRAY || init->data.aggregate.num_elements != type->data.array.count)
             return false;
         for (size_t i = 0; i < type->data.array.count; i++) {
-            if (!systemz_emit_global_initializer(ops, out, type->data.array.elem, init->data.aggregate.elements[i], fp_format, pointer_size, strings))
+            if (!systemz_emit_global_initializer(desc, out, type->data.array.elem, init->data.aggregate.elements[i], fp_format, pointer_size, strings))
                 return false;
         }
         return true;
@@ -198,7 +198,7 @@ static bool systemz_emit_global_initializer(const systemz_asm_ops_t *ops, anvil_
             if (init->data.aggregate.num_elements != 1 || member >= type->data.struc.num_fields ||
                 type->data.struc.fields[member]->size > type->size)
                 return false;
-            if (!systemz_emit_global_initializer(ops, out, type->data.struc.fields[member], init->data.aggregate.elements[0], fp_format, pointer_size, strings))
+            if (!systemz_emit_global_initializer(desc, out, type->data.struc.fields[member], init->data.aggregate.elements[0], fp_format, pointer_size, strings))
                 return false;
             systemz_emit_data_zero(out, type->size - type->data.struc.fields[member]->size);
             return !out->failed;
@@ -213,7 +213,7 @@ static bool systemz_emit_global_initializer(const systemz_asm_ops_t *ops, anvil_
                 return false;
             systemz_emit_data_zero(out, offset - cursor);
             /* A member without bytes (an empty array) gives none. */
-            if (field->size > 0 && !systemz_emit_global_initializer(ops, out, field, init->data.aggregate.elements[i], fp_format, pointer_size, strings))
+            if (field->size > 0 && !systemz_emit_global_initializer(desc, out, field, init->data.aggregate.elements[i], fp_format, pointer_size, strings))
                 return false;
             cursor = offset + field->size;
         }
@@ -232,8 +232,11 @@ static bool systemz_emit_global_initializer(const systemz_asm_ops_t *ops, anvil_
     return false;
 }
 
-bool systemz_emit_globals(const systemz_asm_ops_t *ops, anvil_strbuf_t *out, anvil_module_t *mod, anvil_fp_format_t fp_format, size_t pointer_size)
+bool systemz_emit_globals(const anvil_mainframe_target_desc_t *desc, anvil_strbuf_t *out, anvil_module_t *mod, anvil_fp_format_t fp_format,
+                          size_t pointer_size)
 {
+    const systemz_asm_ops_t *ops = desc->asm_ops;
+    bool gccmvs = desc->abi_ops->gccmvs_names;
     if (!mod || !out || (pointer_size != 4 && pointer_size != 8))
         return false;
     if (!mod->globals)
@@ -247,9 +250,9 @@ bool systemz_emit_globals(const systemz_asm_ops_t *ops, anvil_strbuf_t *out, anv
             return false;
         }
         char upper[SYSTEMZ_SHORT_SYMBOL + 1];
-        ops->symbol_name(upper, sizeof(upper), g->value->name);
+        ops->symbol_name(upper, sizeof(upper), g->value->name, gccmvs);
         if (g->value->data.global.is_declaration) {
-            ops->emit_external(out, "EXTRN", g->value->name);
+            ops->emit_external(out, "EXTRN", g->value->name, gccmvs);
             continue;
         }
         if (g->value->data.global.linkage == ANVIL_LINK_WEAK) {
@@ -257,7 +260,7 @@ bool systemz_emit_globals(const systemz_asm_ops_t *ops, anvil_strbuf_t *out, anv
             return false;
         }
         if (g->value->data.global.linkage == ANVIL_LINK_EXTERNAL || g->value->data.global.linkage == ANVIL_LINK_COMMON)
-            ops->emit_external(out, "ENTRY", g->value->name);
+            ops->emit_external(out, "ENTRY", g->value->name, gccmvs);
 
         /* DC X/C data carries no implicit alignment: align every global to
          * its type (or its own alignment), then define the label at that
@@ -281,7 +284,7 @@ bool systemz_emit_globals(const systemz_asm_ops_t *ops, anvil_strbuf_t *out, anv
          * never in column 1 (the name field). */
         anvil_strbuf_t data;
         anvil_strbuf_init(&data);
-        bool emitted = systemz_emit_global_initializer(ops, &data, g->value->type, g->value->data.global.init, fp_format, pointer_size, &strings);
+        bool emitted = systemz_emit_global_initializer(desc, &data, g->value->type, g->value->data.global.init, fp_format, pointer_size, &strings);
         const char *cursor = data.data;
         while (emitted && cursor && *cursor) {
             const char *end = strchr(cursor, '\n');

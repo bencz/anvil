@@ -95,7 +95,9 @@ COMP-1 4, COMP-2 8, INDEX 4, POINTER the target's pointer size. COMP-1 and COMP-
 float and double, which coblib reads and writes as C's: IEEE 754 binary32 and binary64, or on the
 targets of hexadecimal floating point only (s370, s370_xa and s390, whose ANVIL format is HFP) IBM's
 short and long hexadecimal forms, as IBM's COBOL keeps them; their VALUE clauses are encoded in that
-format (`anvil_ctx_encode_float`). A group is the bytes of its items
+format (`anvil_ctx_encode_float`), with a warning for a value the format cannot hold, which becomes
+its largest magnitude (`anvil_ctx_float_fits`: a literal of at most 18 digits stays within every
+format's range today). A group is the bytes of its items
 (REDEFINES overlays them, OCCURS repeats them); SYNCHRONIZED aligns a binary, float, index or
 pointer item to its size (8 at most) from the start of the record, slack bytes before it, and pads
 a table element to that alignment. USAGE and SIGN written on a group apply to its items (SIGN to

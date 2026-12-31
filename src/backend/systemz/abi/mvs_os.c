@@ -1,5 +1,9 @@
 /* The standard OS linkage of MVS and z/OS (doc/MAINFRAME.md, "The OS
- * linkage of MVS and z/OS"), printed for HLASM or Assembler XF.
+ * linkage of MVS and z/OS"), printed for HLASM or Assembler XF.  Metal C
+ * calls and is called through it in AMODE 64 for integer and pointer
+ * arguments and results alone: it returns a float, a double or an
+ * aggregate in a buffer whose address is the first parameter, and in
+ * AMODE 31 keeps the NAB at 8.
  *
  * Registers: R13 addresses the caller's save area, R14 the return address,
  * R15 the entry point on entry and the result on return (F0 a floating
@@ -38,11 +42,11 @@
 
 /* The F4SA: R14-R12 from byte 8, the back chain at 128, the forward chain
  * (the NAB, as Metal C keeps it) at 136. */
-static const systemz_save_area_t os_f4sa = {128, 136, 8, 24, 136, true};
+static const systemz_save_area_t os_f4sa = {SYSTEMZ_F4SA_BACK_CHAIN, SYSTEMZ_OS_NAB_64, 8, 24, SYSTEMZ_OS_NAB_64, true};
 
 /* The 72-byte save area of 24- and 31-bit code, with the NAB at 76 where
  * GCCMVS, PDPCLIB and LE keep it. */
-static const systemz_save_area_t os_save_area_72 = SYSTEMZ_SAVE_AREA_72(76);
+static const systemz_save_area_t os_save_area_72 = SYSTEMZ_SAVE_AREA_72(SYSTEMZ_OS_NAB_31);
 
 /* R0 carries the address of an aggregate result's storage into the call. */
 enum { OS_RESULT_ADDRESS_REG = 0 };
@@ -467,21 +471,13 @@ static void os_emit_dynamic_alloca(systemz_emit_t *emit, anvil_mir_instr_info_t 
     const char *r1 = systemz_temp(emit, 1), *r13 = systemz_gpr(emit, 13), *index = systemz_no_index(emit);
     long long elem_size = (long long)instr.imm;
     unsigned align_mask = emit->desc->stack_alignment - 1;
-    systemz_op(emit, emit->desc->has_64bit_gprs ? "LGR" : "LR", "%s,%s", r1, src);
+    bool wide = emit->desc->has_64bit_gprs;
+    systemz_op(emit, wide ? "LGR" : "LR", "%s,%s", r1, src);
     systemz_emit_scaled_count(emit, 1, elem_size);
-    if (emit->desc->has_64bit_gprs) {
-        systemz_op(emit, "AGHI", "%s,%u", r1, align_mask);
-        systemz_op(emit, "NILL", "%s,%u", r1, UINT16_MAX & ~align_mask);
-        systemz_op(emit, "LG", "%s,%d(%s%s)", dst, area->nab, index, r13);
-        systemz_op(emit, "AGR", "%s,%s", r1, dst);
-        systemz_op(emit, "STG", "%s,%d(%s%s)", r1, area->nab, index, r13);
-        return;
-    }
-    systemz_load_address(emit, r1, align_mask, NULL, r1);
-    systemz_op(emit, "N", "%s,%s", r1, systemz_literal(emit, SYSTEMZ_LITERAL_BITS, 4, (int64_t)(UINT32_MAX & ~align_mask), NULL));
-    systemz_op(emit, "L", "%s,%d(%s%s)", dst, area->nab, index, r13);
-    systemz_op(emit, "AR", "%s,%s", r1, dst);
-    systemz_op(emit, "ST", "%s,%d(%s%s)", r1, area->nab, index, r13);
+    systemz_emit_round_up(emit, r1, align_mask);
+    systemz_op(emit, wide ? "LG" : "L", "%s,%d(%s%s)", dst, area->nab, index, r13);
+    systemz_op(emit, wide ? "AGR" : "AR", "%s,%s", r1, dst);
+    systemz_op(emit, wide ? "STG" : "ST", "%s,%d(%s%s)", r1, area->nab, index, r13);
 }
 
 /* The NAB copied out, or set back. */
@@ -536,7 +532,8 @@ static anvil_value_t *os_build_va_arg(anvil_backend_t *be, anvil_value_t *storag
     .build_va_arg = os_build_va_arg,                                         \
     .build_va_copy = systemz_mvs_build_va_copy,                              \
     .build_va_copy_into = systemz_mvs_build_va_copy_into,                    \
-    .runtime_helpers = &anvil_libgcc_helpers
+    .runtime_helpers = &anvil_libgcc_helpers,                                \
+    .gccmvs_names = true
 
 const systemz_abi_ops_t systemz_mvs_os_31_abi_ops = {
     .name = "MVS OS linkage 31",
