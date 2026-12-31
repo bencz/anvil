@@ -2383,16 +2383,21 @@ void systemz_emit_scaled_count(systemz_emit_t *emit, int reg, long long elem_siz
         systemz_op(emit, "MSG", "%s,%s", name, systemz_literal(emit, SYSTEMZ_LITERAL_INTEGER, 8, (int64_t)(elem_size), NULL));
 }
 
+void systemz_emit_align_down(systemz_emit_t *emit, const char *reg, unsigned align_mask)
+{
+    systemz_op(emit, "NILL", "%s,%u", reg, UINT16_MAX & ~align_mask);
+}
+
 void systemz_emit_round_up(systemz_emit_t *emit, const char *reg, unsigned align_mask)
 {
     if (emit->desc->has_64bit_gprs) {
         /* An add that cannot interrupt where the linkage leaves the
          * fixed-point overflow unmasked. */
-        if (emit->desc->abi_ops->overflow_masked || !systemz_address_fills(emit))
+        if (systemz_overflow_masked(emit) || !systemz_address_fills(emit))
             systemz_op(emit, "AGHI", "%s,%u", reg, align_mask);
         else
             systemz_load_address(emit, reg, (int)align_mask, NULL, reg);
-        systemz_op(emit, "NILL", "%s,%u", reg, UINT16_MAX & ~align_mask);
+        systemz_emit_align_down(emit, reg, align_mask);
         return;
     }
     int bits = systemz_pow2_shift((int64_t)align_mask + 1, false);

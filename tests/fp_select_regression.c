@@ -499,11 +499,11 @@ static void test_other_targets(void)
         anvil_cpu_model_t cpu;
         const char *name, *select_label, *holding;
     } branching[] = {
-        {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, "ppc64le power9", ".Lf_select_done_"},
-        {ANVIL_ARCH_PPC64, ANVIL_CPU_GENERIC, "ppc64", ".Lf_select_done_"},
-        {ANVIL_ARCH_PPC32, ANVIL_CPU_GENERIC, "ppc32", ".Lf_select_done_"},
-        {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z13, "zarch z13", "F#SEL_"},
-        {ANVIL_ARCH_S390, ANVIL_CPU_GENERIC, "s390", "F#SEL_"},
+        {ANVIL_ARCH_PPC64LE, ANVIL_CPU_PPC64_POWER9, "ppc64le power9", ".Lf_select_done_", NULL},
+        {ANVIL_ARCH_PPC64, ANVIL_CPU_GENERIC, "ppc64", ".Lf_select_done_", NULL},
+        {ANVIL_ARCH_PPC32, ANVIL_CPU_GENERIC, "ppc32", ".Lf_select_done_", NULL},
+        {ANVIL_ARCH_ZARCH, ANVIL_CPU_ZARCH_Z13, "zarch z13", "F#SEL_", NULL},
+        {ANVIL_ARCH_S390, ANVIL_CPU_GENERIC, "s390", "F#SEL_", NULL},
         /* Assembler XF: a numbered label, its text beside it. */
         {ANVIL_ARCH_S370, ANVIL_CPU_GENERIC, "s370", "#", "F#SEL_"},
     };

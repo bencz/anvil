@@ -461,7 +461,7 @@ static void elf_emit_prologue(systemz_emit_t *emit)
             systemz_cfi(emit, "def_cfa_offset %d", save_area + emit->frame_size);
     }
     if (emit->realign)
-        systemz_op(emit, "NILL", "%s,%u", sp, (unsigned)(UINT16_MAX & ~(emit->realign - 1)));
+        systemz_emit_align_down(emit, sp, (unsigned)(emit->realign - 1));
     if (emit->frame_reg != SYSTEMZ_ELF_STACK_POINTER) {
         systemz_op(emit, "LGR", "%s,%s", systemz_gpr(emit, emit->frame_reg), sp);
         if (emit->entry_reg < 0)

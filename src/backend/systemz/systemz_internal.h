@@ -775,6 +775,7 @@ void systemz_emit_scaled_count(systemz_emit_t *emit, int reg, long long elem_siz
  * as no base), else AGHI; NILL or a shift pair (no literal) clears the
  * low bits. */
 void systemz_emit_round_up(systemz_emit_t *emit, const char *reg, unsigned align_mask);
+void systemz_emit_align_down(systemz_emit_t *emit, const char *reg, unsigned align_mask);
 bool systemz_mvs_prepare_frame(systemz_emit_t *emit);
 void systemz_mvs_emit_incoming_arg(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index);
 void systemz_mvs_emit_call_stack_arg(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index);

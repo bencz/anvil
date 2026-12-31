@@ -3619,9 +3619,11 @@ limit). What each linkage states and prints:
   (`systemz_mvs_emit_frame_base` through `systemz_emit_round_up`, the one
   round-up of the family: `LA`, which never interrupts, then `NILL` on the
   64-bit form or a shift pair on the 31-bit ones, no literal; `AGHI` adds
-  where the linkage masks the fixed-point overflow), `frame_size` covers the
-  distance, and the save-area chain is stored from R13 in the prologue and
-  from its back pointer after a dynamic allocation (`systemz_mvs_save_area`).
+  where the linkage masks the fixed-point overflow, and in 64-bit registers
+  outside AMODE 64, where `LA` would not write the high half; the rounding
+  down is `systemz_emit_align_down`), `frame_size` covers the distance, and
+  the save-area chain is stored from R13 in the prologue and from its back
+  pointer after a dynamic allocation (`systemz_mvs_save_area`).
 - **MVS and z/OS OS linkage** (`realign_entry_reg` -1): the frame starts at
   the caller's NAB rounded up to the alignment (`systemz_emit_round_up` in
   `os_emit_prologue`), and R13, which bases the whole frame, is set from it,

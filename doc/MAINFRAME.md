@@ -495,7 +495,7 @@ Further open items found during source review:
   ampersand or a UTF-8 character of U+0080 and above (an extended identifier,
   which no EBCDIC code page holds), linked by its HLASM name alone, between
   ANVIL's modules, and printed nowhere else in the source (the characters it
-  keeps skip the bytes of such characters: `fÃ©e` keeps `FE`).
+  keeps skip the bytes of such characters: `f\303\251e` keeps `FE`).
   That is the arena's spelling. The OS linkage's descriptor states that its
   names spell as GCCMVS, PDPCLIB and Metal C (NOLONGNAME) spell them, on
   every form (`gccmvs_names`): `_` as `@` and `$` marking a renamed name
