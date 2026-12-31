@@ -112,17 +112,23 @@ bool systemz_symbol_is_renamed(const char *src)
     return !src || !systemz_plain_name(src, strlen(src));
 }
 
-/* Whether the binder can know `src` by its source spelling: a C'' constant
- * holds characters of the source code page, not quotes or ampersands (which
- * the constant would need doubled), nor the bytes of a UTF-8 character,
- * which no EBCDIC code page spells. */
-static bool systemz_alias_spellable(const char *src)
+/* Whether `src` holds the bytes of a UTF-8 character, which no EBCDIC code
+ * page spells: such a name is printed nowhere in the source. */
+static bool systemz_holds_extended(const char *src)
 {
     for (const unsigned char *c = (const unsigned char *)src; *c; c++) {
-        if (*c == '\'' || *c == '&' || *c >= 0x80)
-            return false;
+        if (*c >= 0x80)
+            return true;
     }
-    return true;
+    return false;
+}
+
+/* Whether the binder can know `src` by its source spelling: a C'' constant
+ * holds characters of the source code page, not quotes or ampersands (which
+ * the constant would need doubled), nor UTF-8 characters. */
+static bool systemz_alias_spellable(const char *src)
+{
+    return !strchr(src, '\'') && !strchr(src, '&') && !systemz_holds_extended(src);
 }
 
 /* `ENTRY`/`EXTRN` for a source symbol; a renamed symbol also gets an ALIAS
@@ -167,14 +173,16 @@ void systemz_hlasm_remark(anvil_strbuf_t *out, size_t start, const char *remark)
     anvil_strbuf_append(out, "\n");
 }
 
-/* Without ALIAS, a renamed symbol's source name is a remark beside it. */
+/* Without ALIAS, a renamed symbol's source name is a remark beside it,
+ * unless it holds UTF-8 characters. */
 void systemz_xf_emit_external(anvil_strbuf_t *out, const char *directive, const char *src, bool gccmvs)
 {
     char name[SYSTEMZ_SHORT_SYMBOL + 1];
     systemz_xf_symbol_name(name, sizeof(name), src, gccmvs);
     size_t start = out->len;
     anvil_strbuf_appendf(out, "         %-5s %s", directive, name);
-    systemz_hlasm_remark(out, start, src && (systemz_symbol_is_renamed(src) || strchr(src, '_')) ? src : NULL);
+    bool remark = src && (systemz_symbol_is_renamed(src) || strchr(src, '_')) && !systemz_holds_extended(src);
+    systemz_hlasm_remark(out, start, remark ? src : NULL);
 }
 
 const char *systemz_section_source(const anvil_module_t *mod, char *buf, size_t len)
