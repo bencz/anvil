@@ -180,7 +180,7 @@ static anvil_error_t arm64_codegen_module(anvil_backend_t *be, anvil_module_t *m
     if (priv->code.failed || priv->data.failed) return ANVIL_ERR_NOMEM;
     
     /* Combine output */
-    return anvil_obj_finish_module(&priv->code, &priv->data, abi->format, output, len);
+    return anvil_obj_finish_module(be->ctx, &priv->code, &priv->data, abi->format, output, len);
 }
 
 static anvil_error_t arm64_codegen_func(anvil_backend_t *be, anvil_func_t *func,

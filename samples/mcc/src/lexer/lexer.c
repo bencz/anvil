@@ -44,6 +44,7 @@ void mcc_lexer_init_string(mcc_lexer_t *lex, const char *source, const char *fil
     lex->stray_constant = NULL;
     lex->quiet = false;
     lex->quiet_error = false;
+    lex->pinned = NULL;
     lex->quoted_until = 0;
     lex->quoted_by = NULL;
     lex->pending = NULL;

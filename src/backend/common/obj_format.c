@@ -141,7 +141,7 @@ void anvil_obj_emit_module_end(anvil_strbuf_t *out, const anvil_obj_format_t *fo
         anvil_strbuf_append(out, format->module_end);
 }
 
-anvil_error_t anvil_obj_finish_module(anvil_strbuf_t *code, anvil_strbuf_t *data, const anvil_obj_format_t *format,
+anvil_error_t anvil_obj_finish_module(anvil_ctx_t *ctx, anvil_strbuf_t *code, anvil_strbuf_t *data, const anvil_obj_format_t *format,
                                       char **output, size_t *len)
 {
     size_t data_len = 0;
@@ -154,17 +154,18 @@ anvil_error_t anvil_obj_finish_module(anvil_strbuf_t *code, anvil_strbuf_t *data
     anvil_strbuf_append(code, data_str);
     free(data_str);
     anvil_obj_emit_module_end(code, format);
-    return anvil_obj_finish_text(code, format, false, output, len);
+    return anvil_obj_finish_text(ctx, NULL, code, format, false, output, len);
 }
 
-anvil_error_t anvil_obj_finish_text(anvil_strbuf_t *code, const anvil_obj_format_t *format, bool parenthesize_operands, char **output, size_t *len)
+anvil_error_t anvil_obj_finish_text(anvil_ctx_t *ctx, const anvil_mir_func_t *mir, anvil_strbuf_t *code, const anvil_obj_format_t *format,
+                                    bool parenthesize_operands, char **output, size_t *len)
 {
     if (code->failed) {
         anvil_strbuf_destroy(code);
         return ANVIL_ERR_NOMEM;
     }
     *output = anvil_strbuf_detach(code, len);
-    if (*output && !anvil_obj_quote_extended_names(format, parenthesize_operands, output, len)) {
+    if (*output && !anvil_obj_quote_extended_names(ctx, mir, format, parenthesize_operands, output, len)) {
         free(*output);
         *output = NULL;
     }
@@ -182,18 +183,19 @@ static bool obj_name_byte(const anvil_obj_format_t *format, unsigned char c, boo
     return c && format && format->symbol_chars && strchr(format->symbol_chars, c);
 }
 
-bool anvil_obj_quote_extended_names(const anvil_obj_format_t *format, bool parenthesize_operands, char **text, size_t *len)
+static void obj_put(char *out, size_t *at, unsigned char c)
 {
-    const unsigned char *in = (const unsigned char *)*text;
-    size_t length = len ? *len : strlen(*text);
-    size_t first_extended = 0;
-    while (first_extended < length && in[first_extended] < 0x80)
-        first_extended++;
-    if (first_extended == length)
-        return true;
+    if (out)
+        out[*at] = (char)c;
+    (*at)++;
+}
 
-    anvil_strbuf_t out;
-    anvil_strbuf_init(&out);
+/* `in` (`length` bytes) with its names spelled as
+ * anvil_obj_quote_extended_names says: written to `out` unless it is NULL,
+ * its length returned either way. */
+static size_t obj_quote_names(const anvil_obj_format_t *format, bool parenthesize_operands, const unsigned char *in, size_t length, char *out)
+{
+    size_t written = 0;
     bool quoted = false;
     bool line_start = true;
     bool directive = false;
@@ -206,14 +208,14 @@ bool anvil_obj_quote_extended_names(const anvil_obj_format_t *format, bool paren
         if (quoted) {
             size_t run = c == '\\' && i + 1 < length ? 2 : 1;
             for (size_t k = 0; k < run; k++)
-                anvil_strbuf_append_char(&out, (char)in[i + k]);
+                obj_put(out, &written, in[i + k]);
             quoted = !(c == '"' || c == '\n');
             line_start = c == '\n';
             i += run;
             continue;
         }
         if (!obj_name_byte(format, c, true)) {
-            anvil_strbuf_append_char(&out, (char)c);
+            obj_put(out, &written, c);
             quoted = c == '"';
             line_start |= c == '\n';
             i++;
@@ -227,25 +229,37 @@ bool anvil_obj_quote_extended_names(const anvil_obj_format_t *format, bool paren
         }
         bool parenthesized = extended && parenthesize_operands && !directive && (end == length || in[end] != ':');
         if (parenthesized)
-            anvil_strbuf_append_char(&out, '(');
+            obj_put(out, &written, '(');
         if (extended)
-            anvil_strbuf_append_char(&out, '"');
+            obj_put(out, &written, '"');
         for (size_t k = i; k < end; k++)
-            anvil_strbuf_append_char(&out, (char)in[k]);
+            obj_put(out, &written, in[k]);
         if (extended)
-            anvil_strbuf_append_char(&out, '"');
+            obj_put(out, &written, '"');
         if (parenthesized)
-            anvil_strbuf_append_char(&out, ')');
+            obj_put(out, &written, ')');
         i = end;
     }
-    if (out.failed) {
-        anvil_strbuf_destroy(&out);
-        return false;
-    }
-    size_t quoted_length = 0;
-    char *result = anvil_strbuf_detach(&out, &quoted_length);
+    return written;
+}
+
+bool anvil_obj_quote_extended_names(anvil_ctx_t *ctx, const anvil_mir_func_t *mir, const anvil_obj_format_t *format, bool parenthesize_operands,
+                                    char **text, size_t *len)
+{
+    const unsigned char *in = (const unsigned char *)*text;
+    size_t length = len ? *len : strlen(*text);
+    size_t first_extended = 0;
+    while (first_extended < length && in[first_extended] < 0x80)
+        first_extended++;
+    if (first_extended == length)
+        return true;
+
+    size_t quoted_length = obj_quote_names(format, parenthesize_operands, in, length, NULL);
+    char *result = mir ? anvil_mir_calloc(mir, quoted_length + 1, 1) : anvil_ctx_malloc(ctx, quoted_length + 1);
     if (!result)
         return false;
+    obj_quote_names(format, parenthesize_operands, in, length, result);
+    result[quoted_length] = '\0';
     free(*text);
     *text = result;
     if (len)

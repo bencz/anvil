@@ -166,7 +166,12 @@ mcc_token_t *lex_string_literal(mcc_lexer_t *lex)
 
     lex_advance(lex); /* Skip opening quote */
 
-    char buf[LEX_MAX_STRING_LEN];
+    /* The value grows past the first buffer into the arena, where it stays:
+     * a literal, a stringized macro argument's among them, has no length
+     * limit. */
+    char first[LEX_STRING_BUFFER_LEN];
+    char *buf = first;
+    size_t capacity = sizeof first;
     size_t len = 0;
 
     while (lex->current && lex->current != '"' && lex->current != '\n') {
@@ -189,7 +194,15 @@ mcc_token_t *lex_string_literal(mcc_lexer_t *lex)
         } else {
             bytes[0] = (char)lex_advance(lex);
         }
-        if (len + count < LEX_MAX_STRING_LEN) {
+        if (len + count >= capacity) {
+            char *larger = mcc_alloc(lex->ctx, capacity * 2);
+            if (larger) {
+                memcpy(larger, buf, len);
+                buf = larger;
+                capacity *= 2;
+            }
+        }
+        if (len + count < capacity) {
             memcpy(buf + len, bytes, count);
             len += count;
         }
@@ -204,9 +217,12 @@ mcc_token_t *lex_string_literal(mcc_lexer_t *lex)
 
     mcc_token_t *tok = lex_make_token(lex, TOK_STRING_LIT);
     tok->location.column = start_col;
-    char *value = mcc_alloc(lex->ctx, len + 1);
-    if (value)
-        memcpy(value, buf, len + 1);
+    char *value = buf;
+    if (buf == first) {
+        value = mcc_alloc(lex->ctx, len + 1);
+        if (value)
+            memcpy(value, buf, len + 1);
+    }
     tok->literal.string_val.value = value;
     tok->literal.string_val.length = len;
     tok->text = tok->literal.string_val.value;

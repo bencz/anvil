@@ -83,8 +83,9 @@ static void test_identifier_rules(void)
     check(lex_unicode_ident_char(LEX_IDENT_C11, 0x1F600, true) && !lex_unicode_ident_char(LEX_IDENT_XID, 0x1F600, false) &&
               !lex_unicode_ident_char(LEX_IDENT_C99, 0x1F600, false),
           "U+1F600 is an identifier character of C11 alone");
-    check(!lex_unicode_ident_char(LEX_IDENT_XID, 0x200D, false) && !lex_unicode_ident_char(LEX_IDENT_XID, 0x200C, false),
-          "C23 D.1.1: no format character (ZWJ and ZWNJ are XID_Continue since Unicode 15.1)");
+    check(lex_unicode_ident_char(LEX_IDENT_XID, 0x200D, false) && lex_unicode_ident_char(LEX_IDENT_XID, 0x200C, false) &&
+              !lex_unicode_ident_char(LEX_IDENT_XID, 0x200D, true),
+          "C23 6.4.2.1p3: ZWJ and ZWNJ continue an identifier (XID_Continue since Unicode 15.1)");
     check(lex_unicode_ident_char(LEX_IDENT_XID, 0xB7, false) && !lex_unicode_ident_char(LEX_IDENT_XID, 0xB7, true),
           "C23: U+00B7 continues an identifier but does not start one");
     check(!lex_unicode_ident_char(LEX_IDENT_XID, 0x037E, false), "C23: U+037E is no identifier character");

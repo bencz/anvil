@@ -272,6 +272,22 @@ static int find_param_index(mcc_macro_t *macro, const char *name)
     return -1;
 }
 
+mcc_token_t *pp_lex_one_token(mcc_preprocessor_t *pp, const char *text, mcc_location_t at, bool quiet, bool *single)
+{
+    mcc_lexer_t *lex = mcc_lexer_create(pp->ctx);
+    if (!lex)
+        return NULL;
+    mcc_lexer_init_string(lex, text, at.filename);
+    lex->line = at.line;
+    lex->column = at.column;
+    lex->quiet = quiet;
+    lex->pinned = &at;
+    mcc_token_t *result = mcc_lexer_next(lex);
+    *single = result->type != TOK_EOF && mcc_lexer_next(lex)->type == TOK_EOF && !lex->quiet_error;
+    result->next = NULL;
+    return result;
+}
+
 /* Perform token pasting */
 static mcc_token_t *paste_tokens(mcc_preprocessor_t *pp, mcc_token_t *left, mcc_token_t *right)
 {
@@ -292,19 +308,12 @@ static mcc_token_t *paste_tokens(mcc_preprocessor_t *pp, mcc_token_t *left, mcc_
      * token's carried error is made again).  An error the text makes
      * (a universal character name the paste forms that no identifier
      * takes) means no valid token. */
-    mcc_lexer_t *lex = mcc_lexer_create(pp->ctx);
-    if (!lex) return NULL;
-    mcc_lexer_init_string(lex, pasted, left->location.filename);
-    lex->line = left->location.line;
-    lex->column = left->location.column;
-    lex->quiet = true;
-    mcc_token_t *result = mcc_lexer_next(lex);
-    if (result->type == TOK_EOF || mcc_lexer_next(lex)->type != TOK_EOF || lex->quiet_error)
-        mcc_error_at(pp->ctx, left->location, "pasting \"%s\" and \"%s\" does not give a valid preprocessing token", left_text, right_text);
-    result = mcc_token_copy(pp->ctx, result);
+    bool single = false;
+    mcc_token_t *result = pp_lex_one_token(pp, pasted, left->location, true, &single);
     if (!result) return NULL;
+    if (!single)
+        mcc_error_at(pp->ctx, left->location, "pasting \"%s\" and \"%s\" does not give a valid preprocessing token", left_text, right_text);
     result->has_space = left->has_space;
-    result->next = NULL;
     
     return result;
 }

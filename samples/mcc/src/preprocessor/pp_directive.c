@@ -319,9 +319,19 @@ mcc_token_t *pp_read_line(mcc_preprocessor_t *pp)
     return head;
 }
 
+/* The digits of MCC_LEXER_LINE_MAX: a longer digit sequence is past it,
+ * and may be past strtoull's range. */
+static size_t pp_line_max_digits(void)
+{
+    size_t digits = 0;
+    for (unsigned long long value = MCC_LEXER_LINE_MAX; value != 0; value /= 10)
+        digits++;
+    return digits;
+}
+
 /* `#line N` and `#line N "name"`: the line after the directive is line N
  * (C11 6.10.4p3), N a digit sequence read in decimal from 1 to
- * 2147483647; other operands are macro-replaced first (6.10.4p5). */
+ * MCC_LEXER_LINE_MAX; other operands are macro-replaced first (6.10.4p5). */
 static void pp_process_line(mcc_preprocessor_t *pp)
 {
     int errors = mcc_reported_error_count(pp->ctx);
@@ -341,7 +351,7 @@ static void pp_process_line(mcc_preprocessor_t *pp)
     while (digits[0] == '0' && digits[1] != '\0')
         digits++;
     size_t count = strlen(digits);
-    unsigned long long line = count && count <= 10 && strspn(digits, "0123456789") == count ? strtoull(digits, NULL, 10) : 0;
+    unsigned long long line = count && count <= pp_line_max_digits() && strspn(digits, "0123456789") == count ? strtoull(digits, NULL, 10) : 0;
     if (line == 0 || line > MCC_LEXER_LINE_MAX) {
         /* At the operand as written: a macro's replacement has its definition's place. */
         if (tok)

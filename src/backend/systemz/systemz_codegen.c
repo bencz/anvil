@@ -145,7 +145,7 @@ anvil_error_t anvil_mainframe_codegen_module(anvil_backend_t *be, anvil_module_t
     }
     /* A GNU syntax quotes extended names; HLASM renames them (systemz_symbol_name). */
     if (desc->asm_ops->format)
-        return anvil_obj_finish_text(&out, desc->asm_ops->format, false, output, len);
+        return anvil_obj_finish_text(be->ctx, NULL, &out, desc->asm_ops->format, false, output, len);
     *output = anvil_strbuf_detach(&out, len);
     return *output ? ANVIL_OK : ANVIL_ERR_NOMEM;
 }

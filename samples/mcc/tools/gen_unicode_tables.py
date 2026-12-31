@@ -14,8 +14,7 @@ Inputs, all of one Unicode version:
 Tables:
   identifier characters: C99 Annex D and its digits (not initial, C99
     6.4.2.1p3), C11 Annex D.1 and D.2 (transcribed below from ISO/IEC 9899),
-    XID_Start and XID_Continue without the format characters (C23 6.4.2.1,
-    D.1.1);
+    XID_Start and XID_Continue (C23 6.4.2.1p3);
   normalization: NFC_QC No and Maybe, the canonical combining classes, and
     the primary composites with their canonical pairs (C23 6.4.2.1p3: an
     identifier is in Normalization Form C);
@@ -262,10 +261,13 @@ def main():
 
     names, categories, combining, decompositions = read_unicode_data(ucd + "/UnicodeData.txt")
     derived = ucd + "/DerivedCoreProperties.txt"
-    # C23 D.1.1: no format characters (ZERO WIDTH JOINER and NON-JOINER are
-    # XID_Continue since Unicode 15.1).
-    xid_start = {p for p in property_set(derived, "XID_Start") if p >= 0x80 and categories.get(p) != "Cf"}
-    xid_continue = {p for p in property_set(derived, "XID_Continue") if p >= 0x80 and categories.get(p) != "Cf"}
+    # C23 6.4.2.1p3 takes the properties of the latest UCD (an undated
+    # reference, C23 clause 2), where ZERO WIDTH JOINER and NON-JOINER are
+    # XID_Continue since Unicode 15.1; the informative D.2.2 says C allows
+    # no format characters, which 6.4.2.1p3 does not say. The lexer warns
+    # of them as invisible (the homoglyph table).
+    xid_start = {p for p in property_set(derived, "XID_Start") if p >= 0x80}
+    xid_continue = {p for p in property_set(derived, "XID_Continue") if p >= 0x80}
     ignorable = property_set(derived, "Default_Ignorable_Code_Point")
     normalization = ucd + "/DerivedNormalizationProps.txt"
     nfc_no = property_set(normalization, "NFC_QC", "N")

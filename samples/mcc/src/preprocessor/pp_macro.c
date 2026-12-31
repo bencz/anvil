@@ -50,68 +50,66 @@ static const char *stringify_get_token_text(mcc_token_t *t)
     return mcc_token_type_name(t->type);
 }
 
-/* What a token's spelling denotes in the string a # makes of it: a
- * literal's spelling, any other token's text, where a universal character
- * name is the character it names (as the string literal "\u00e1" denotes
- * U+00E1).  A redefinition compares the replacement lists by it (C11
- * 6.10.3p2: a literal's encoding prefix counts). */
-static const char *stringify_get_token_value(mcc_token_t *t)
+/* A token's spelling as a redefinition compares it (C11 6.10.3p2): a
+ * literal's spelling, its encoding prefix included, and any other token's
+ * text, where a universal character name is the character it names. */
+static const char *redefinition_token_spelling(mcc_token_t *t)
 {
     bool literal = t->type == TOK_STRING_LIT || t->type == TOK_CHAR_LIT;
     return !literal && t->text ? t->text : stringify_get_token_text(t);
 }
 
-/* Stringify a token list (for # operator) */
+/* Stringify a token list (for # operator): the literal spells each token,
+ * with \ before each " and \ of a string or character literal, and its
+ * value is that spelling read as a string literal by the lexer (C11
+ * 6.10.3.2p2), so the argument \n denotes a new line as "\n" does; white
+ * space between two tokens, a line break included, is one space. */
 mcc_token_t *pp_stringify_tokens(mcc_preprocessor_t *pp, mcc_token_t *tokens)
 {
-    /* Calculate required buffer size */
     size_t len = 2; /* For quotes */
     for (mcc_token_t *t = tokens; t; t = t->next) {
-        if (t != tokens && t->has_space) len++; /* Space between tokens */
+        if (t != tokens && (t->has_space || t->at_bol)) len++; /* Space between tokens */
         const char *text = stringify_get_token_text(t);
-        size_t value_len = strlen(stringify_get_token_value(t));
-        size_t spelled_len = strlen(text);
+        len += strlen(text);
         if (t->type == TOK_STRING_LIT || t->type == TOK_CHAR_LIT) {
-            /* Need to escape quotes and backslashes in the content */
             for (const char *p = text; *p; p++) {
-                if (*p == '"' || *p == '\\') spelled_len++;
+                if (*p == '"' || *p == '\\') len++;
             }
         }
-        len += spelled_len > value_len ? spelled_len : value_len;
     }
     len++; /* Null terminator */
 
-    /* `buf` is the literal as written (quoted, with \ before each " and \
-     * of a string or character literal); `value` is what it denotes
-     * (stringify_get_token_value). */
     char *buf = mcc_alloc(pp->ctx, len);
-    char *value = mcc_alloc(pp->ctx, len);
-    if (!buf || !value) return NULL;
-    char *p = buf, *v = value;
+    if (!buf) return NULL;
+    char *p = buf;
     *p++ = '"';
-
     for (mcc_token_t *t = tokens; t; t = t->next) {
-        if (t != tokens && t->has_space) *p++ = *v++ = ' ';
+        if (t != tokens && (t->has_space || t->at_bol)) *p++ = ' ';
         bool literal = t->type == TOK_STRING_LIT || t->type == TOK_CHAR_LIT;
         for (const char *s = stringify_get_token_text(t); *s; s++) {
             if (literal && (*s == '"' || *s == '\\')) *p++ = '\\';
             *p++ = *s;
         }
-        for (const char *s = stringify_get_token_value(t); *s; s++)
-            *v++ = *s;
+    }
+    mcc_location_t at = tokens ? tokens->location : (mcc_location_t){NULL, 1, 1};
+    /* A final backslash would escape the closing quote: it is dropped, as
+     * clang does (the behavior is undefined, C11 6.10.3.2p2). */
+    const char *run = p;
+    while (run > buf + 1 && run[-1] == '\\')
+        run--;
+    if ((p - run) % 2 != 0) {
+        p--;
+        mcc_warning_at(pp->ctx, at, "invalid string literal, ignoring final '\\'");
     }
     *p++ = '"';
     *p = '\0';
-    *v = '\0';
 
-    mcc_token_t *result = mcc_token_create(pp->ctx);
+    bool single = false;
+    mcc_token_t *result = pp_lex_one_token(pp, buf, at, false, &single);
     if (!result) return NULL;
-    result->type = TOK_STRING_LIT;
-    result->text = value;
-    result->text_len = (size_t)(v - value);
-    result->raw_text = buf; /* Full string with quotes */
-    result->literal.string_val.value = value;
-    result->literal.string_val.length = (size_t)(v - value);
+    if (!single || result->type != TOK_STRING_LIT)
+        mcc_error_at(pp->ctx, at, "stringizing gives %s, which is not one string literal", buf);
+    result->at_bol = false;
     return result;
 }
 
@@ -206,7 +204,7 @@ void pp_process_define(mcc_preprocessor_t *pp)
      * "identical" (same parameters, body tokens by spelling and white space
      * between them, C11 6.10.3p1 and p2) or it's a warning; an identifier
      * compares by its name, a universal character name as the character it
-     * names (stringify_get_token_value).
+     * names (redefinition_token_spelling).
      * Repeating an identical #define across headers is extremely common
      * (include guards etc.) so we stay quiet in that case. */
     mcc_macro_t *existing = pp_lookup_macro(pp, name);
@@ -233,8 +231,8 @@ void pp_process_define(mcc_preprocessor_t *pp)
             mcc_token_t *a = existing->body;
             mcc_token_t *b = macro->body;
             while (a && b) {
-                const char *ta = stringify_get_token_value(a);
-                const char *tb = stringify_get_token_value(b);
+                const char *ta = redefinition_token_spelling(a);
+                const char *tb = redefinition_token_spelling(b);
                 /* White space between the tokens counts too, its amount not. */
                 bool spacing = a == existing->body || a->has_space == b->has_space;
                 if (!ta || !tb || strcmp(ta, tb) != 0 || !spacing) {

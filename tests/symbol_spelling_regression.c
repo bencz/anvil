@@ -342,7 +342,10 @@ static void test_win32_decorations(void)
     }
 }
 
-/* A printer's text whose buffer ran out of memory is no text. */
+/* A printer's text whose buffer ran out of memory is no text, and so is
+ * one whose quoted copy cannot be allocated, through the context's
+ * countdown (a module's text) or the MachineIR function's (a public MIR
+ * printer's); a text of ASCII names is not copied. */
 static void test_finish_failure(void)
 {
     anvil_strbuf_t code;
@@ -351,8 +354,73 @@ static void test_finish_failure(void)
     code.failed = true;
     char *text = NULL;
     size_t length = 1;
-    CHECK(anvil_obj_finish_text(&code, &anvil_obj_format_elf, false, &text, &length) == ANVIL_ERR_NOMEM && !text,
+    CHECK(anvil_obj_finish_text(NULL, NULL, &code, &anvil_obj_format_elf, false, &text, &length) == ANVIL_ERR_NOMEM && !text,
           "a failed printer buffer finishes as out of memory, with no text");
+
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64, NULL);
+    anvil_mir_func_t *mir = anvil_mir_func_create("f");
+    CHECK(ctx && mir, "a context and a MachineIR function");
+    if (!ctx || !mir) {
+        anvil_mir_func_destroy(mir);
+        anvil_ctx_destroy(ctx);
+        return;
+    }
+    for (int through_mir = 0; through_mir < 2; through_mir++) {
+        anvil_strbuf_init(&code);
+        anvil_strbuf_append(&code, "\tcall f\xC3\xA9\n");
+        if (through_mir)
+            anvil_mir_test_fail_alloc_after(mir, 0);
+        else
+            anvil_test_fail_alloc_after(ctx, 0);
+        text = NULL;
+        anvil_error_t status = anvil_obj_finish_text(through_mir ? NULL : ctx, through_mir ? mir : NULL, &code, &anvil_obj_format_elf, false, &text, &length);
+        CHECK(status == ANVIL_ERR_NOMEM && !text, through_mir ? "a quoted copy the MachineIR function cannot allocate is no text"
+                                                              : "a quoted copy the context cannot allocate is no text");
+        free(text);
+
+        char *ascii = malloc(sizeof("\tcall f\n"));
+        if (ascii)
+            memcpy(ascii, "\tcall f\n", sizeof("\tcall f\n"));
+        CHECK(ascii && anvil_obj_quote_extended_names(through_mir ? NULL : ctx, through_mir ? mir : NULL, &anvil_obj_format_elf, false, &ascii, NULL) &&
+                  strcmp(ascii, "\tcall f\n") == 0,
+              "a text of ASCII names needs no allocation");
+        free(ascii);
+        anvil_mir_test_disable_alloc_fail(mir);
+        anvil_test_disable_alloc_fail(ctx);
+    }
+    anvil_mir_func_destroy(mir);
+    anvil_ctx_destroy(ctx);
+}
+
+/* An allocation failing anywhere in a module's code generation, the quoted
+ * copy of its text among them (the last one), fails it with no text;
+ * once every allocation succeeds the text is quoted. */
+static void test_allocation_failure(const target_t *target)
+{
+    bool completed = false;
+    size_t allowance = 0;
+    for (; !completed && allowance < 100000; allowance++) {
+        anvil_ctx_t *ctx = target_ctx(target);
+        if (!ctx)
+            return;
+        anvil_func_t *function = NULL;
+        anvil_module_t *module = build_module(ctx, &function);
+        char *assembly = NULL;
+        size_t length = 0;
+        anvil_test_fail_alloc_after(ctx, allowance);
+        anvil_error_t status = anvil_module_codegen(module, &assembly, &length);
+        anvil_test_disable_alloc_fail(ctx);
+        completed = status == ANVIL_OK;
+        char message[160];
+        snprintf(message, sizeof(message), "%s: after %zu allocations the module fails with no text, or is quoted", target->name, allowance);
+        CHECK(completed ? assembly && extended_bytes_quoted(assembly) : !assembly, message);
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+    char message[160];
+    snprintf(message, sizeof(message), "%s: code generation completes once allocations succeed", target->name);
+    CHECK(completed && allowance > 1, message);
 }
 
 /* The spelling rule on text of every shape a printer writes. */
@@ -383,7 +451,7 @@ static void test_quoting(void)
             memcpy(text, cases[i].in, length + 1);
         char message[96];
         snprintf(message, sizeof(message), "quoting case %zu", i);
-        bool done = text && anvil_obj_quote_extended_names(cases[i].format, cases[i].parenthesize, &text, &length);
+        bool done = text && anvil_obj_quote_extended_names(NULL, NULL, cases[i].format, cases[i].parenthesize, &text, &length);
         CHECK(done && strcmp(text, cases[i].out) == 0 && length == strlen(cases[i].out), message);
         if (done && strcmp(text, cases[i].out) != 0)
             fprintf(stderr, "got:\n%s\nwant:\n%s\n", text, cases[i].out);
@@ -415,8 +483,11 @@ int main(void)
     test_quoting();
     test_finish_failure();
     test_win32_decorations();
-    for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++)
+    for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
         test_target(&targets[i]);
+        if (!targets[i].hlasm)
+            test_allocation_failure(&targets[i]);
+    }
     if (failures) {
         fprintf(stderr, "%d symbol spelling regression check(s) failed\n", failures);
         return 1;

@@ -91,12 +91,15 @@ void anvil_obj_emit_cstring_section(anvil_strbuf_t *out, const anvil_obj_format_
 void anvil_obj_emit_module_end(anvil_strbuf_t *out, const anvil_obj_format_t *format);
 
 /* Code, then data, then the trailer, as one module; consumes both buffers.
- * The names are spelled as anvil_obj_quote_extended_names says. */
-anvil_error_t anvil_obj_finish_module(anvil_strbuf_t *code, anvil_strbuf_t *data, const anvil_obj_format_t *format,
+ * The names are spelled as anvil_obj_quote_extended_names says, its text
+ * allocated through `ctx`. */
+anvil_error_t anvil_obj_finish_module(anvil_ctx_t *ctx, anvil_strbuf_t *code, anvil_strbuf_t *data, const anvil_obj_format_t *format,
                                       char **output, size_t *len);
 /* A printer's finished text (a module or one function's): `code`, consumed,
- * with its names spelled as anvil_obj_quote_extended_names says. */
-anvil_error_t anvil_obj_finish_text(anvil_strbuf_t *code, const anvil_obj_format_t *format, bool parenthesize_operands, char **output, size_t *len);
+ * with its names spelled as anvil_obj_quote_extended_names says (`ctx` and
+ * `mir` as there). */
+anvil_error_t anvil_obj_finish_text(anvil_ctx_t *ctx, const anvil_mir_func_t *mir, anvil_strbuf_t *code, const anvil_obj_format_t *format,
+                                    bool parenthesize_operands, char **output, size_t *len);
 
 /* A symbol name may hold bytes of U+0080 and above (a front end's UTF-8,
  * anvil_symbol_name_check); GNU as and LLVM's assemblers read a name of
@@ -109,11 +112,15 @@ anvil_error_t anvil_obj_finish_text(anvil_strbuf_t *code, const anvil_obj_format
  * stand (definitions, operands, directives, debug data).  Text in double
  * quotes stays as it is (a run never takes a leading '$', an immediate's
  * mark), so the text of a function, which its MIR printer finishes, passes
- * again unchanged within its module's.  `parenthesize_operands`: a quoted name in an instruction's
- * operand (not on a directive's line, which starts with '.', nor a label
- * definition, followed by ':') also goes in parentheses, for an assembler
- * that reads a quoted operand only so.  False, leaving `*text` as it was,
- * when out of memory. */
-bool anvil_obj_quote_extended_names(const anvil_obj_format_t *format, bool parenthesize_operands, char **text, size_t *len);
+ * again unchanged within its module's.  `parenthesize_operands`: a quoted
+ * name in an instruction's operand (not on a directive's line, which starts
+ * with '.', nor a label definition, followed by ':') also goes in
+ * parentheses, for an assembler that reads a quoted operand only so.  The
+ * quoted text is allocated through `mir` (anvil_mir_calloc: a public MIR
+ * printer's text), or without it through `ctx` (anvil_ctx_malloc, NULL:
+ * none), so an injected failure reaches it.  False, leaving `*text` as it
+ * was, when out of memory. */
+bool anvil_obj_quote_extended_names(anvil_ctx_t *ctx, const anvil_mir_func_t *mir, const anvil_obj_format_t *format, bool parenthesize_operands,
+                                    char **text, size_t *len);
 
 #endif

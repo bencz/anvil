@@ -1097,13 +1097,13 @@ function/symbol identity is returned. Duplicate definitions are rejected.
 
 Function and global names (definitions and declarations) are assembler
 symbols: `[A-Za-z_][A-Za-z0-9_.$]*`, where well-formed UTF-8 characters of
-U+0080 and above may also stand anywhere (a language's extended
-identifiers, which the GNU syntax printers quote and HLASM renames:
-BACKENDS.md, "Symbol spelling"); the constructors return NULL with
-`ANVIL_ERR_INVALID_ARG` for any other name, ill-formed UTF-8 included. A
-front end whose names hold other characters maps them itself. Block names may hold any character: the
-printers' labels replace the others and add the block's index, so every
-label is unique.
+U+0080 and above may also stand anywhere (a language's extended identifiers,
+which the GNU syntax printers quote and HLASM renames: BACKENDS.md, "Symbol
+spelling"); the constructors return NULL with `ANVIL_ERR_INVALID_ARG` for any
+other name, ill-formed UTF-8 included. A front end whose names hold other
+characters maps them itself. Block names may hold any character: the
+printers' labels replace the others and add the block's index, so every label
+is unique.
 
 **Parameters:**
 - `mod`: Parent module

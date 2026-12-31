@@ -37,6 +37,11 @@ void pp_process_define(mcc_preprocessor_t *pp);
 
 /* Stringify a token list (for # operator) */
 mcc_token_t *pp_stringify_tokens(mcc_preprocessor_t *pp, mcc_token_t *tokens);
+/* The first token of `text`, lexed again by the paste and stringizing
+ * operators as if it stood at `at` (no next token; NULL when out of
+ * memory); `*single`: it is the text's only token and has no error.
+ * `quiet`: no diagnostic, else each one at `at`. */
+mcc_token_t *pp_lex_one_token(mcc_preprocessor_t *pp, const char *text, mcc_location_t at, bool quiet, bool *single);
 
 /* Append `tok` to a singly-linked token list tracked by {head, tail}. */
 static inline void pp_token_list_append(mcc_token_t **head, mcc_token_t **tail,

@@ -54,6 +54,11 @@ struct mcc_lexer {
     /* An error the lexer did not report because it was quiet. */
     bool quiet_error;
 
+    /* Where every diagnostic goes when set (a text the preprocessor lexes
+     * again, as a stringized argument's literal, whose characters have no
+     * place of their own); NULL: at its character. */
+    const mcc_location_t *pinned;
+
     /* Where the token being scanned starts. */
     size_t token_pos;
 

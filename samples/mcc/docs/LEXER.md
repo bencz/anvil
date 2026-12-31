@@ -553,7 +553,12 @@ character.
 | C89, C90, gnu89 | none | |
 | C99, gnu99 | C99 Annex D | the Annex D digits (C99 6.4.2.1p3) |
 | C11, C17, gnu11 | C11 Annex D.1 | Annex D.2 (combining marks) |
-| C23 | XID_Continue, without the format characters (C23 D.1.1; ZWJ and ZWNJ are XID_Continue since Unicode 15.1) | everything that is not XID_Start |
+| C23 | XID_Continue (C23 6.4.2.1p3), ZWJ and ZWNJ included, with a warning | everything that is not XID_Start |
+
+C23 takes the XID_Continue property of the latest Unicode Character Database (an undated normative reference, C23
+clause 2), where U+200C ZERO WIDTH NON-JOINER and U+200D ZERO WIDTH JOINER are XID_Continue since Unicode 15.1; the
+informative D.2.2 says C allows no format characters, which 6.4.2.1p3 does not say. MCC takes them, as gcc and clang do,
+and warns of a raw one as invisible (`identifier contains U+200D ZERO WIDTH JOINER`, as clang's `-Wunicode-zero-width`).
 
 MCC takes no `$` in identifiers, raw or as a universal character name. A backslash and `u` or `U` start a universal
 character name when a hexadecimal digit follows (`\users` is a stray backslash, then `users`). A universal character
@@ -578,6 +583,9 @@ Identifiers reach the preprocessor, the symbol tables, the debug information and
 so, stringizing and pasting work as with ASCII names, and ANVIL quotes such symbol names for the assembler
 (doc/BACKENDS.md, "Symbol spelling"; HLASM renames them). Stringizing keeps the spelling (C11 6.10.3.2p2):
 `#x` of `\u00e1gua` is the literal `"\u00e1gua"`, whose value is the UTF-8 `\u00e1gua` as clang and gcc give it.
+The literal's value is its spelling read as a string literal (`lex_string_literal`, which has no length limit), so a
+stray backslash in the argument starts an escape sequence there as it does in `-E`'s output (PREPROCESSOR.md,
+"Stringification Rules").
 
 ### Homoglyph diagnostics
 

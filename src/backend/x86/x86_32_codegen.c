@@ -169,7 +169,7 @@ anvil_error_t x86_codegen_module(anvil_backend_t *be, anvil_module_t *mod, char 
     if (priv->code.failed || priv->data.failed)
         return ANVIL_ERR_NOMEM;
 
-    return anvil_obj_finish_module(&priv->code, &priv->data, plat ? plat->format : NULL, output, len);
+    return anvil_obj_finish_module(be->ctx, &priv->code, &priv->data, plat ? plat->format : NULL, output, len);
 }
 
 anvil_error_t x86_codegen_func(anvil_backend_t *be, anvil_func_t *func, char **output, size_t *len)

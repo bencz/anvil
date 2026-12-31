@@ -756,10 +756,16 @@ DEBUG_VAR(count);  /* printf("count" " = %d\n", count); */
 1. Leading and trailing whitespace is removed
 2. Internal whitespace is preserved as single spaces
 3. String literals and character constants are escaped
-4. The result is always a valid string literal
-5. Each token keeps its spelling: an identifier written with a universal
-   character name gives `"\u00e1gua"` (whose value is the UTF-8 characters),
-   a stray character (`TOK_OTHER`) its bytes, with no error
+4. Each token keeps its spelling: an identifier written with a universal
+   character name gives `"\u00e1gua"`, a stray character (`TOK_OTHER`) its
+   bytes, with no error
+5. The literal's value is its spelling read by the lexer's string literal
+   rule, as `-E` output is read: `#x` of `\n` is `"\n"`, a new line, of
+   `a\x41` `"aA"`, of `\u00e1gua` the UTF-8 characters; its escapes warn
+   as a literal's do (`\q`), at the argument's first token
+6. A final backslash would escape the closing quote (undefined, C11
+   6.10.3.2p2): it is dropped with a warning, as clang does (`#x` of `\`
+   is `""`; gcc counts the backslash tokens apart, keeping `\ \`)
 
 ## Variadic Macros (C99+)
 

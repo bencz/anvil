@@ -263,6 +263,15 @@ CASES = [
     ("splice_in_identifier", "c11", utf8("int j\\\n\u00e1 = 1;\nint *p = &j\u00e1;\n"), True, [], {}),
     ("backslash_before_extended", "c11", utf8("const char *s = \"\\\u00e9\";\n"), True,
      ["1:18: warning: Unknown escape sequence: a backslash before U+00E9"], {}),
+    ("stringize_backslash", "c11",
+     utf8("#define S(x) #x\nchar a[sizeof S(\\n) == 2 ? 1 : -1];\nchar b[sizeof S(a\\x41) == 3 ? 1 : -1];\n"
+          "char c[sizeof S(\\) == 1 ? 1 : -1];\nchar d[sizeof S(\\q \\u00e1) == 5 ? 1 : -1];\nchar e[sizeof S(x\n\\z) == 4 ? 1 : -1];\n"), True,
+     ["4:17: warning: invalid string literal, ignoring final '\\'", "5:17: warning: Unknown escape sequence '\\q'",
+      "6:17: warning: Unknown escape sequence '\\z'"], {}),
+    ("zero_width_joiners_c23", "c23", utf8("int a\u200db = 1;\nint c\u200cd = 2;\nint *p = &a\u200db, *q = &c\\u200cd;\n"), True,
+     ["1:6: warning: identifier contains U+200D ZERO WIDTH JOINER", "1:6: note: U+200D is invisible",
+      "2:6: warning: identifier contains U+200C ZERO WIDTH NON-JOINER", "2:6: note: U+200C is invisible",
+      "3:12: warning: identifier contains U+200D ZERO WIDTH JOINER", "3:12: note: U+200D is invisible"], {}),
     ("ill_formed_in_comment", "c11", b"/* \xff\xc0 */ int x;\n// \xed\xa0\x80\nint y;\n", True, [], {}),
 ]
 

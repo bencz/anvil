@@ -839,35 +839,40 @@ module; a digit after `.L.` sets them apart from the printers' other local
 labels (`.L<function>_...`, ELFv1's `.L.<function>`, the data string pool
 `.Lanvil_global_string_N`). SystemZ numbers its labels.
 
-**Symbol spelling.** A function or global name may hold UTF-8 characters
-of U+0080 and above (`anvil_symbol_name_check`: well-formed UTF-8, anywhere
-in the name), as front ends of languages with extended identifiers make them.
+**Symbol spelling.** A function or global name may hold UTF-8 characters of
+U+0080 and above (`anvil_symbol_name_check`: well-formed UTF-8, anywhere in
+the name), as front ends of languages with extended identifiers make them.
 GNU as and LLVM's assemblers take such a name only in double quotes, as clang
-prints it (`"f\303\251":`, `call "f\303\251"`, Mach-O `"_f\303\251"@PAGE`, COFF
-`.def "f\303\251";`; GCC prints it raw, which GNU as reads but LLVM's
+prints it (`"f\303\251":`, `call "f\303\251"`, Mach-O `"_f\303\251"@PAGE`,
+COFF `.def "f\303\251";`; GCC prints it raw, which GNU as reads but LLVM's
 integrated assembler refuses). The printers write names as they are, and one
 pass over the finished text quotes them (`anvil_obj_quote_extended_names`,
 through `anvil_obj_finish_text`: the public MIR printers, `anvil_*_emit_mir`,
 finish a function's text so, and `anvil_obj_finish_module` a module's, in
-which the functions' quoted names pass unchanged): each maximal run of identifier characters (letters,
-digits, `_`, `.`, `$` but a leading one, which is an immediate's mark, and
-the format's `symbol_chars`: COFF's `@` of a decorated name) that holds a
-byte of U+0080 and above goes in double quotes, wherever it stands: the
-prefix with it (`_` on Darwin and Win32), the local labels derived from the
-name (`".L.3f\303\251_entry_0":`, ELFv1's `".L.f\303\251"`, which stay local), relocation
-operators outside (`"f\303\251"@PLT`, `:lo12:"f\303\251"`), quoted text untouched
-(strings print such bytes as octal escapes). A name of ASCII characters
-alone prints as before. LLVM's PowerPC assembler reads a quoted operand only
-in parentheses (`bl "f\303\251"` is an error even in clang's own output), so the
+which the functions' quoted names pass unchanged; the quoted copy is
+allocated through the MachineIR function's `anvil_mir_calloc` or the
+context's `anvil_ctx_malloc`, so an injected allocation failure reaches it
+and the printer returns an error with no text): each maximal run of
+identifier characters (letters, digits, `_`, `.`, `$` but a leading one,
+which is an immediate's mark, and the format's `symbol_chars`: COFF's `@` of
+a decorated name) that holds a byte of U+0080 and above goes in double
+quotes, wherever it stands: the prefix with it (`_` on Darwin and Win32), the
+local labels derived from the name (`".L.3f\303\251_entry_0":`, ELFv1's
+`".L.f\303\251"`, which stay local), relocation operators outside
+(`"f\303\251"@PLT`, `:lo12:"f\303\251"`), quoted text untouched (strings
+print such bytes as octal escapes). A name of ASCII characters alone prints
+as before. LLVM's PowerPC assembler reads a quoted operand only in
+parentheses (`bl "f\303\251"` is an error even in clang's own output), so the
 PowerPC target descriptors set `parenthesized_quoted_operands` and their
 printers also put a quoted name of an instruction's operand in parentheses
 (`bl ("f\303\251")`, `addis 3, 2, ("f\303\251")@toc@ha`), which GNU as reads
 too. HLASM renames such a name (doc/MAINFRAME.md, "Names").
 `tests/symbol_spelling_regression.c` checks every target, the module, the
 function and the MIR printers' text, the decorated i386 Win32 names
-(`"_f\303\251@4"`, `"@f\303\251@4"`) and the pass on each shape of text; MCC's
-`tests/exec/extended_identifiers_c11.c` runs such symbols on every target
-of the execution harness and the qemu corpus.
+(`"_f\303\251@4"`, `"@f\303\251@4"`), the pass on each shape of text and an
+allocation failing anywhere in a module's code generation; MCC's
+`tests/exec/extended_identifiers_c11.c` runs such symbols on every target of
+the execution harness and the qemu corpus.
 
 **Lowering maps.** `src/backend/common/lower_map.c` is the one table every
 lowerer keeps of what it made of each IR value or block: a value's virtual

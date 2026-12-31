@@ -13,27 +13,30 @@
  * Constants
  * ============================================================ */
 
-#define LEX_MAX_STRING_LEN MCC_MAX_STRING_LEN
+/* The first buffer of a string literal's value, which grows past it. */
+#define LEX_STRING_BUFFER_LEN 4096
 /* The longest description of a character (lex_describe_char) or note. */
 #define LEX_DESCRIPTION_MAX 160
 
-/* The lexer's diagnostics, none in a skipped group (mcc_lexer_t.quiet). */
-#define lex_error_at(lex, at, ...)                     \
-    do {                                               \
-        if (!(lex)->quiet)                             \
-            mcc_error_at((lex)->ctx, at, __VA_ARGS__); \
-        else                                           \
-            (lex)->quiet_error = true;                 \
+/* The lexer's diagnostics, none in a skipped group (mcc_lexer_t.quiet),
+ * at `at` or the place pinned for them (mcc_lexer_t.pinned). */
+#define lex_report_at(lex, at) ((lex)->pinned ? *(lex)->pinned : (at))
+#define lex_error_at(lex, at, ...)                                         \
+    do {                                                                   \
+        if (!(lex)->quiet)                                                 \
+            mcc_error_at((lex)->ctx, lex_report_at(lex, at), __VA_ARGS__); \
+        else                                                               \
+            (lex)->quiet_error = true;                                     \
     } while (0)
-#define lex_warning_at(lex, at, ...)                     \
-    do {                                                 \
-        if (!(lex)->quiet)                               \
-            mcc_warning_at((lex)->ctx, at, __VA_ARGS__); \
+#define lex_warning_at(lex, at, ...)                                         \
+    do {                                                                     \
+        if (!(lex)->quiet)                                                   \
+            mcc_warning_at((lex)->ctx, lex_report_at(lex, at), __VA_ARGS__); \
     } while (0)
-#define lex_note_at(lex, at, ...)                     \
-    do {                                              \
-        if (!(lex)->quiet)                            \
-            mcc_note_at((lex)->ctx, at, __VA_ARGS__); \
+#define lex_note_at(lex, at, ...)                                         \
+    do {                                                                  \
+        if (!(lex)->quiet)                                                \
+            mcc_note_at((lex)->ctx, lex_report_at(lex, at), __VA_ARGS__); \
     } while (0)
 
 /* ============================================================

@@ -4700,7 +4700,7 @@ bool anvil_arm64_emit_mir_abi(const anvil_mir_func_t *mir,
         anvil_strbuf_destroy(&emit.code);
         return false;
     }
-    return anvil_obj_finish_text(&emit.code, emit.abi->format, false, output, len) == ANVIL_OK;
+    return anvil_obj_finish_text(NULL, mir, &emit.code, emit.abi->format, false, output, len) == ANVIL_OK;
 }
 
 bool anvil_arm64_emit_mir(const anvil_mir_func_t *mir,

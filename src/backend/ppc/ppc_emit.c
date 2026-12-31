@@ -4664,5 +4664,5 @@ bool ppc_emit_mir_reloc(const anvil_mir_func_t *mir, anvil_ppc_variant_t variant
         anvil_strbuf_destroy(&emit.code);
         return false;
     }
-    return anvil_obj_finish_text(&emit.code, &anvil_obj_format_elf, emit.desc->parenthesized_quoted_operands, output, len) == ANVIL_OK;
+    return anvil_obj_finish_text(NULL, mir, &emit.code, &anvil_obj_format_elf, emit.desc->parenthesized_quoted_operands, output, len) == ANVIL_OK;
 }

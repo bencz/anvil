@@ -107,7 +107,7 @@ anvil_error_t anvil_m68k_codegen_module(anvil_backend_t *be, anvil_module_t *mod
     anvil_dwarf_module_end(&unit, &priv->data);
     if (priv->code.failed || priv->data.failed)
         return ANVIL_ERR_NOMEM;
-    return anvil_obj_finish_module(&priv->code, &priv->data, anvil_m68k_sysv_abi.format, output, len);
+    return anvil_obj_finish_module(be->ctx, &priv->code, &priv->data, anvil_m68k_sysv_abi.format, output, len);
 }
 
 anvil_error_t anvil_m68k_codegen_func(anvil_backend_t *be, anvil_func_t *func, char **output, size_t *len)

@@ -3895,7 +3895,7 @@ bool systemz_emit_mir(anvil_ctx_t *ctx, const anvil_mir_func_t *mir, anvil_mainf
         return false;
     }
     if (desc->asm_ops->format)
-        return anvil_obj_finish_text(&emit.code, desc->asm_ops->format, false, output, len) == ANVIL_OK;
+        return anvil_obj_finish_text(NULL, mir, &emit.code, desc->asm_ops->format, false, output, len) == ANVIL_OK;
     *output = anvil_strbuf_detach(&emit.code, len);
     return *output != NULL;
 }
