@@ -1065,6 +1065,13 @@ static inline bool anvil_fp_format_is_ieee(anvil_fp_format_t format)
     return format == ANVIL_FP_IEEE754 || format == ANVIL_FP_HFP_IEEE;
 }
 
+/* The format a floating constant takes: the target's, IEEE 754 before one
+ * is selected. */
+static inline anvil_fp_format_t anvil_ctx_constant_fp_format(const anvil_ctx_t *ctx)
+{
+    return ctx && ctx->target_configured ? ctx->fp_format : ANVIL_FP_IEEE754;
+}
+
 /* `value` as IBM hexadecimal floating point of `size` bytes (4: short, a
  * 24-bit fraction; 8: long, 56 bits), rounded to nearest (ties away from
  * zero), a magnitude below the smallest the true zero; false for a NaN, an
@@ -1080,6 +1087,14 @@ uint64_t anvil_fp_ieee_bits(double value, size_t size);
 /* The value IEEE 754 binary32 (`size` 4: the low 32 of `bits`) or binary64
  * bits hold. */
 double anvil_fp_ieee_value(uint64_t bits, size_t size);
+/* The value HFP short (`size` 4) or long bits hold: exact unless a long
+ * fraction has more significant bits than a double, then rounded to it. */
+double anvil_fp_hfp_value(uint64_t bits, size_t size);
+/* A constant's image in `format` (the one rule of the lowering, the
+ * printers and anvil_ctx_encode_float: IEEE's, or HFP's constant bits),
+ * and the value an image holds. */
+uint64_t anvil_fp_format_bits(anvil_fp_format_t format, double value, size_t size);
+double anvil_fp_format_value(anvil_fp_format_t format, uint64_t bits, size_t size);
 
 /* The decimal encodings' sign nibbles and zones (doc/IR.md, "Decimal
  * types"): packed C plus, D minus (B too), F unsigned; IBM zoned the digit

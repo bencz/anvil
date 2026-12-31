@@ -363,6 +363,41 @@ static void check_encoded(anvil_ctx_t *ctx, const char *name, double value, size
     CHECK(anvil_ctx_encode_float(ctx, value, size, got) == ANVIL_OK && memcmp(got, want, size) == 0, message);
 }
 
+/* An f32 constant made from a source value is rounded once, to HFP short:
+ * 0.4 is X'40666666', where through binary32 (0.4f, then HFP short) it was
+ * X'40666667'; HFP short's range past binary32's (1e40, 1e-60) reaches data
+ * and an instruction's literal alike. */
+static void test_rounded_hfp_constants(anvil_ctx_t *ctx, const char *name)
+{
+    char message[160];
+    anvil_type_t *f32 = anvil_type_f32(ctx);
+    anvil_module_t *module = anvil_module_create(ctx, "hfp_rounded");
+    anvil_global_set_initializer(anvil_module_add_global(module, "once", f32, ANVIL_LINK_EXTERNAL), anvil_const_float_rounded(ctx, f32, 0.4));
+    anvil_global_set_initializer(anvil_module_add_global(module, "twice", f32, ANVIL_LINK_EXTERNAL), anvil_const_f32(ctx, 0.4f));
+    anvil_global_set_initializer(anvil_module_add_global(module, "wide", f32, ANVIL_LINK_EXTERNAL), anvil_const_float_rounded(ctx, f32, 1e40));
+    anvil_global_set_initializer(anvil_module_add_global(module, "tiny", f32, ANVIL_LINK_EXTERNAL), anvil_const_float_rounded(ctx, f32, 1e-60));
+    anvil_func_t *load = anvil_func_create(module, "load_wide", anvil_type_func(ctx, f32, NULL, 0, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(load));
+    anvil_build_ret(ctx, anvil_const_float_rounded(ctx, f32, -3e50));
+    char *assembly = NULL;
+    size_t length = 0;
+    bool printed = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+    snprintf(message, sizeof(message), "%s: a rounded f32 constant is rounded once to HFP short", name);
+    CHECK(printed && strstr(assembly, "DC    XL4'40666666'") && strstr(assembly, "DC    XL4'40666667'"), message);
+    snprintf(message, sizeof(message), "%s: HFP short's range past binary32's, in data and in code", name);
+    CHECK(printed && strstr(assembly, "DC    XL4'621D632A'") && strstr(assembly, "DC    XL4'0F19B605'") && strstr(assembly, "=X'EACD44B1'"), message);
+    if (!printed)
+        fprintf(stderr, "%s\n", anvil_ctx_get_error(ctx));
+    else if (failures)
+        fprintf(stderr, "%s\n", assembly);
+    free(assembly);
+    anvil_module_destroy(module);
+    snprintf(message, sizeof(message), "%s: the rounded values are HFP short's and long's", name);
+    CHECK(anvil_ctx_round_float(ctx, 0.4, 4) == 6710886.0 / 16777216.0 && anvil_ctx_round_float(ctx, 1e300, 4) == 0x1.fffffep251 &&
+              anvil_ctx_round_float(ctx, 1e-100, 4) == 0.0,
+          message);
+}
+
 static void test_encode_float(anvil_arch_t arch, const char *name)
 {
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(arch, NULL);
@@ -374,6 +409,13 @@ static void test_encode_float(anvil_arch_t arch, const char *name)
         check_encoded(ctx, name, -0.1, 4, UINT64_C(0xBDCCCCCD), "binary32, rounded to it");
         snprintf(message, sizeof(message), "%s: IEEE has an infinity", name);
         CHECK(anvil_ctx_encode_float(ctx, 1e300 * 1e300, 8, bytes) == ANVIL_OK, message);
+        /* A rounded constant is the binary32 one on an IEEE target: nothing changes. */
+        snprintf(message, sizeof(message), "%s: a rounded f32 constant is binary32's, 1e40 its infinity", name);
+        anvil_value_t *rounded = anvil_const_float_rounded(ctx, anvil_type_f32(ctx), 0.1);
+        CHECK(rounded && anvil_const_float_value(rounded) == (double)0.1f && anvil_ctx_round_float(ctx, 0.1, 4) == (double)0.1f &&
+                  anvil_ctx_round_float(ctx, 0.1, 8) == 0.1 && anvil_ctx_round_float(ctx, 1e40, 4) == 1e300 * 1e300 &&
+                  !anvil_const_float_rounded(ctx, anvil_type_i32(ctx), 1.0),
+              message);
         snprintf(message, sizeof(message), "%s: binary64 holds 1e300 and an infinity, binary32 not 1e40", name);
         CHECK(anvil_ctx_float_fits(ctx, 1e300, 8) && anvil_ctx_float_fits(ctx, 1e300 * 1e300, 4) && anvil_ctx_float_fits(ctx, 3e38, 4) &&
                   !anvil_ctx_float_fits(ctx, 1e40, 4) && !anvil_ctx_float_fits(ctx, -1e40, 4),
@@ -392,6 +434,12 @@ static void test_encode_float(anvil_arch_t arch, const char *name)
         check_encoded(ctx, name, 1e300, 8, UINT64_C(0x7FFFFFFFFFFFFFFF), "HFP long: 1e300 is the largest magnitude");
         check_encoded(ctx, name, -1e300 * 1e300, 8, UINT64_C(0xFFFFFFFFFFFFFFFF), "HFP long: -infinity is the largest negative");
         check_encoded(ctx, name, 0.0 / 0.0, 4, UINT64_C(0x7FFFFFFF), "HFP short: a NaN is the largest positive");
+        /* HFP short's rounding boundary at its largest magnitude: 0x1.ffffffp251 lies halfway past it and rounds out (ties
+         * away from zero); HFP long holds it. */
+        snprintf(message, sizeof(message), "%s: HFP short's largest magnitude fits, the halfway point above it does not", name);
+        CHECK(anvil_ctx_float_fits(ctx, 0x1.fffffep251, 4) && !anvil_ctx_float_fits(ctx, 0x1.ffffffp251, 4) &&
+                  anvil_ctx_float_fits(ctx, 0x1.ffffffp251, 8),
+              message);
         snprintf(message, sizeof(message), "%s: HFP holds 7e75 and 1e-100 (its true zero), not 1e76, an infinity or a NaN", name);
         CHECK(anvil_ctx_float_fits(ctx, 7e75, 8) && anvil_ctx_float_fits(ctx, 7e75, 4) && anvil_ctx_float_fits(ctx, 1e-100, 8) &&
                   !anvil_ctx_float_fits(ctx, 1e76, 8) && !anvil_ctx_float_fits(ctx, -1e300, 4) && !anvil_ctx_float_fits(ctx, 1e300 * 1e300, 8) &&
@@ -436,6 +484,7 @@ static void test_encode_float(anvil_arch_t arch, const char *name)
             fprintf(stderr, "%s\n", anvil_ctx_get_error(ctx));
         free(assembly);
         anvil_module_destroy(module);
+        test_rounded_hfp_constants(ctx, name);
     }
     snprintf(message, sizeof(message), "%s: 4 or 8 bytes only", name);
     CHECK(anvil_ctx_encode_float(ctx, 1.0, 2, bytes) == ANVIL_ERR_INVALID_ARG && !anvil_ctx_float_fits(ctx, 1.0, 2), message);

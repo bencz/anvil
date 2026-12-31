@@ -127,9 +127,8 @@ static bool systemz_emit_global_initializer(const anvil_mainframe_target_desc_t 
         /* %.9g / %.17g are the shortest decimal forms that round-trip a
          * binary32 / binary64 value; %g kept only 6 significant digits. */
         if (!anvil_fp_format_is_ieee(fp_format) && (type->kind == ANVIL_TYPE_F32 || type->kind == ANVIL_TYPE_F64)) {
-            size_t size = type->kind == ANVIL_TYPE_F32 ? sizeof(float) : sizeof(double);
-            double value = size == sizeof(float) ? (double)(float)init->data.f : init->data.f;
-            uint64_t bits = anvil_fp_hfp_constant_bits(value, size);
+            size_t size = type->size;
+            uint64_t bits = anvil_fp_format_bits(fp_format, init->data.f, size);
             if (size == sizeof(float))
                 anvil_strbuf_appendf(out, "DC    XL4'%08X'\n", (unsigned)bits);
             else

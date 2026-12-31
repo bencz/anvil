@@ -1250,21 +1250,26 @@ static void test_mainframe_numeric_conversions_use_target_isa(void)
         const char *fptosi;
         const char *fpext;
         const char *fptrunc;
-        /* The f32 +Inf, f32 -Inf and f64 NaN constants: HFP has neither, so
-           they saturate to the largest magnitude; BFP keeps the IEEE image
-           (a literal's whole operand: the f32 image is the f64's prefix). */
+        /* The f32 +Inf, f32 -Inf and f64 NaN constants: a MIR immediate
+           holds the target format's image, which the lowering makes
+           (anvil_fp_format_bits: HFP has neither, so they are its largest
+           magnitudes, printer_data_regression); BFP keeps the IEEE image.
+           The printer loads the image as its literal's whole operand. */
+        int64_t pos_inf_image;
+        int64_t neg_inf_image;
+        int64_t nan_image;
         const char *pos_inf;
         const char *neg_inf;
         const char *nan;
     } cases[] = {
         /* Assembler XF spells LEDR by its S/370 name. */
-        { ANVIL_MAINFRAME_VARIANT_S370, 32, "=X'4E000000'", "=F'312'", "SDR ", "LRER",
+        { ANVIL_MAINFRAME_VARIANT_S370, 32, "=X'4E000000'", "=F'312'", "SDR ", "LRER", 0x7fffffff, 0xffffffff, INT64_MAX,
           "=X'7FFFFFFF'\n", "=X'FFFFFFFF'\n", "=X'7FFFFFFFFFFFFFFF'\n" },
-        { ANVIL_MAINFRAME_VARIANT_S370_XA, 32, "=X'4E000000'", "=F'312'", "SDR ", "LEDR",
+        { ANVIL_MAINFRAME_VARIANT_S370_XA, 32, "=X'4E000000'", "=F'312'", "SDR ", "LEDR", 0x7fffffff, 0xffffffff, INT64_MAX,
           "=X'7FFFFFFF'\n", "=X'FFFFFFFF'\n", "=X'7FFFFFFFFFFFFFFF'\n" },
-        { ANVIL_MAINFRAME_VARIANT_S390, 32, "CEFR", "CFDR", "LDER", "LEDR",
+        { ANVIL_MAINFRAME_VARIANT_S390, 32, "CEFR", "CFDR", "LDER", "LEDR", 0x7fffffff, 0xffffffff, INT64_MAX,
           "=X'7FFFFFFF'\n", "=X'FFFFFFFF'\n", "=X'7FFFFFFFFFFFFFFF'\n" },
-        { ANVIL_MAINFRAME_VARIANT_ZARCH, 64, "CEGBR", "CGDBR", "LDEBR", "LEDBR",
+        { ANVIL_MAINFRAME_VARIANT_ZARCH, 64, "CEGBR", "CGDBR", "LDEBR", "LEDBR", 0x7f800000, 0xff800000, INT64_C(0x7ff8000000000001),
           "=X'7F800000'\n", "=X'FF800000'\n", "=X'7FF8000000000001'\n" },
     };
     /* These values exercise both integer precision cliffs and the FP poison
@@ -1318,11 +1323,9 @@ static void test_mainframe_numeric_conversions_use_target_isa(void)
                                       cases[c].int_bits == 64
                                           ? INT64_MIN : INT32_MIN) &&
               anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, ui, -1) &&
-              anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, f32, 0x7f800000) &&
-              anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, f64,
-                                      INT64_C(0x7ff8000000000001)) &&
-              anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, neg_inf,
-                                      (int64_t)UINT32_C(0xff800000)),
+              anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, f32, cases[c].pos_inf_image) &&
+              anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, f64, cases[c].nan_image) &&
+              anvil_mir_add_instr_imm(mir, ANVIL_MIR_OP_MOV, neg_inf, cases[c].neg_inf_image),
               "numeric conversion boundary sources should be defined");
         CHECK(anvil_mir_add_instr(mir, ANVIL_MIR_OP_SITOFP, to_f32, use_si, 1) &&
               anvil_mir_add_instr(mir, ANVIL_MIR_OP_UITOFP, to_f64, use_ui, 1) &&

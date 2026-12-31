@@ -514,20 +514,23 @@ anvil_mir_vreg_t anvil_ir_symbol_address(anvil_ir_lower_t *lower, const char *sy
     return symbol_address(lower, symbol, false, 0, source);
 }
 
-/* The bits of an integer, floating or null constant. */
-static int64_t constant_bits(const anvil_value_t *value)
+/* The bits of an integer, floating or null constant: a floating one's
+ * image in the target's format. */
+static int64_t constant_bits(const anvil_ir_lower_t *lower, const anvil_value_t *value)
 {
     if (value->kind == ANVIL_VAL_CONST_INT)
         return value->data.i;
-    if (value->kind == ANVIL_VAL_CONST_FLOAT)
-        return (int64_t)anvil_fp_ieee_bits(value->data.f, value->type->size);
+    if (value->kind == ANVIL_VAL_CONST_FLOAT) {
+        anvil_fp_format_t format = anvil_ctx_constant_fp_format(lower->func->parent ? lower->func->parent->ctx : NULL);
+        return (int64_t)anvil_fp_format_bits(format, value->data.f, value->type->size);
+    }
     return 0;
 }
 
 static anvil_mir_vreg_t constant(anvil_ir_lower_t *lower, anvil_value_t *value)
 {
     anvil_mir_vreg_t vreg = lower->vreg_for_type(lower, value->type);
-    int64_t bits = constant_bits(value);
+    int64_t bits = constant_bits(lower, value);
     return vreg != ANVIL_MIR_NO_VREG && anvil_mir_add_instr_imm(lower->mir, ANVIL_MIR_OP_MOV, vreg, bits) ? vreg : ANVIL_MIR_NO_VREG;
 }
 
@@ -855,7 +858,7 @@ bool anvil_ir_is_pair(const anvil_ir_lower_t *lower, anvil_type_t *type)
 
 bool anvil_ir_value_pair(anvil_ir_lower_t *lower, anvil_value_t *value, anvil_wide_pair_t *pair)
 {
-    int64_t constant = constant_bits(value);
+    int64_t constant = constant_bits(lower, value);
     if (value->kind != ANVIL_VAL_CONST_INT && value->kind != ANVIL_VAL_CONST_FLOAT && value->kind != ANVIL_VAL_CONST_NULL &&
         !anvil_lower_constant_get(&lower->constants, value, &constant))
         return anvil_lower_pair_get(&lower->pairs, value, &pair->hi, &pair->lo, NULL);

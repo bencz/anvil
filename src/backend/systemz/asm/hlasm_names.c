@@ -221,8 +221,8 @@ bool systemz_xf_names_distinct(anvil_module_t *mod, const anvil_runtime_helpers_
     for (const anvil_global_t *g = mod->globals; g; g = g->next)
         names[n++].source = g->value && g->value->name ? g->value->name : "";
     for (size_t i = 0; helpers && i < ANVIL_RUNTIME_HELPER_NAMES; i++)
-        if (anvil_runtime_helper_name(helpers, i))
-            names[n++].source = anvil_runtime_helper_name(helpers, i);
+        if (helpers->names[i])
+            names[n++].source = helpers->names[i];
     for (int routine = 0; routine < ANVIL_DECIMAL_ROUTINES; routine++)
         names[n++].source = anvil_decimal_routine_names[routine];
     for (size_t i = 0; i < n; i++)

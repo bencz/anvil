@@ -4,6 +4,7 @@
 
 #include "anvil/anvil_internal.h"
 #include "anvil/anvil_opt.h"
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
@@ -963,19 +964,21 @@ double anvil_fp_ieee_value(uint64_t bits, size_t size)
 }
 
 /* HFP: sign, an excess-64 base-16 exponent and a fraction 0.F of 24 or 56
- * bits.  The magnitude is brought into [1/16, 1) by powers of 16 (exact);
+ * bits. */
+enum { HFP_BIAS = 64, HFP_EXPONENT_MAX = 127, HEX_DIGIT_BITS = 4 };
+
+/* The magnitude is brought into [1/16, 1) by powers of 16 (exact);
  * scaled by 2^bits its integer part is exact in a double (2^56 times a
  * double of at least 1/16 is an integer), and what remains decides the
  * rounding. */
 bool anvil_fp_hfp_bits(double value, size_t size, uint64_t *bits)
 {
-    enum { HFP_BIAS = 64, HFP_EXPONENT_MAX = 127, HEX_DIGIT_BITS = 4 };
     unsigned fraction_bits = size == 4 ? ANVIL_HFP_SHORT_FRACTION_BITS : ANVIL_HFP_LONG_FRACTION_BITS;
     if (value == 0.0) {
         *bits = 0;
         return true;
     }
-    if (value != value || value - value != 0.0)
+    if (!isfinite(value))
         return false;
     uint64_t sign = value < 0;
     double magnitude = value < 0 ? -value : value;
@@ -1020,6 +1023,29 @@ uint64_t anvil_fp_hfp_constant_bits(double value, size_t size)
     return value < 0 ? (max | sign) : max;
 }
 
+/* HFP's value: (-1)^sign 0.F 16^(exponent - 64).  Exact in a double for a
+ * short image and for a long one of at most 53 significant bits, which is
+ * every image a double rounds to; a wider long fraction (such as the
+ * largest magnitude) rounds to the nearest double. */
+double anvil_fp_hfp_value(uint64_t bits, size_t size)
+{
+    unsigned fraction_bits = size == 4 ? ANVIL_HFP_SHORT_FRACTION_BITS : ANVIL_HFP_LONG_FRACTION_BITS;
+    uint64_t fraction = bits & ((UINT64_C(1) << fraction_bits) - 1);
+    int exponent = (int)((bits >> fraction_bits) & HFP_EXPONENT_MAX) - HFP_BIAS;
+    double magnitude = ldexp((double)fraction, exponent * HEX_DIGIT_BITS - (int)fraction_bits);
+    return (bits >> (size * CHAR_BIT - 1)) & 1 ? -magnitude : magnitude;
+}
+
+uint64_t anvil_fp_format_bits(anvil_fp_format_t format, double value, size_t size)
+{
+    return anvil_fp_format_is_ieee(format) ? anvil_fp_ieee_bits(value, size) : anvil_fp_hfp_constant_bits(value, size);
+}
+
+double anvil_fp_format_value(anvil_fp_format_t format, uint64_t bits, size_t size)
+{
+    return anvil_fp_format_is_ieee(format) ? anvil_fp_ieee_value(bits, size) : anvil_fp_hfp_value(bits, size);
+}
+
 /* IEEE 754 binary32 exponent field, all ones for an infinity or a NaN. */
 enum { IEEE_SINGLE_FRACTION_BITS = 23, IEEE_SINGLE_EXPONENT_MASK = 0xFF };
 
@@ -1030,11 +1056,18 @@ bool anvil_ctx_float_fits(anvil_ctx_t *ctx, double value, size_t size)
     uint64_t bits;
     if (!anvil_fp_format_is_ieee(ctx->fp_format))
         return anvil_fp_hfp_bits(value, size, &bits);
-    bool finite = value == value && value - value == 0.0;
-    if (size == 8 || !finite)
+    if (size == 8 || !isfinite(value))
         return true;
     bits = anvil_fp_ieee_bits(value, size);
     return ((bits >> IEEE_SINGLE_FRACTION_BITS) & IEEE_SINGLE_EXPONENT_MASK) != IEEE_SINGLE_EXPONENT_MASK;
+}
+
+double anvil_ctx_round_float(anvil_ctx_t *ctx, double value, size_t size)
+{
+    anvil_fp_format_t format = anvil_ctx_constant_fp_format(ctx);
+    if (size != 4 && size != 8)
+        return value;
+    return anvil_fp_format_value(format, anvil_fp_format_bits(format, value, size), size);
 }
 
 anvil_error_t anvil_ctx_encode_float(anvil_ctx_t *ctx, double value, size_t size, unsigned char *out)
@@ -1049,7 +1082,7 @@ anvil_error_t anvil_ctx_encode_float(anvil_ctx_t *ctx, double value, size_t size
         anvil_set_error(ctx, ANVIL_ERR_NO_TARGET, "Select a target before encoding a floating-point number");
         return ANVIL_ERR_NO_TARGET;
     }
-    uint64_t bits = anvil_fp_format_is_ieee(ctx->fp_format) ? anvil_fp_ieee_bits(value, size) : anvil_fp_hfp_constant_bits(value, size);
+    uint64_t bits = anvil_fp_format_bits(ctx->fp_format, value, size);
     bool big = arch_info_table[ctx->arch].endian == ANVIL_ENDIAN_BIG;
     for (size_t i = 0; i < size; i++)
         out[i] = (unsigned char)(bits >> (8 * (big ? size - 1 - i : i)));

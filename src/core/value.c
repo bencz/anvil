@@ -418,6 +418,18 @@ anvil_value_t *anvil_const_f64(anvil_ctx_t *ctx, double val)
     return constant_register(ctx, v);
 }
 
+anvil_value_t *anvil_const_float_rounded(anvil_ctx_t *ctx, anvil_type_t *type, double value)
+{
+    if (!ctx) return NULL;
+    if (!type || (type->kind != ANVIL_TYPE_F32 && type->kind != ANVIL_TYPE_F64)) {
+        anvil_set_error(ctx, ANVIL_ERR_INVALID_ARG, "A rounded floating constant is an f32 or an f64");
+        return NULL;
+    }
+    anvil_value_t *v = anvil_value_create(ctx, ANVIL_VAL_CONST_FLOAT, type, NULL);
+    if (v) v->data.f = anvil_ctx_round_float(ctx, value, type->size);
+    return constant_register(ctx, v);
+}
+
 static bool decimal_literal_is_valid(const char *digits, unsigned precision,
                                      unsigned scale)
 {

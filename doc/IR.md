@@ -180,6 +180,14 @@ const_string "hello"   // String constant
 const_array [i16 x 3] { 1, 2, 3 }  // Array constant
 ```
 
+A floating constant (`f32`, `f64`) holds a value of the target's floating-point format of its width,
+which code generation encodes as that format's image (`anvil_fp_format_bits`: IEEE 754, or HFP with
+its largest magnitude for a value it cannot hold). `anvil_const_f32` takes a binary32 value, which an
+HFP target rounds once more; `anvil_const_float_rounded` rounds a double once to the target's format
+(`anvil_ctx_round_float`), so an HFP short constant is the nearest HFP short value to the source's and
+has HFP short's whole range (doc/API.md, "Constants API"). Constant folding of floating operations
+runs only where the format is IEEE 754 (the host's arithmetic is not HFP's).
+
 ### Parameters
 
 Function parameters are referenced by index:

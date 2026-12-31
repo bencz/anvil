@@ -352,17 +352,14 @@ static bool systemz_use_ieee_fp(systemz_emit_t *emit)
     return anvil_fp_format_is_ieee(emit->fp_format);
 }
 
-static bool systemz_use_ieee_fp(systemz_emit_t *emit);
-
-/* FP constants as exact bit patterns: the immediate holds the IEEE image,
- * re-encoded for HFP targets (no decimal round trip, NaN/Inf intact). */
+/* FP constants as exact bit patterns: the immediate holds the image in the
+ * target's format (the shared lowering's anvil_fp_format_bits), so no
+ * decimal round trip. */
 static void systemz_emit_load_fp_imm(systemz_emit_t *emit, int reg, uint16_t size_bits, int64_t imm)
 {
     uint64_t bits = anvil_mir_isel_fp_bits(size_bits, imm);
     size_t size = (size_t)anvil_mir_size_bytes(size_bits);
     bool single = size == sizeof(float);
-    if (!systemz_use_ieee_fp(emit))
-        bits = anvil_fp_hfp_constant_bits(anvil_fp_ieee_value(bits, size), size);
     if (single)
         systemz_op(emit, "LE", "%s,%s", systemz_fpr(emit, reg), systemz_literal(emit, SYSTEMZ_LITERAL_BITS, (unsigned)size, (int64_t)(uint32_t)bits, NULL));
     else

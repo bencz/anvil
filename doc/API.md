@@ -338,13 +338,27 @@ a floating constant out of its type's range: a front end asks this before it mak
 out data, as MCC (a warning, as clang and GCC give) and cobcy (for a COMP-1 or COMP-2 VALUE) do; code
 generation and `anvil_ctx_encode_float` then give the largest magnitude of the sign.
 
-The answer is the target format's. An f32 constant of the IR holds a binary32 value on every target
-(`anvil_const_f32` takes a `float`), so one past binary32's range (3.4e38) is an infinity before code
-generation sees it, HFP short's wider range notwithstanding: a front end making f32 constants checks
-binary32's range as well (MCC does), and one laying out HFP data itself (`anvil_ctx_encode_float`)
-has the whole of HFP short's.
+The answer is the target format's: HFP short holds 1e40, which binary32 does not. An f32 constant
+made with `anvil_const_float_rounded` has the whole range of the target's single format.
 
 **Returns:** the answer; false without a context, before a target is selected, or for another size.
+
+### anvil_ctx_round_float
+
+```c
+double anvil_ctx_round_float(anvil_ctx_t *ctx, double value, size_t size);
+```
+
+`value` rounded once to the target's floating-point format of `size` bytes (4 or 8), the value
+`anvil_ctx_encode_float` encodes: binary32 or binary64 under `ANVIL_FP_IEEE754` and
+`ANVIL_FP_HFP_IEEE` (a value past binary32's range is an infinity), HFP short or long under
+`ANVIL_FP_HFP` (a value HFP cannot hold is its largest magnitude of the sign, a NaN the positive one;
+HFP long's largest has 56 significant bits, so it is 2^252 in a double, which encodes back to it). A
+front end folding constant expressions in the target's format rounds each operand and result with it,
+as MCC does for a static initializer. IEEE 754 before a target is selected; another size returns
+`value`.
+
+**Returns:** the rounded value.
 
 ## CPU Model API
 
@@ -2249,6 +2263,7 @@ anvil_value_t *anvil_const_u32(anvil_ctx_t *ctx, uint32_t val);
 anvil_value_t *anvil_const_u64(anvil_ctx_t *ctx, uint64_t val);
 anvil_value_t *anvil_const_f32(anvil_ctx_t *ctx, float val);
 anvil_value_t *anvil_const_f64(anvil_ctx_t *ctx, double val);
+anvil_value_t *anvil_const_float_rounded(anvil_ctx_t *ctx, anvil_type_t *type, double value);
 anvil_value_t *anvil_const_null(anvil_ctx_t *ctx, anvil_type_t *ptr_type);
 anvil_value_t *anvil_const_zero(anvil_ctx_t *ctx, anvil_type_t *type);
 anvil_value_t *anvil_const_string(anvil_ctx_t *ctx, const char *str);
@@ -2273,6 +2288,15 @@ printers emit as zero fill (`.zero`, or `.bss` for a global it initializes
 whole; `DC nX'00'` in HLASM) instead of one constant per element. An array
 or record that holds a decimal is instead the aggregate of its members'
 zeros: a decimal zero has a sign or zones, not zero bytes.
+
+`anvil_const_f32` takes a `float`, so its value is binary32's; on a target whose single format is
+not binary32 (HFP short under `ANVIL_FP_HFP`) code generation rounds it once more, and binary32's
+range bounds it. `anvil_const_float_rounded` makes an f32 or f64 constant (`type`) from a double
+rounded once to the target's format of that width (`anvil_ctx_round_float`): on an IEEE target the
+same constant as `anvil_const_f32((float)value)` or `anvil_const_f64(value)`; under HFP the nearest
+HFP short or long value, with HFP short's whole range (1e40 included). It is the constant for a
+source's floating literal (MCC makes its literals and floating initializers with it). It returns NULL
+with `ANVIL_ERR_INVALID_ARG` for another type.
 
 A string constant is a pointer to its NUL-terminated bytes: `i8` from
 `anvil_const_string`, `i8` or `u8` from `anvil_const_string_of` (a

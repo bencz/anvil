@@ -575,10 +575,16 @@ anvil_error_t anvil_ctx_encode_float(anvil_ctx_t *ctx, double value, size_t size
  * magnitude (1e40 as an IEEE binary32, 1e76 as HFP) and, under ANVIL_FP_HFP,
  * for an infinity or a NaN, which HFP lacks.  A front end diagnoses such a
  * constant (C11 6.4.4p2); code generation and anvil_ctx_encode_float give
- * the largest magnitude of its sign.  An f32 constant (anvil_const_f32)
- * holds a binary32 value on every target, so a front end making one also
- * checks binary32's range. */
+ * the largest magnitude of its sign. */
 bool anvil_ctx_float_fits(anvil_ctx_t *ctx, double value, size_t size);
+/* `value` rounded once to the target's floating-point format of `size`
+ * bytes (4 or 8; another size leaves it), as anvil_ctx_encode_float
+ * encodes it: a value the format cannot hold is its largest magnitude of
+ * the sign under HFP (a NaN the positive one; HFP long's largest has more
+ * bits than a double, so it is 2^252, which encodes back to it), an
+ * infinity under IEEE.  IEEE 754 before a target is selected.  For a front
+ * end folding constants in the target's format. */
+double anvil_ctx_round_float(anvil_ctx_t *ctx, double value, size_t size);
 
 /* Get architecture info, for the context's CPU (valid until its target or
  * CPU changes) */
@@ -1305,8 +1311,16 @@ anvil_value_t *anvil_const_u8(anvil_ctx_t *ctx, uint8_t val);
 anvil_value_t *anvil_const_u16(anvil_ctx_t *ctx, uint16_t val);
 anvil_value_t *anvil_const_u32(anvil_ctx_t *ctx, uint32_t val);
 anvil_value_t *anvil_const_u64(anvil_ctx_t *ctx, uint64_t val);
+/* An f32 constant holds a binary32 value: under a format whose single
+ * precision is not binary32 (HFP short) the target rounds it once more. */
 anvil_value_t *anvil_const_f32(anvil_ctx_t *ctx, float val);
 anvil_value_t *anvil_const_f64(anvil_ctx_t *ctx, double val);
+/* An f32 or f64 constant (`type`) of `value` rounded once to the target's
+ * format of that width (anvil_ctx_round_float): binary32 or binary64, or
+ * under ANVIL_FP_HFP HFP short or long with their whole range; the
+ * constant for a source's literal on every target.  NULL (an error) for
+ * another type. */
+anvil_value_t *anvil_const_float_rounded(anvil_ctx_t *ctx, anvil_type_t *type, double value);
 anvil_value_t *anvil_const_decimal(anvil_ctx_t *ctx, anvil_type_t *type,
                                     const char *digits);
 const char *anvil_const_decimal_digits(anvil_value_t *value);
