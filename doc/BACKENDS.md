@@ -3616,10 +3616,19 @@ limit). What each linkage states and prints:
   incoming and variadic arguments and a sibling call's stack arguments are
   reached from R13 (`elf_entry_base`); the LMG restores both.
 - **MVS arenas**: R11, the frame's base, is R13 rounded up to the alignment
-  (`systemz_mvs_emit_frame_base`, `LA` and a shift pair: no literal),
-  `frame_size` covers the distance, and the save-area chain is stored from R13
-  in the prologue and from its back pointer after a dynamic allocation
-  (`systemz_mvs_save_area`).
+  (`systemz_mvs_emit_frame_base` through `systemz_emit_round_up`, the one
+  round-up of the family: `LA`, which never interrupts, then `NILL` on the
+  64-bit form or a shift pair on the 31-bit ones, no literal; `AGHI` adds
+  where the linkage masks the fixed-point overflow), `frame_size` covers the
+  distance, and the save-area chain is stored from R13 in the prologue and
+  from its back pointer after a dynamic allocation (`systemz_mvs_save_area`).
+- **MVS and z/OS OS linkage** (`realign_entry_reg` -1): the frame starts at
+  the caller's NAB rounded up to the alignment (`systemz_emit_round_up` in
+  `os_emit_prologue`), and R13, which bases the whole frame, is set from it,
+  so no register leaves the pool and nothing is addressed from an entry
+  register; the 64-bit caller's forward chain (its NAB) then lies below the
+  frame, which the back chain links (doc/MAINFRAME.md, "The OS linkage of MVS
+  and z/OS").
 
 x86-64, ARM64 and the PowerPC family do not realign: their ABIs keep 16
 bytes at every call, and an object aligned beyond that is refused (REVIEW
@@ -3664,7 +3673,9 @@ run-time library's routines before that point.
   Without LSE, `ldaxr`/`stlxr` loops.
 - PowerPC: `lwarx`/`stwcx.` (`ldarx`/`stdcx.` on 64-bit) loops with
   `sync`/`lwsync`/`isync`.
-- SystemZ (`asm/atomic.c`, one printer for both syntaxes, every form):
+- SystemZ (`asm/atomic.c`, one printer for both syntaxes, every form and
+  linkage: R14, R0 and R1 are free between calls under each, and the OS
+  linkage allocates the arena's registers and R11):
   loads and release stores are the plain aligned access; a sequentially
   consistent store or fence ends with `BCR 14,0` where the CPU has the
   fast-BCR-serialization facility (`ANVIL_FEATURE_ZARCH_FAST_SERIAL`, z196),
@@ -3689,8 +3700,8 @@ run-time library's routines before that point.
   (`systemz_emit_narrow_result_extension`), so an extension reading it prints
   nothing more. The 31-bit forms refuse 64-bit atomics (a `CDS` on an
   even/odd pair, R107). `atomic_regression` checks the forms per CPU
-  model and syntax, `condition_flags_regression` that a compare's readers
-  after one test again, and `tests/run_qemu.py --arch=s390x` runs the
+  model, syntax and linkage, `condition_flags_regression` that a compare's
+  readers after one test again, and `tests/run_qemu.py --arch=s390x` runs the
   atomic runtime (every width at every aligned offset, bytes and halfwords
   signed and unsigned) for the z900, z10, z196 and zEC12.
 

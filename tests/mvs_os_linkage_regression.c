@@ -395,14 +395,25 @@ static void test_kept_fprs(const form_t *form)
     const char *end = text ? strstr(text, form->wide ? "STG   R15,136(,R13)\n" : "ST    R15,76(,R13)\n") : NULL;
     const char *saves = end ? strchr(end, '\n') + 1 : NULL;
     size_t saved = 0;
-    bool kept_only = true;
+    bool kept_only = true, in_frame = true;
     for (const char *line = saves; line && strncmp(line, "         STD   F", 16) == 0; line = strchr(line, '\n') + 1) {
         saved++;
         kept_only = kept_only && atoi(line + 16) >= 8;
+        /* Each save at a frame byte from R13, reloaded from the same one. */
+        const char *operand = strchr(line, ',');
+        const char *eol = strchr(line, '\n');
+        char restore[64];
+        int length = operand && eol ? (int)(eol - line) - 16 : -1;
+        in_frame = in_frame && operand && eol && operand[1] != '-' && length > 0 && length < 48 && strncmp(eol - 6, "(,R13)", 6) == 0;
+        if (in_frame) {
+            snprintf(restore, sizeof(restore), "         LD    F%.*s\n", length, line + 16);
+            in_frame = strstr(text, restore) != NULL;
+        }
     }
     if (form->fpr_saved) {
         CHECK(saved > 0, "a kept register is saved in the frame");
         CHECK(kept_only, "only F8 to F15 are saved");
+        CHECK(in_frame, "each kept register is saved at a frame byte from R13 and reloaded from it");
         expect(form, text, "LD    F", "and restored before the return");
     } else {
         CHECK(end && saved == 0, "a model without F8 to F15 saves no floating-point register");

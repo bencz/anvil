@@ -1,10 +1,11 @@
 /* Frames aligned beyond what the callers keep (anvil_mir_frame_realignment):
  * on every target whose prologue realigns (i386 on every platform, Win32's
- * 4-byte stack included, m68k, the SystemZ forms), an automatic object
- * aligned to 64 bytes or to a page realigns the frame with the target's
- * form, one aligned within the stack's alignment does not, and one beyond
- * a page is refused; the function also reads a stack argument, calls out
- * with the object's address and keeps a floating value across the call.
+ * 4-byte stack included, m68k, the SystemZ forms under each linkage), an
+ * automatic object aligned to 64 bytes or to a page realigns the frame
+ * with the target's form, one aligned within the stack's alignment does
+ * not, and one beyond a page is refused; the function also reads a stack
+ * argument, calls out with the object's address and keeps a floating value
+ * across the call.
  * A dynamic allocation (anvil_build_alloca_dyn_aligned) takes the same
  * limit on every target, its address rounded up within the area; beside a
  * realigned object, the register that bases the frame is saved before the
@@ -47,7 +48,8 @@ typedef struct {
     /* Beside a dynamic allocation: the save of the caller's value of the
      * register that bases the realigned frame, printed before `based`, the
      * instruction that sets that register (or, on the MVS arenas, reaches
-     * the frame's save area from the next one's back pointer). */
+     * the frame's save area from the next one's back pointer; under the OS
+     * linkage, R13, which bases the frame at the rounded NAB). */
     const char *saved;
     const char *based;
     /* Any realignment, as printed. */
@@ -60,10 +62,14 @@ static const target_t targets[] = {
     {"i386 Darwin", ANVIL_ARCH_X86, ANVIL_ABI_DARWIN, 16, "andl $-64, %esp", "movl %esi, -", "movl %esp, %esi", "andl $-"},
     {"m68k", ANVIL_ARCH_M68K, ANVIL_ABI_DEFAULT, 4, "and.l #-64,%d0", "/%a5,-", "move.l %d0,%a5", "and.l #-"},
     {"zarch Linux", ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, 8, "nill\t%r15,65472", "stmg\t%r6,%r15,", "lgr\t%r11,%r15", "nill\t%r15,"},
-    {"zarch", ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, 8, "SRLG  R11,R11,6", "STMG  R14,R12,24(R13)", "LG    R14,8(,R13)", "SRLG  R11,"},
+    {"zarch", ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, 8, "NILL  R11,65472", "STMG  R14,R12,24(R13)", "LG    R14,8(,R13)", "NILL  R11,"},
     {"s390", ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT, 8, "SRL   R11,6", "STM   R14,R12,12(R13)", "L     R14,4(,R13)", "SRL   R11,"},
     {"s370-xa", ANVIL_ARCH_S370_XA, ANVIL_ABI_DEFAULT, 8, "SRL   R11,6", "STM   R14,R12,12(R13)", "L     R14,4(,R13)", "SRL   R11,"},
     {"s370", ANVIL_ARCH_S370, ANVIL_ABI_DEFAULT, 8, "SRL   R11,6", "STM   R14,R12,12(R13)", "L     R14,4(,R13)", "SRL   R11,"},
+    {"zarch OS", ANVIL_ARCH_ZARCH, ANVIL_ABI_MVS_OS, 8, "NILL  R15,65472", "STMG  R14,R12,8(R13)", "LGR   R13,R15", "NILL  R15,"},
+    {"s390 OS", ANVIL_ARCH_S390, ANVIL_ABI_MVS_OS, 8, "SRL   R15,6", "STM   R14,R12,12(R13)", "LR    R13,R15", "SRL   R15,"},
+    {"s370-xa OS", ANVIL_ARCH_S370_XA, ANVIL_ABI_MVS_OS, 8, "SRL   R15,6", "STM   R14,R12,12(R13)", "LR    R13,R15", "SRL   R15,"},
+    {"s370 OS", ANVIL_ARCH_S370, ANVIL_ABI_MVS_OS, 8, "SRL   R15,6", "STM   R14,R12,12(R13)", "LR    R13,R15", "SRL   R15,"},
     {"x86-64", ANVIL_ARCH_X86_64, ANVIL_ABI_DEFAULT, 16, NULL, NULL, NULL, NULL},
     {"x86-64 Win64", ANVIL_ARCH_X86_64, ANVIL_ABI_WIN64, 16, NULL, NULL, NULL, NULL},
     {"arm64", ANVIL_ARCH_ARM64, ANVIL_ABI_DEFAULT, 16, NULL, NULL, NULL, NULL},

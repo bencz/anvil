@@ -978,11 +978,11 @@ static void test_mainframe_dynamic_alloca_updates_stack_chain(void)
         const char *advance;
     } cases[] = {
         { ANVIL_MAINFRAME_VARIANT_S370, 32, "M     R0,=F'24'",
-          "N     R", "ST    R11,4(,R1)", "LR    R13,R1" },
+          "SRL   R1,4", "ST    R11,4(,R1)", "LR    R13,R1" },
         { ANVIL_MAINFRAME_VARIANT_S370_XA, 32, "M     R0,=F'24'",
-          "N     R", "ST    R11,4(,R1)", "LR    R13,R1" },
+          "SRL   R1,4", "ST    R11,4(,R1)", "LR    R13,R1" },
         { ANVIL_MAINFRAME_VARIANT_S390, 32, "M     R0,=F'24'",
-          "N     R", "ST    R11,4(,R1)", "LR    R13,R1" },
+          "SRL   R1,4", "ST    R11,4(,R1)", "LR    R13,R1" },
         /* The default z900 predates MSGFI (general-instructions extension). */
         { ANVIL_MAINFRAME_VARIANT_ZARCH, 64, "MSG   R0,=FD'24'",
           "NILL  R", "STG   R11,8(,R1)", "LGR   R13,R1" },

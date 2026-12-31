@@ -261,6 +261,8 @@ through the address of a copy of it.
 | Results | R15 (an integer, a pointer; an integer narrower than a word extended to it, signed or unsigned as its type, and zero from a function with no result, so R15 is a return code its caller may test); a 64-bit integer in R15 (high) and R0 (low); F0 (float, double); an aggregate at the address the caller passed in R0, which the callee returns in R15 | R15, an integer extended to 64 bits; F0; an aggregate as on the 31-bit forms |
 | Variadic functions | the unnamed arguments follow in the value list; `va_list` is a pointer into it, advanced by each argument's slot | the same, 8-byte slots |
 | Dynamic allocation | at the frame's NAB, which then moves past it (so a later call's frame lies beyond it) | the same |
+| A frame slot aligned beyond 8 bytes (up to a page) | the frame starts at the caller's NAB rounded up to the slot's alignment (`LA` and a shift pair), R13 bases all of it, so no register leaves the allocation pool; the caller's forward chain names the rounded frame | the same by `LA` and `NILL`; the caller's forward-chain doubleword stays its NAB, below the rounded frame, whose back chain names the caller's area |
+| Atomics | `CS` and the interlocked-access forms where the model has them, as under the arena (BACKENDS.md, "Atomics"); a doubleword is refused | `CS`, `CSG` and the interlocked-access forms |
 
 Floating point follows the CPU model (HFP on S/370 and S/370-XA, HFP or BFP on
 S/390 G5 and z/Architecture). An HFP constant, in an instruction's literal or
@@ -1012,8 +1014,10 @@ the HFP significance mask on, so an HFP sum of zero interrupts (S0CF, 5
 programs; R271), HFP has no infinity (S0CC, 2), a deep recursion passes
 PDPCLIB's stack (S0C4, 1; 2 at `-O0`), printed values follow the character
 codes or HFP's precision (11, among them `|`, which Hercules' default table
-prints as another character), and MCC refuses 4 alignments above the
-target's 8 bytes, a function whose literal pool passes S/370's one base
+prints as another character), and MCC refuses 4 static objects aligned
+above the 8 bytes the data directives give (an automatic one realigns its
+frame: `frame_realign_c11` prints the same lines at `-O0` and `-O2`, measured
+2026-12-31), a function whose literal pool passes S/370's one base
 register (Z4) and `string_encodings_c11`, whose euro sign IBM-1047 lacks.
 MVS 3.8 has neither 31-bit nor 64-bit
 addressing: the S/370-XA, S/390 and z/Architecture HLASM forms are checked

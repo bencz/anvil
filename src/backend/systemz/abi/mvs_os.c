@@ -23,6 +23,10 @@
  * stores its own NAB there for its callees; a dynamic allocation takes
  * storage at the NAB and moves it.  The outermost caller (PDPCLIB's
  * @@CRT0, LE, or a driver of the program's own) provides the first NAB.
+ * A frame slot aligned beyond the NAB's 8 bytes (up to a page) starts the
+ * frame at the NAB rounded up to its alignment: R13 still bases the whole
+ * frame, and under 64 bits the caller's forward chain (its NAB) then lies
+ * below the save area, which the back chain names.
  *
  * Parameter lists (ANVIL_CC_MVS_OS): R1 addresses the arguments' values,
  * each in slots of a pointer's width (an integer narrower than a slot
@@ -349,17 +353,21 @@ static bool os_lower_return(systemz_lower_t *lower, anvil_value_t *value)
 /* The frame from R13: the save area, the NAB word and the image
  * temporary (the descriptor's fp_temp_offset), the outgoing argument values
  * from local_area_offset (R1 addresses them for a call), the frame slots
- * and spills, the saved FPRs. */
+ * and spills, the saved FPRs.  A frame that realigns starts at the
+ * caller's NAB rounded up to the alignment (os_emit_prologue): R13 bases
+ * every part of it, so no register leaves the pool. */
 static bool os_prepare_frame(systemz_emit_t *emit)
 {
     const anvil_mir_func_t *mir = emit->mir;
     const anvil_mainframe_target_desc_t *desc = emit->desc;
     emit->frame_reg = desc->save_area_reg;
     emit->entry_reg = -1;
+    emit->realign = anvil_mir_frame_realignment(mir, 1);
     emit->image_temp_offset = (int)desc->fp_temp_offset;
     int outgoing = 0, start = 0, end = 0;
     size_t num_frame, num_spills, num_instrs = anvil_mir_num_instrs(mir);
-    anvil_mir_slot_rules_t rules = {1, desc->stack_alignment, 0, desc->stack_alignment, false, 0, 0};
+    uint32_t align = emit->realign ? emit->realign : desc->stack_alignment;
+    anvil_mir_slot_rules_t rules = {1, align, 0, desc->stack_alignment, false, 0, 0};
     if (!anvil_mir_outgoing_area(mir, desc->ptr_size, 0, desc->stack_alignment, &outgoing) ||
         !anvil_add_align_int((int)desc->local_area_offset, outgoing, 1, &start) ||
         !anvil_mir_layout_slots(mir, start, &rules, &emit->frame_offsets, &num_frame, &emit->spill_offsets, &num_spills, &end))
@@ -389,8 +397,9 @@ static bool os_prepare_frame(systemz_emit_t *emit)
 }
 
 /* R14-R12 into the caller's save area, the literal pool's base from R15,
- * then the frame at the caller's NAB chained both ways and the NAB past
- * it.  R0 and R1 keep what the caller passed; R14 is free after the save. */
+ * then the frame at the caller's NAB (rounded up to the frame's alignment
+ * where it realigns) chained both ways and the NAB past it.  R0 and R1
+ * keep what the caller passed; R14 is free after the save. */
 static void os_emit_prologue(systemz_emit_t *emit)
 {
     const systemz_save_area_t *area = emit->desc->abi_ops->save_area;
@@ -400,7 +409,10 @@ static void os_emit_prologue(systemz_emit_t *emit)
     systemz_op(emit, wide ? "STMG" : "STM", "%s,%s,%d(%s)", systemz_gpr(emit, 14), systemz_gpr(emit, 12), area->r14, r13);
     systemz_emit_establish_base(emit);
     systemz_op(emit, load, "%s,%d(%s%s)", r15, area->nab, index, r13);
-    /* The 64-bit caller's forward chain is its NAB already. */
+    if (emit->realign)
+        systemz_emit_round_up(emit, r15, emit->realign - 1);
+    /* The 64-bit caller's forward chain is its NAB, which a realigned
+     * frame's save area lies above; the back chain links it. */
     if (!area->format_4) {
         systemz_mvs_emit_chain(emit, 13, 15, true);
     } else {

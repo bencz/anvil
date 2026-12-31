@@ -767,11 +767,13 @@ bool systemz_emit_symbol_name(const systemz_emit_t *emit, char *dest, size_t max
  * the product's high word there: `reg` must be odd (an even one fails the
  * emission) and reg - 1 is clobbered. */
 void systemz_emit_scaled_count(systemz_emit_t *emit, int reg, long long elem_size);
-/* `reg` (not R0, which LA would read as no base on the 31-bit forms; an
- * address or a byte count, whose sum with align_mask cannot overflow)
- * rounded up to a multiple of align_mask + 1, in place: a power
- * of two of at most 4 KB, as LA's displacement reaches on the 31-bit forms
- * (AGHI's immediate reaches 32 KB on the 64-bit forms). */
+/* `reg` (an address or a byte count, whose sum with align_mask cannot
+ * overflow) rounded up to a multiple of align_mask + 1, in place: a power
+ * of two of at most 4 KB, as LA's displacement reaches.  The add is LA,
+ * which never interrupts, on the 31-bit forms and where the linkage leaves
+ * the fixed-point overflow unmasked (`reg` then is not R0, which LA reads
+ * as no base), else AGHI; NILL or a shift pair (no literal) clears the
+ * low bits. */
 void systemz_emit_round_up(systemz_emit_t *emit, const char *reg, unsigned align_mask);
 bool systemz_mvs_prepare_frame(systemz_emit_t *emit);
 void systemz_mvs_emit_incoming_arg(systemz_emit_t *emit, anvil_mir_instr_info_t instr, size_t index);

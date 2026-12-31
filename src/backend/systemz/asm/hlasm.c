@@ -295,17 +295,8 @@ void systemz_mvs_emit_frame_base(systemz_emit_t *emit)
 {
     const char *r11 = systemz_gpr(emit, SYSTEMZ_MVS_FRAME_BASE);
     systemz_op(emit, systemz_register_form(emit, SYSTEMZ_COPY), "%s,%s", r11, systemz_gpr(emit, SYSTEMZ_MVS_SAVE_AREA));
-    if (!emit->realign)
-        return;
-    int bits = systemz_pow2_shift(emit->realign, false);
-    systemz_load_address(emit, r11, (int)emit->realign - 1, NULL, r11);
-    if (emit->desc->has_64bit_gprs) {
-        systemz_op(emit, "SRLG", "%s,%s,%d", r11, r11, bits);
-        systemz_op(emit, "SLLG", "%s,%s,%d", r11, r11, bits);
-    } else {
-        systemz_op(emit, "SRL", "%s,%d", r11, bits);
-        systemz_op(emit, "SLL", "%s,%d", r11, bits);
-    }
+    if (emit->realign)
+        systemz_emit_round_up(emit, r11, emit->realign - 1);
 }
 
 int systemz_mvs_save_area(systemz_emit_t *emit)
@@ -2395,12 +2386,19 @@ void systemz_emit_scaled_count(systemz_emit_t *emit, int reg, long long elem_siz
 void systemz_emit_round_up(systemz_emit_t *emit, const char *reg, unsigned align_mask)
 {
     if (emit->desc->has_64bit_gprs) {
-        systemz_op(emit, "AGHI", "%s,%u", reg, align_mask);
+        /* An add that cannot interrupt where the linkage leaves the
+         * fixed-point overflow unmasked. */
+        if (emit->desc->abi_ops->overflow_masked || !systemz_address_fills(emit))
+            systemz_op(emit, "AGHI", "%s,%u", reg, align_mask);
+        else
+            systemz_load_address(emit, reg, (int)align_mask, NULL, reg);
         systemz_op(emit, "NILL", "%s,%u", reg, UINT16_MAX & ~align_mask);
         return;
     }
-    systemz_load_address(emit, reg, align_mask, NULL, reg);
-    systemz_op(emit, "N", "%s,%s", reg, systemz_literal(emit, SYSTEMZ_LITERAL_BITS, 4, (int64_t)(UINT32_MAX & ~align_mask), NULL));
+    int bits = systemz_pow2_shift((int64_t)align_mask + 1, false);
+    systemz_load_address(emit, reg, (int)align_mask, NULL, reg);
+    systemz_op(emit, "SRL", "%s,%d", reg, bits);
+    systemz_op(emit, "SLL", "%s,%d", reg, bits);
 }
 
 static void systemz_emit_symbol_addr(systemz_emit_t *emit, anvil_mir_instr_info_t instr)

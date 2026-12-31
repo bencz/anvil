@@ -228,16 +228,17 @@ typedef struct {
 
 enum { SYSTEMZ_ANY = -1 };
 
-/* On a SystemZ form (`sysv`: the Linux linkage, else the HLASM one) for
+/* On a SystemZ form under linkage `abi` (ANVIL_ABI_SYSV: the Linux one;
+ * the default: the HLASM arena; ANVIL_ABI_MVS_OS: the OS linkage) for
  * `cpu`: a sequentially consistent load, store and fence, every
  * read-modify-write of `bits` with the parameter or (`constant`) a
  * constant byte as its operand, its result read (`used`) or not, and a
  * compare-and-swap; each expectation holds. */
-static bool check_systemz(anvil_arch_t architecture, bool sysv, anvil_cpu_model_t cpu, unsigned bits, bool constant, bool used,
+static bool check_systemz(anvil_arch_t architecture, anvil_abi_t abi, anvil_cpu_model_t cpu, unsigned bits, bool constant, bool used,
                           const systemz_expectation_t *expected, size_t count)
 {
     anvil_ctx_t *ctx = anvil_ctx_create_for_target(architecture, NULL);
-    bool valid = ctx && (!sysv || anvil_ctx_set_abi(ctx, ANVIL_ABI_SYSV) == ANVIL_OK) && anvil_ctx_set_cpu(ctx, cpu) == ANVIL_OK;
+    bool valid = ctx && (abi == ANVIL_ABI_DEFAULT || anvil_ctx_set_abi(ctx, abi) == ANVIL_OK) && anvil_ctx_set_cpu(ctx, cpu) == ANVIL_OK;
     anvil_module_t *module = valid ? anvil_module_create(ctx, "systemz_atomics") : NULL;
     if (!module) {
         anvil_ctx_destroy(ctx);
@@ -270,7 +271,7 @@ static bool check_systemz(anvil_arch_t architecture, bool sysv, anvil_cpu_model_
             fprintf(stderr, "%s %s: %zu found\n", expected[i].mnemonic, expected[i].operands ? expected[i].operands : "", found);
     }
     if (!valid)
-        fprintf(stderr, "SystemZ atomics (arch %d, cpu %d, %u bits, %s, %s) failed: %s\n%s\n", (int)architecture, (int)cpu, bits,
+        fprintf(stderr, "SystemZ atomics (arch %d, abi %d, cpu %d, %u bits, %s, %s) failed: %s\n%s\n", (int)architecture, (int)abi, (int)cpu, bits,
                 constant ? "constant" : "variable", used ? "used" : "unused", anvil_ctx_get_error(ctx), assembly ? assembly : "");
     free(assembly);
     anvil_module_destroy(module);
@@ -437,19 +438,24 @@ static bool check_systemz_forms(void)
     static const systemz_expectation_t mvs_z900_doublewords[] = {
         {"csg", NULL, 7}, {"bcr", "15,0", 1}, {"lg", NULL, SYSTEMZ_ANY}, {"stg", NULL, SYSTEMZ_ANY},
     };
-#define SYSTEMZ_CHECK(arch, sysv, cpu, bits, constant, used, rows) check_systemz(arch, sysv, cpu, bits, constant, used, rows, sizeof(rows) / sizeof(rows[0]))
-    bool valid = SYSTEMZ_CHECK(ANVIL_ARCH_ZARCH, true, ANVIL_CPU_ZARCH_Z900, 32, false, true, z900_words);
-    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_ZARCH, true, ANVIL_CPU_ZARCH_Z196, 32, false, true, z196_words);
-    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_ZARCH, true, ANVIL_CPU_ZARCH_Z196, 64, false, true, z196_doublewords);
-    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_ZARCH, true, ANVIL_CPU_ZARCH_Z10, 64, false, true, z10_doublewords);
-    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_ZARCH, true, ANVIL_CPU_ZARCH_Z10, 16, false, true, z10_halfwords);
-    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_ZARCH, true, ANVIL_CPU_ZARCH_Z196, 8, true, false, z196_bytes);
-    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_ZARCH, true, ANVIL_CPU_ZARCH_ZEC12, 8, true, false, zec12_bytes);
-    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_S370, false, ANVIL_CPU_S370_BASE, 8, false, true, s370_bytes);
-    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_S370_XA, false, ANVIL_CPU_S370_XA, 32, false, true, z900_words);
-    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_S390, false, ANVIL_CPU_S390_G5, 16, false, true, s390_halfwords);
-    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_ZARCH, false, ANVIL_CPU_ZARCH_Z196, 32, false, true, mvs_z196_words);
-    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_ZARCH, false, ANVIL_CPU_ZARCH_Z900, 64, false, true, mvs_z900_doublewords);
+#define SYSTEMZ_CHECK(arch, abi, cpu, bits, constant, used, rows) check_systemz(arch, abi, cpu, bits, constant, used, rows, sizeof(rows) / sizeof(rows[0]))
+    bool valid = SYSTEMZ_CHECK(ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z900, 32, false, true, z900_words);
+    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z196, 32, false, true, z196_words);
+    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z196, 64, false, true, z196_doublewords);
+    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z10, 64, false, true, z10_doublewords);
+    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z10, 16, false, true, z10_halfwords);
+    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_Z196, 8, true, false, z196_bytes);
+    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_ZARCH, ANVIL_ABI_SYSV, ANVIL_CPU_ZARCH_ZEC12, 8, true, false, zec12_bytes);
+    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_S370, ANVIL_ABI_DEFAULT, ANVIL_CPU_S370_BASE, 8, false, true, s370_bytes);
+    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_S370_XA, ANVIL_ABI_DEFAULT, ANVIL_CPU_S370_XA, 32, false, true, z900_words);
+    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_S390, ANVIL_ABI_DEFAULT, ANVIL_CPU_S390_G5, 16, false, true, s390_halfwords);
+    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z196, 32, false, true, mvs_z196_words);
+    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_ZARCH, ANVIL_ABI_DEFAULT, ANVIL_CPU_ZARCH_Z900, 64, false, true, mvs_z900_doublewords);
+    /* The OS linkage prints the same forms: it allocates the arena's registers and R11. */
+    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_S370, ANVIL_ABI_MVS_OS, ANVIL_CPU_S370_BASE, 8, false, true, s370_bytes);
+    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_S390, ANVIL_ABI_MVS_OS, ANVIL_CPU_S390_G5, 16, false, true, s390_halfwords);
+    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_ZARCH, ANVIL_ABI_MVS_OS, ANVIL_CPU_ZARCH_Z196, 32, false, true, mvs_z196_words);
+    valid &= SYSTEMZ_CHECK(ANVIL_ARCH_ZARCH, ANVIL_ABI_MVS_OS, ANVIL_CPU_ZARCH_Z900, 64, false, true, mvs_z900_doublewords);
 #undef SYSTEMZ_CHECK
     for (anvil_arch_t architecture = ANVIL_ARCH_S370; architecture <= ANVIL_ARCH_ZARCH; architecture++)
         valid &= check_systemz_pairs(architecture, architecture == ANVIL_ARCH_ZARCH);
