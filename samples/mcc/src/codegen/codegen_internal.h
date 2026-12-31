@@ -127,15 +127,9 @@ bool codegen_call_returns_twice(mcc_ast_node_t *callee);
 
 /* Convert MCC type to ANVIL type */
 anvil_type_t *codegen_type(mcc_codegen_t *cg, mcc_type_t *type);
-/* A warning at `where` when a floating constant of `size` bytes cannot
- * hold `value` (C11 6.4.4p2 and 6.6p4 require a diagnostic; clang and GCC
- * warn): past the target format's largest magnitude, an infinity or NaN
- * under a format without them, or for a float past binary32's, which an
- * f32 constant holds (anvil_const_f32) whatever the target's format. */
-void codegen_check_float_range(mcc_codegen_t *cg, double value, size_t size, mcc_location_t where);
-/* A floating literal's value in its type (an f-suffixed one rounded to
- * float), with a warning when it is out of range (strtod's infinity: past
- * the host's double as well). */
+/* A floating literal's value in its type, rounded once to the target's
+ * format (anvil_ctx_round_float), with a warning when it is out of range
+ * (strtod's infinity: past the host's double as well). */
 double codegen_float_literal(mcc_codegen_t *cg, mcc_ast_node_t *literal);
 bool codegen_type_is_record(mcc_type_t *type);
 bool codegen_abi_plan(mcc_codegen_t *cg, mcc_type_t *type, bool is_return, anvil_abi_value_plan_t *plan);

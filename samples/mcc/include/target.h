@@ -84,6 +84,10 @@ anvil_ctx_t *mcc_target_context(mcc_context_t *ctx);
 anvil_abi_t mcc_target_abi(const mcc_context_t *ctx);
 /* The target's header subdirectory under the selected linkage, or NULL. */
 const char *mcc_target_include_subdirectory(const mcc_context_t *ctx);
+/* The header subdirectory of the target's floating-point format
+ * (anvil_ctx_get_fp_format): <float.h>'s and <math.h>'s values; NULL for
+ * IEEE 754, the default headers' format. */
+const char *mcc_target_float_include_subdirectory(mcc_context_t *ctx);
 /* The execution character set: -fexec-charset's, or the target's. */
 mcc_charset_t mcc_exec_charset(const mcc_context_t *ctx);
 

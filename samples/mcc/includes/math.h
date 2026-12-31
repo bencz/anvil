@@ -6,8 +6,8 @@
 #ifndef _MATH_H
 #define _MATH_H
 
-/* Huge value (infinity) */
-#define HUGE_VAL    1e308
+/* HUGE_VAL, HUGE_VALF and INFINITY in the target's format. */
+#include <anvil_target_math.h>
 
 /* Trigonometric functions */
 extern double acos(double x);
@@ -46,6 +46,10 @@ extern double fmod(double x, double y);
 #define MATH_ERRNO          1
 #define MATH_ERREXCEPT      2
 #define math_errhandling    MATH_ERRNO
+
+/* Operations are evaluated in their types (FLT_EVAL_METHOD 0). */
+typedef float float_t;
+typedef double double_t;
 
 /* C99 float forms */
 extern float acosf(float x);

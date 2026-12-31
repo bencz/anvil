@@ -1015,9 +1015,8 @@ static anvil_value_t *codegen_expr_node(mcc_codegen_t *cg, mcc_ast_node_t *expr)
             
         case AST_FLOAT_LIT: {
             double value = codegen_float_literal(cg, expr);
-            if (expr->data.float_lit.suffix == FLOAT_SUFFIX_F)
-                return anvil_const_f32(cg->anvil_ctx, (float)value);
-            return anvil_const_f64(cg->anvil_ctx, value);
+            bool single = expr->data.float_lit.suffix == FLOAT_SUFFIX_F;
+            return anvil_const_float_rounded(cg->anvil_ctx, single ? anvil_type_f32(cg->anvil_ctx) : anvil_type_f64(cg->anvil_ctx), value);
         }
             
         case AST_CHAR_LIT:

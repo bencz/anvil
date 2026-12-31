@@ -72,6 +72,11 @@ struct mcc_preprocessor {
     /* Include paths */
     const char **include_paths;
     size_t num_include_paths;
+    /* The target's header subdirectories searched in each include path
+     * before it: its C library's and its floating-point format's (NULL
+     * where it has none); `target_subdirectories_known` once they are. */
+    const char *target_subdirectories[2];
+    bool target_subdirectories_known;
     
     /* Token buffer for output */
     mcc_token_t *output_head;

@@ -311,35 +311,45 @@ bool codegen_integer_constant(mcc_codegen_t *cg, mcc_ast_node_t *e, int64_t *out
 
 static anvil_value_t *address_value(mcc_codegen_t *cg, mcc_ast_node_t *e);
 
-static void float_range_warning(mcc_codegen_t *cg, size_t size, mcc_location_t where)
+/* The ANVIL type a floating type's constant takes (long double's folds as a double). */
+static anvil_type_t *float_kind_type(mcc_codegen_t *cg, mcc_type_kind_t kind)
 {
-    bool single = size == anvil_type_size(anvil_type_f32(cg->anvil_ctx));
-    mcc_warning_at(cg->mcc_ctx, where, "floating constant exceeds the range of '%s' on this target", single ? "float" : "double");
+    return kind == TYPE_FLOAT ? anvil_type_f32(cg->anvil_ctx) : anvil_type_f64(cg->anvil_ctx);
 }
 
-void codegen_check_float_range(mcc_codegen_t *cg, double value, size_t size, mcc_location_t where)
+/* `value` in the target's format of the floating type `kind`, rounded once. */
+static double round_to_kind(mcc_codegen_t *cg, double value, mcc_type_kind_t kind)
 {
-    bool single = size == anvil_type_size(anvil_type_f32(cg->anvil_ctx));
-    bool binary32 = !single || !isfinite(value) || isfinite((float)value);
-    if (!anvil_ctx_float_fits(cg->anvil_ctx, value, size) || !binary32)
-        float_range_warning(cg, size, where);
+    return anvil_ctx_round_float(cg->anvil_ctx, value, anvil_type_size(float_kind_type(cg, kind)));
 }
 
-static size_t codegen_float_literal_size(mcc_codegen_t *cg, mcc_ast_node_t *literal)
+/* A warning at `where` when the floating type `kind` cannot hold `value` on the target (C11 6.4.4p2 and 6.6p4 require
+ * a diagnostic; clang and GCC warn): past its format's largest magnitude, or an infinity or NaN under a format without
+ * them. */
+static void check_float_range(mcc_codegen_t *cg, double value, mcc_type_kind_t kind, mcc_location_t where)
 {
-    bool single = literal->data.float_lit.suffix == FLOAT_SUFFIX_F;
-    return anvil_type_size(single ? anvil_type_f32(cg->anvil_ctx) : anvil_type_f64(cg->anvil_ctx));
+    if (!anvil_ctx_float_fits(cg->anvil_ctx, value, anvil_type_size(float_kind_type(cg, kind))))
+        mcc_warning_at(cg->mcc_ctx, where, "floating constant exceeds the range of '%s' on this target", mcc_type_kind_name(kind));
+}
+
+static mcc_type_kind_t float_literal_kind(const mcc_ast_node_t *literal)
+{
+    switch (literal->data.float_lit.suffix) {
+        case FLOAT_SUFFIX_F: return TYPE_FLOAT;
+        case FLOAT_SUFFIX_L: return TYPE_LONG_DOUBLE;
+        default: return TYPE_DOUBLE;
+    }
 }
 
 double codegen_float_literal(mcc_codegen_t *cg, mcc_ast_node_t *literal)
 {
     double value = literal->data.float_lit.value;
-    size_t size = codegen_float_literal_size(cg, literal);
+    mcc_type_kind_t kind = float_literal_kind(literal);
     if (isinf(value))
-        float_range_warning(cg, size, literal->location);
+        mcc_warning_at(cg->mcc_ctx, literal->location, "floating constant exceeds the range of '%s' on this target", mcc_type_kind_name(kind));
     else
-        codegen_check_float_range(cg, value, size, literal->location);
-    return literal->data.float_lit.suffix == FLOAT_SUFFIX_F ? (double)(float)value : value;
+        check_float_range(cg, value, kind, literal->location);
+    return round_to_kind(cg, value, kind);
 }
 
 /* Arithmetic constant expression of floating type (C11 6.6p8). */
@@ -362,14 +372,15 @@ static bool floating_constant(mcc_codegen_t *cg, mcc_ast_node_t *e, double *out)
             if (e->data.unary_expr.op == UNOP_NEG) { *out = -a; return true; }
             if (e->data.unary_expr.op == UNOP_POS) { *out = a; return true; }
             return false;
-        case AST_BINARY_EXPR:
+        case AST_BINARY_EXPR: {
+            int warnings = cg->mcc_ctx->warning_count;
             if (!floating_constant(cg, e->data.binary_expr.lhs, &a) ||
                 !floating_constant(cg, e->data.binary_expr.rhs, &b)) return false;
-            /* A float operation converts both operands to float first (an integer one included) and gives a float (FLT_EVAL_METHOD 0). */
-            if (type && type->kind == TYPE_FLOAT) {
-                a = (float)a;
-                b = (float)b;
-            }
+            /* An operation converts both operands to its type first (an integer one included) and gives its type
+             * (FLT_EVAL_METHOD 0), each in the target's format. */
+            mcc_type_kind_t kind = type && mcc_type_is_floating(type) ? type->kind : TYPE_DOUBLE;
+            a = round_to_kind(cg, a, kind);
+            b = round_to_kind(cg, b, kind);
             switch (e->data.binary_expr.op) {
                 case BINOP_ADD: *out = a + b; break;
                 case BINOP_SUB: *out = a - b; break;
@@ -377,16 +388,21 @@ static bool floating_constant(mcc_codegen_t *cg, mcc_ast_node_t *e, double *out)
                 case BINOP_DIV: *out = a / b; break;
                 default: return false;
             }
-            if (type && type->kind == TYPE_FLOAT)
-                *out = (float)*out;
+            /* A result the format cannot hold, not even as an infinity, is its largest magnitude, with a warning unless
+             * an operand had one. */
+            double exact = *out;
+            *out = round_to_kind(cg, exact, kind);
+            if (!isinf(*out) && cg->mcc_ctx->warning_count == warnings)
+                check_float_range(cg, exact, kind, e->location);
             return true;
-        case AST_CAST_EXPR:
+        }
+        case AST_CAST_EXPR: {
             if (!floating_constant(cg, e->data.cast_expr.expr, &a)) return false;
-            if (mcc_type_is_floating(mcc_type_through_typedefs(e->data.cast_expr.target_type))) {
-                *out = mcc_type_through_typedefs(e->data.cast_expr.target_type)->size == 4 ? (float)a : a;
-                return true;
-            }
-            return false;
+            mcc_type_t *target = mcc_type_through_typedefs(e->data.cast_expr.target_type);
+            if (!target || !mcc_type_is_floating(target)) return false;
+            *out = round_to_kind(cg, a, target->kind);
+            return true;
+        }
         default:
             return false;
     }
@@ -644,17 +660,10 @@ static anvil_value_t *leaf_constant(mcc_codegen_t *cg, mcc_type_t *type,
     }
     if (mcc_type_is_floating(object)) {
         double value;
-        /* The folded value at its expression's type (C11 6.6p4), when none of its literals warned already; its conversion
-         * to the object's type, undefined past that type's range (6.3.1.5), has no diagnostic, as with clang and GCC. */
-        int warnings = cg->mcc_ctx->warning_count;
+        /* The folded value at its expression's type (C11 6.6p4); its conversion to the object's type, undefined past
+         * that type's range (6.3.1.5), has no diagnostic, as with clang and GCC. */
         if (!floating_constant(cg, init, &value)) return NULL;
-        mcc_type_t *expression = mcc_type_through_typedefs(init->type);
-        if (cg->mcc_ctx->warning_count == warnings && expression && mcc_type_is_floating(expression))
-            codegen_check_float_range(cg, value, anvil_type_size(expression->kind == TYPE_FLOAT ? anvil_type_f32(cg->anvil_ctx)
-                                                                                                  : anvil_type_f64(cg->anvil_ctx)), init->location);
-        return anvil_type_size(anvil_type) == 4
-            ? anvil_const_f32(cg->anvil_ctx, (float)value)
-            : anvil_const_f64(cg->anvil_ctx, value);
+        return anvil_const_float_rounded(cg->anvil_ctx, anvil_type, value);
     }
     if (mcc_type_is_pointer(object)) {
         if (null_pointer_value(cg, init))

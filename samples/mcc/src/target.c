@@ -348,6 +348,17 @@ const char *mcc_target_include_subdirectory(const mcc_context_t *ctx)
     return model->include_subdirectory;
 }
 
+const char *mcc_target_float_include_subdirectory(mcc_context_t *ctx)
+{
+    static const char *const by_format[] = {[ANVIL_FP_HFP] = "targets/hfp"};
+    anvil_ctx_t *target = mcc_target_context(ctx);
+    if (!target)
+        return NULL;
+    anvil_fp_format_t format = anvil_ctx_get_fp_format(target);
+    anvil_ctx_destroy(target);
+    return format >= 0 && (size_t)format < sizeof(by_format) / sizeof(by_format[0]) ? by_format[format] : NULL;
+}
+
 mcc_charset_t mcc_exec_charset(const mcc_context_t *ctx)
 {
     mcc_charset_t charset = ctx->options.exec_charset != MCC_CHARSET_TARGET ? (mcc_charset_t)ctx->options.exec_charset

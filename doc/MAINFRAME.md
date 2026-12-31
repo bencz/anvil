@@ -271,9 +271,17 @@ rule in core (`anvil_fp_hfp_constant_bits`) for the printers and
 `anvil_ctx_encode_float`. A front end diagnoses such a constant through
 `anvil_ctx_float_fits` (MCC warns, as clang and GCC do for a constant past
 IEEE's range; cobcy warns for a COMP-1 or COMP-2 value, which its 18-digit
-literals keep within HFP's range). An f32 constant holds a binary32 value, so
-a float constant past 3.4e38 cannot be made and an HFP short constant is
-rounded twice; MCC's `float.h` and `math.h` state IEEE's limits (R457). A
+literals keep within HFP's range). The shared lowering makes a constant's MIR
+immediate the image in the target's format (`anvil_fp_format_bits`), which the
+printer loads as it is. An f32 constant made with `anvil_const_float_rounded`
+is the source value rounded once to HFP short, with its whole range (1e40, a
+float above binary32's 3.4e38); MCC makes its floating literals and
+initializers so, and its `float.h` and `math.h` state HFP's limits on s370,
+s370_xa and s390 (`includes/targets/hfp`: radix 16, 6 and 14 hexadecimal
+digits, exponents -64 to 63, `HUGE_VAL` the largest double, no infinity). An
+IR constant is a double, so an HFP long constant (up to 56 significant bits)
+is the double nearest the source's value, and `DBL_MAX` the largest double
+HFP long holds (R458). A
 64-bit multiplication is inline; 64-bit division, variable shifts and
 conversions call the libgcc-named helpers as under the arena, so their
 run-time library must supply them in this linkage (PDPCLIB has none: GCCMVS
@@ -988,7 +996,10 @@ doubles and floats, aggregate results and arguments, variadic calls,
 64-bit integers, dynamic allocation, recursion: the driver prints each
 result); `tests/tk5/os_main.c`, an MCC `main` linked with PDPCLIB alone,
 prints its checks through PDPCLIB (MCC writes its strings and character
-constants in IBM-1047, as PDPCLIB reads them), every line compared. `exec`
+constants in IBM-1047, as PDPCLIB reads them), every line compared;
+`tests/tk5/float_limits.c` compares MCC's `<float.h>` and `<math.h>` values
+and its float and double constants, in data and in code, with GCCMVS's (the
+expected output records where PDPCLIB or GCCMVS differ by design, R457). `exec`
 runs the MCC execution corpus there against clang's build for 32-bit
 PowerPC Linux (ILP32, unsigned `char`, big-endian): of its 276 programs,
 162 print the same lines and return the same code at `-O2`, 161 at `-O0`

@@ -273,9 +273,17 @@ void mcc_preprocessor_add_include_path(mcc_preprocessor_t *pp, const char *path)
     if (!pp || !path)
         return;
 
-    const char *subdirectory = mcc_target_include_subdirectory(pp->ctx);
-    if (subdirectory)
+    if (!pp->target_subdirectories_known)
     {
+        pp->target_subdirectories[0] = mcc_target_include_subdirectory(pp->ctx);
+        pp->target_subdirectories[1] = mcc_target_float_include_subdirectory(pp->ctx);
+        pp->target_subdirectories_known = true;
+    }
+    for (size_t i = 0; i < sizeof(pp->target_subdirectories) / sizeof(pp->target_subdirectories[0]); i++)
+    {
+        const char *subdirectory = pp->target_subdirectories[i];
+        if (!subdirectory)
+            continue;
         size_t prefix = strlen(path);
         size_t suffix = strlen(subdirectory);
         if (prefix > SIZE_MAX - suffix - 2)

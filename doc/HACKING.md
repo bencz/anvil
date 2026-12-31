@@ -635,6 +635,9 @@ python3 tests/run_tk5.py --tk5 DIR --start run --driver tests/tk5/os_linkage_dri
     --expect tests/tk5/os_linkage.expected os_linkage.s
 samples/mcc/mcc --target=s370-mvs -std=c99 -O2 -I samples/mcc/includes -o os_main.s tests/tk5/os_main.c
 python3 tests/run_tk5.py --tk5 DIR --start run --expect tests/tk5/os_main.expected os_main.s
+samples/mcc/mcc --target=s370-mvs -std=c99 -O2 -I samples/mcc/includes -o float_limits.s tests/tk5/float_limits.c
+python3 tests/run_tk5.py --tk5 DIR --start run --driver tests/tk5/float_limits_driver.c \
+    --expect tests/tk5/float_limits.expected float_limits.s
 python3 tests/run_tk5.py --tk5 DIR --start exec --mcc-flags=-O2 \
     --ppc32-sysroot ~/.local/share/cross-sysroots/ppc32/usr/powerpc-linux-gnu samples/mcc/tests/exec/*.c
 ```

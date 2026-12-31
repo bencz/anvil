@@ -240,7 +240,11 @@ What differs between targets and their C libraries lives in `includes/targets/<n
 directory for the target model that names it (`include_subdirectory`, `src/target.c`): the psABIs' `va_list`, the
 Windows CRT's and Darwin's `assert`, the Windows CRT's standard streams and, on `s370`, `s370_xa` and `s390` under
 the OS linkage (`s370-mvs`, `s370xa-mvs`, `s390-mvs`; `include_abi`), those of PDPCLIB, GCCMVS's C library, which
-reaches them through functions (`__gtin`, `__gtout`, `__gterr`).
+reaches them through functions (`__gtin`, `__gtout`, `__gterr`). The target's floating-point format
+(`anvil_ctx_get_fp_format`) adds its own directory the same way (`mcc_target_float_include_subdirectory`):
+`includes/targets/hfp` holds `<float.h>`'s and `<math.h>`'s values for IBM hexadecimal floating point
+(`anvil_target_float.h`, `anvil_target_math.h`: radix 16, `HUGE_VAL` the largest double, `INFINITY` a float
+constant that overflows, no `NAN`), and `includes/` the IEEE 754 ones every other format takes.
 
 ## Architecture
 
