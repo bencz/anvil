@@ -31,12 +31,4 @@ int mcc_charset_char(mcc_context_t *ctx, mcc_charset_t charset, int code, bool n
 /* Whether `charset` is UTF-8, the source's own encoding. */
 bool mcc_charset_is_utf8(mcc_charset_t charset);
 
-/* The longest UTF-8 sequence, in bytes. */
-enum { MCC_UTF8_MAX = 4 };
-/* The code point of the UTF-8 sequence at bytes[*at], *at moved past it;
- * -1 when no well-formed sequence starts there. */
-long mcc_utf8_decode(const unsigned char *bytes, size_t length, size_t *at);
-/* The UTF-8 bytes of the code point `code` into bytes[0..3]; their count. */
-size_t mcc_utf8_encode(unsigned long code, unsigned char *bytes);
-
 #endif

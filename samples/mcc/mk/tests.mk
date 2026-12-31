@@ -159,7 +159,7 @@ test-unit:
 	@$(CC) $(CFLAGS) $(TESTDIR)/unit/context_target.c src/context.c src/c_std.c \
 		-o $(OBJDIR)/context_target_test
 	@$(OBJDIR)/context_target_test
-	@$(CC) $(CFLAGS) $(TESTDIR)/unit/layout.c src/context.c src/c_std.c src/target.c src/charset.c \
+	@$(CC) $(CFLAGS) $(TESTDIR)/unit/layout.c src/context.c src/c_std.c src/target.c src/charset.c src/lexer/lex_unicode.c src/lexer/lex_unicode_data.c \
 		src/types.c src/symtab.c src/builtins.c src/sema/sema_const.c $(CODEGEN_SRCS) $(ANVIL_LIB) \
 		-o $(OBJDIR)/layout_test
 	@$(OBJDIR)/layout_test

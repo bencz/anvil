@@ -1,4 +1,5 @@
 #include "mcc.h"
+#include "lexer/lex_unicode.h"
 
 #include <string.h>
 #include <strings.h>
@@ -98,43 +99,6 @@ bool mcc_charset_is_utf8(mcc_charset_t charset)
     return charset_table(charset) == NULL;
 }
 
-long mcc_utf8_decode(const unsigned char *bytes, size_t length, size_t *at)
-{
-    static const long least[] = {0, 0x80, 0x800, 0x10000};
-    unsigned char lead = bytes[*at];
-    int count = lead < 0x80 ? 0 : (lead & 0xE0) == 0xC0 ? 1 : (lead & 0xF0) == 0xE0 ? 2 : (lead & 0xF8) == 0xF0 ? 3 : -1;
-    if (count < 0 || (size_t)count >= length - *at)
-        return -1;
-    long code = count == 0 ? lead : lead & (0x3F >> count);
-    for (int i = 1; i <= count; i++) {
-        unsigned char next = bytes[*at + (size_t)i];
-        if ((next & 0xC0) != 0x80)
-            return -1;
-        code = (code << 6) | (next & 0x3F);
-    }
-    /* Overlong forms, UTF-16 surrogates and values past U+10FFFF are no characters. */
-    if (code < least[count] || (code >= 0xD800 && code <= 0xDFFF) || code > 0x10FFFF)
-        return -1;
-    *at += (size_t)count + 1;
-    return code;
-}
-
-size_t mcc_utf8_encode(unsigned long code, unsigned char *bytes)
-{
-    static const unsigned char lead[] = {0, 0, 0xC0, 0xE0, 0xF0};
-    if (code < 0x80) {
-        bytes[0] = (unsigned char)code;
-        return 1;
-    }
-    size_t count = code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
-    for (size_t i = count - 1; i > 0; i--) {
-        bytes[i] = (unsigned char)(0x80 | (code & 0x3F));
-        code >>= 6;
-    }
-    bytes[0] = (unsigned char)(lead[count] | code);
-    return count;
-}
-
 const char *mcc_charset_convert(mcc_context_t *ctx, mcc_charset_t charset, const char *bytes, size_t length, const unsigned char *numeric,
                                 size_t *out_length, mcc_location_t where)
 {
@@ -157,17 +121,20 @@ const char *mcc_charset_convert(mcc_context_t *ctx, mcc_charset_t charset, const
         }
         /* A sequence ends at an escape's byte, which stays as written. */
         size_t end = at + 1;
-        while (end < length && end < at + MCC_UTF8_MAX && !(numeric && numeric[end]))
+        while (end < length && end < at + LEX_UTF8_MAX && !(numeric && numeric[end]))
             end++;
-        long code = mcc_utf8_decode(in, end, &at);
-        if (code < 0) {
+        uint32_t code;
+        size_t count;
+        lex_utf8_status_t status = lex_utf8_decode(bytes + at, end - at, &code, &count);
+        at += count;
+        if (status != LEX_UTF8_OK) {
             if (!invalid_reported)
                 mcc_error_at(ctx, where, "a string literal holds bytes that are no UTF-8 character");
             invalid_reported = true;
-            at++;
         } else if (code > 0xFF) {
             if (!missing_reported)
-                mcc_error_at(ctx, where, "the character U+%04lX is not in the execution character set %s", code, charset_label(charset));
+                mcc_error_at(ctx, where, "the character U+%04lX is not in the execution character set %s", (unsigned long)code,
+                             charset_label(charset));
             missing_reported = true;
         } else {
             out[written++] = table[code];
