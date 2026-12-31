@@ -657,6 +657,10 @@ const char *systemz_load_op(systemz_emit_t *emit, uint16_t size_bits, anvil_mir_
 const char *systemz_store_op(systemz_emit_t *emit, uint16_t size_bits, anvil_mir_reg_class_t reg_class, bool long_disp);
 void systemz_emit_narrow_load_prefix(systemz_emit_t *emit, const anvil_mir_vreg_info_t *info, anvil_mir_vreg_t dst);
 void systemz_emit_narrow_load_suffix(systemz_emit_t *emit, const anvil_mir_vreg_info_t *info, anvil_mir_vreg_t dst);
+/* A narrow atomic result `dst`, extended by its signedness through its
+ * low word, extended through the whole register where a narrow load of it
+ * would be (systemz_extend_form then extends it no further). */
+void systemz_emit_narrow_result_extension(systemz_emit_t *emit, const anvil_mir_vreg_info_t *info, anvil_mir_vreg_t dst);
 /* The load of `def` from `address` where it needs no prefix: one load
  * extending a narrow value (LLGC, LGH...), or a byte inserted through R1
  * where the destination is the address's register (`overlaps`); false,

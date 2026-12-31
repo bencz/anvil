@@ -571,14 +571,29 @@ bool systemz_emit_narrow_load(systemz_emit_t *emit, const anvil_mir_vreg_info_t 
     return true;
 }
 
-/* A narrow load printed without its extension (IC into an uncleared
- * register, LH alone: every reader needs only the value's bits); the
- * facts claim no width for it (systemz_load_zero_extends). */
+/* Whether the narrow load or atomic result `info` of `dst` is extended
+ * through the whole register: by an extending load, or where a reader
+ * needs more than the value's bits. */
+static bool systemz_narrow_result_extended(systemz_emit_t *emit, const anvil_mir_vreg_info_t *info, anvil_mir_vreg_t dst)
+{
+    return systemz_extending_load(emit, info) || systemz_narrow_needs_extension(emit, info, dst);
+}
+
+void systemz_emit_narrow_result_extension(systemz_emit_t *emit, const anvil_mir_vreg_info_t *info, anvil_mir_vreg_t dst)
+{
+    if (systemz_narrow_result_extended(emit, info, dst))
+        systemz_emit_integer_normalize(emit, systemz_vreg_reg_name(emit, dst), 32, info->is_signed);
+}
+
+/* A narrow load or atomic result printed without its extension (IC into
+ * an uncleared register, LH alone: every reader needs only the value's
+ * bits); the facts claim no width for it (systemz_load_zero_extends). */
 static bool systemz_load_left_unextended(systemz_emit_t *emit, anvil_mir_vreg_t vreg)
 {
     const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(emit->mir, vreg);
-    return info && anvil_mir_isel_def_op(&emit->isel, vreg) == ANVIL_MIR_OP_LOAD && !systemz_extending_load(emit, info) &&
-           info->reg_class == ANVIL_MIR_REG_GPR && info->size_bits <= 16 && anvil_mir_isel_low_bits_only(&emit->isel, vreg);
+    anvil_mir_opcode_t op = anvil_mir_isel_def_op(&emit->isel, vreg);
+    return info && (op == ANVIL_MIR_OP_LOAD || op == ANVIL_MIR_OP_ATOMIC) && info->reg_class == ANVIL_MIR_REG_GPR && info->size_bits <= 16 &&
+           !systemz_narrow_result_extended(emit, info, vreg);
 }
 
 static void systemz_emit_copy(systemz_emit_t *emit, anvil_mir_vreg_t dst, anvil_mir_vreg_t src)
@@ -1277,9 +1292,11 @@ static systemz_extend_form_t systemz_extend_form(systemz_emit_t *emit, anvil_mir
     if (op == ANVIL_MIR_OP_ZEXT && la_fills && anvil_mir_op_is_any_compare(anvil_mir_isel_def_op(&emit->isel, src)) &&
         !anvil_mir_isel_low_bits_only(&emit->isel, src))
         return SYSTEMZ_EXTEND_COPY;
-    /* A narrow load printed extended by its signedness (an extending load,
-     * or its suffix: to the whole register) needs no other. */
-    if (src_info->size_bits <= 16 && src_info->is_signed == (op == ANVIL_MIR_OP_SEXT) && anvil_mir_isel_def_op(&emit->isel, src) == ANVIL_MIR_OP_LOAD &&
+    /* A narrow load or atomic result printed extended by its signedness
+     * (an extending load, or its suffix: to the whole register) needs no
+     * other. */
+    anvil_mir_opcode_t src_op = anvil_mir_isel_def_op(&emit->isel, src);
+    if (src_info->size_bits <= 16 && src_info->is_signed == (op == ANVIL_MIR_OP_SEXT) && (src_op == ANVIL_MIR_OP_LOAD || src_op == ANVIL_MIR_OP_ATOMIC) &&
         !systemz_load_left_unextended(emit, src))
         return SYSTEMZ_EXTEND_COPY;
     /* A value already zero above its width needs no mask: a copy within

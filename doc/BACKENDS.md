@@ -3673,8 +3673,11 @@ run-time library's routines before that point.
   byte (the constant registerless, `systemz_atomic_takes_immediate`). The
   field's shifted operand, mask and new value live in R5, R4 and R3, the
   instruction's declared scratch (`systemz_declare_atomic_scratch`,
-  `systemz_atomic_scratch`). The 31-bit forms refuse 64-bit atomics (a `CDS`
-  on an even/odd pair, R107). `atomic_regression` checks the forms per CPU
+  `systemz_atomic_scratch`). The field's old value is extended through the
+  whole register as a narrow load of it would be
+  (`systemz_emit_narrow_result_extension`), so an extension reading it prints
+  nothing more. The 31-bit forms refuse 64-bit atomics (a `CDS` on an
+  even/odd pair, R107). `atomic_regression` checks the forms per CPU
   model and syntax, `condition_flags_regression` that a compare's readers
   after one test again, and `tests/run_qemu.py --arch=s390x` runs the
   atomic runtime (every width at every aligned offset, bytes and halfwords

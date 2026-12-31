@@ -35,7 +35,10 @@
  * shifted new value of a compare.  Call-clobbered under the Linux linkage,
  * and none of the spill scratch registers. */
 static const int systemz_atomic_temps[] = {5, 4, 3};
-enum { SYSTEMZ_ATOMIC_ADDRESS = 14, SYSTEMZ_WORD_BYTES = 4, SYSTEMZ_BYTE_BITS = 8, SYSTEMZ_BYTE_SHIFT = 3, SYSTEMZ_WORD_BITS = SYSTEMZ_WORD_BYTES * SYSTEMZ_BYTE_BITS };
+enum { SYSTEMZ_ATOMIC_ADDRESS = 14, SYSTEMZ_WORD_BYTES = 4, SYSTEMZ_BYTE_SHIFT = 3, SYSTEMZ_WORD_BITS = SYSTEMZ_WORD_BYTES * CHAR_BIT };
+/* BCR's masks that serialize with no branch (register 0): every condition
+ * code, or all but 3, the fast form (SA22-7832, "BRANCH ON CONDITION"). */
+enum { SYSTEMZ_SERIALIZE = SYSTEMZ_CC_ANY, SYSTEMZ_FAST_SERIALIZE = SYSTEMZ_CC_ANY ^ SYSTEMZ_CC_THREE };
 
 static unsigned systemz_atomic_bits(const anvil_mir_func_t *mir, size_t index, const anvil_mir_instr_info_t *info)
 {
@@ -83,7 +86,7 @@ static bool systemz_serializes(const anvil_mir_func_t *mir, size_t index)
 
 static void systemz_serialize(systemz_emit_t *emit)
 {
-    systemz_op(emit, "BCR", "%u,0", emit->features & ANVIL_FEATURE_ZARCH_FAST_SERIAL ? 14u : 15u);
+    systemz_op(emit, "BCR", "%d,0", emit->features & ANVIL_FEATURE_ZARCH_FAST_SERIAL ? SYSTEMZ_FAST_SERIALIZE : SYSTEMZ_SERIALIZE);
 }
 
 /* The storage operand at the register `base`: RX and RXY forms name no
@@ -164,7 +167,7 @@ static void systemz_field_value(systemz_emit_t *emit, int reg, const char *value
 
 /* The field's old value from the word in temporary `word`: shifted to the
  * word's top, then down to the result's low bits, extended by its
- * signedness. */
+ * signedness (through the whole register as a narrow load would be). */
 static void systemz_field_result(systemz_emit_t *emit, anvil_mir_vreg_t def, const char *pointer, int word, unsigned bits)
 {
     if (!systemz_result_read(emit, def))
@@ -175,7 +178,7 @@ static void systemz_field_result(systemz_emit_t *emit, anvil_mir_vreg_t def, con
     systemz_op(emit, systemz_form(SYSTEMZ_COPY, false), "%s,%s", dst, systemz_temp(emit, word));
     systemz_shift(emit, "SLL", dst, SYSTEMZ_ATOMIC_ADDRESS, 0);
     systemz_shift(emit, info->is_signed ? "SRA" : "SRL", dst, -1, SYSTEMZ_WORD_BITS - bits);
-    systemz_emit_integer_normalize(emit, dst, SYSTEMZ_WORD_BITS, info->is_signed);
+    systemz_emit_narrow_result_extension(emit, info, def);
 }
 
 /* A loop label of the instruction's own. */
@@ -245,7 +248,7 @@ static void systemz_rmw_whole(systemz_emit_t *emit, const anvil_mir_instr_info_t
 static bool systemz_byte_update(const systemz_emit_t *emit, size_t index, const anvil_mir_instr_info_t *instr, int64_t *value)
 {
     if (instr->op != ANVIL_MIR_OP_ATOMIC || instr->ir_op != ANVIL_OP_ATOMIC_RMW || !(emit->features & ANVIL_FEATURE_ZARCH_INTERLOCKED2) ||
-        !systemz_logic(instr->atomic.rmw) || systemz_atomic_bits(emit->mir, index, instr) != SYSTEMZ_BYTE_BITS || !emit->isel.use_count ||
+        !systemz_logic(instr->atomic.rmw) || systemz_atomic_bits(emit->mir, index, instr) != CHAR_BIT || !emit->isel.use_count ||
         systemz_result_read(emit, instr->def))
         return false;
     return anvil_mir_isel_constant(&emit->isel, anvil_mir_get_instr_use(emit->mir, index, 1), value);

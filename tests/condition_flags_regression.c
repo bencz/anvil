@@ -452,13 +452,16 @@ static bool hlasm_mnemonic(const char *line, char *mnemonic, size_t size)
  * after it fails the walk, which these cases never expect.  Calls and the
  * atomics' store-conditional instructions change them.  The readers are
  * the conditional moves and sets selects print; a branch may read a
- * setter of its own (an exclusive loop's store, a counter's add). */
+ * setter of its own (an exclusive loop's store, a counter's add): the
+ * reader right after one of `swaps` (a SystemZ compare-and-swap, whose
+ * loop branches on it) reads that one's flags. */
 typedef struct {
     bool hlasm;
     bool records;
     const char *const *setters;
     const char *const *writers;
     const char *const *readers;
+    const char *const *swaps;
 } flag_rules_t;
 
 static const char *const x86_setters[] = {"cmpb", "cmpw", "cmpl", "cmpq", "test*", "ucomis*", "comis*", "fucomi*", NULL};
@@ -484,10 +487,13 @@ static const char *const hlasm_writers[] = {"A*", "S", "SY", "SH", "SHY", "SP", 
 static const char *const hlasm_readers[] = {"LOC*", "SEL*", "BRC", "BRCL", "BC", "JE", "JNE", "JL", "JNL", "JH", "JNH", "JO", "JNO", "JGE", "JGNE", "JGL",
                                             "JGNL", "JGH", "JGNH", "JGO", "JGNO", "BE", "BNE", "BL", "BNL", "BH", "BNH", "BO", "BNO", NULL};
 
-static const flag_rules_t x86_rules = {false, false, x86_setters, x86_writers, x86_readers};
-static const flag_rules_t arm64_rules = {false, false, arm64_setters, arm64_writers, arm64_readers};
-static const flag_rules_t ppc_rules = {false, true, ppc_setters, ppc_writers, ppc_readers};
-static const flag_rules_t hlasm_rules = {true, false, hlasm_setters, hlasm_writers, hlasm_readers};
+static const char *const no_swaps[] = {NULL};
+static const char *const hlasm_swaps[] = {"CS", "CSG", NULL};
+
+static const flag_rules_t x86_rules = {false, false, x86_setters, x86_writers, x86_readers, no_swaps};
+static const flag_rules_t arm64_rules = {false, false, arm64_setters, arm64_writers, arm64_readers, no_swaps};
+static const flag_rules_t ppc_rules = {false, true, ppc_setters, ppc_writers, ppc_readers, no_swaps};
+static const flag_rules_t hlasm_rules = {true, false, hlasm_setters, hlasm_writers, hlasm_readers, hlasm_swaps};
 
 static const flag_rules_t *flag_rules(anvil_arch_t arch)
 {
@@ -537,7 +543,7 @@ static bool line_mnemonic(const flag_rules_t *rules, const char *line, char *mne
  * whether one lies after a reader and before another. */
 static int flag_readers_hold(const char *text, const flag_rules_t *rules, const char *form, int *forms, bool *between)
 {
-    bool valid = false, after_reader = false, inside = false;
+    bool valid = false, after_reader = false, inside = false, after_swap = false;
     int readers = 0, seen = 0;
     for (const char *line = text; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL) {
         char mnemonic[24];
@@ -550,14 +556,13 @@ static int flag_readers_hold(const char *text, const flag_rules_t *rules, const 
             seen++;
             after_reader |= readers > 0;
         }
-        /* A SystemZ atomic loop's own branch reads its CS. */
-        bool loop_branch = strstr(held, "ATOM_") != NULL;
-        if (mnemonic_in(mnemonic, rules->readers) && !loop_branch) {
+        if (mnemonic_in(mnemonic, rules->readers) && !after_swap) {
             if (!valid)
                 return -1;
             inside |= after_reader;
             readers++;
         }
+        after_swap = mnemonic_in(mnemonic, rules->swaps);
         size_t length = strlen(mnemonic);
         if (mnemonic_in(mnemonic, rules->setters))
             valid = true;
@@ -585,6 +590,7 @@ static void test_flag_rules(void)
         {&ppc_rules, "\tcmpw 0, %r3, %r4\n\tisel %r5, %r6, %r7, 0\n\tstwcx. %r8, 0, %r9\n\tisel %r5, %r7, %r6, 0\n"},
         {&hlasm_rules, "         CR    R2,R3\n         LOCGR R4,R5,4\n         AR    R6,R7\n         LOCGR R4,R6,4\n"},
         {&hlasm_rules, "         CR    R2,R3\n         BALR  R14,R15\n         LOCGR R4,R6,4\n"},
+        {&hlasm_rules, "         CR    R2,R3\n         CS    R0,R1,0(R14)\n         BRC   4,LOOP\n         LOCGR R4,R6,4\n"},
     };
     for (size_t k = 0; k < sizeof(lost) / sizeof(lost[0]); k++) {
         char message[80];

@@ -308,6 +308,48 @@ static bool check_systemz_pairs(anvil_arch_t architecture, bool wide_registers)
     return valid;
 }
 
+/* How a narrow atomic result is read in check_systemz_extension. */
+typedef enum { SYSTEMZ_WIDENED, SYSTEMZ_LOADED } systemz_result_use_t;
+
+/* The old value of a halfword's (`is_signed`) or byte's atomic add, or
+ * (SYSTEMZ_LOADED) a halfword's or byte's atomic load, extended to 64 bits
+ * by its signedness, on the Linux form (`sysv`) or the HLASM one for
+ * `cpu`: the result's extension through the whole register is the only
+ * one, `extend` printed `count` times and `again` never (LGHR or LLGCR
+ * after LGFR or LLGFR with the extended-immediate facility; without it a
+ * second shift pair and LGFR; an extending load's LGH or LLGC). */
+static bool check_systemz_extension(bool sysv, anvil_cpu_model_t cpu, bool is_signed, systemz_result_use_t use, const char *extend, size_t count,
+                                    const char *again)
+{
+    anvil_ctx_t *ctx = anvil_ctx_create_for_target(ANVIL_ARCH_ZARCH, NULL);
+    bool valid = ctx && (!sysv || anvil_ctx_set_abi(ctx, ANVIL_ABI_SYSV) == ANVIL_OK) && anvil_ctx_set_cpu(ctx, cpu) == ANVIL_OK;
+    anvil_module_t *module = valid ? anvil_module_create(ctx, "systemz_extension") : NULL;
+    if (!module) {
+        anvil_ctx_destroy(ctx);
+        return false;
+    }
+    anvil_type_t *field = is_signed ? anvil_type_i16(ctx) : anvil_type_u8(ctx), *wide = is_signed ? anvil_type_i64(ctx) : anvil_type_u64(ctx);
+    anvil_type_t *params[] = {anvil_type_ptr(ctx, field), field};
+    anvil_func_t *func = anvil_func_create(module, "extended", anvil_type_func(ctx, wide, params, 2, false), ANVIL_LINK_EXTERNAL);
+    anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+    anvil_value_t *address = anvil_func_get_param(func, 0);
+    anvil_value_t *old = use == SYSTEMZ_LOADED ? anvil_build_atomic_load(ctx, address, ANVIL_ORDER_ACQUIRE, "old")
+                                               : anvil_build_atomic_rmw(ctx, ANVIL_ATOMIC_ADD, address, anvil_func_get_param(func, 1), ANVIL_ORDER_SEQ_CST, "old");
+    anvil_value_t *result = !old ? NULL : is_signed ? anvil_build_sext(ctx, old, wide, "widened") : anvil_build_zext(ctx, old, wide, "widened");
+    bool built = result && anvil_build_ret(ctx, result);
+    char *assembly = NULL;
+    size_t length = 0;
+    valid = built && anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly && count_instructions(assembly, extend, NULL) == count &&
+            count_instructions(assembly, again, NULL) == 0;
+    if (!valid)
+        fprintf(stderr, "SystemZ atomic result extension (cpu %d, %s, use %d) failed: %s\n%s\n", (int)cpu, is_signed ? "signed" : "unsigned", (int)use,
+                anvil_ctx_get_error(ctx), assembly ? assembly : "");
+    free(assembly);
+    anvil_module_destroy(module);
+    anvil_ctx_destroy(ctx);
+    return valid;
+}
+
 /* Orders below sequential consistency print no serialization on SystemZ:
  * a relaxed and an acquire load, a release store, the acquire, release and
  * acq_rel fences; a sequentially consistent fence after a call still
@@ -438,6 +480,13 @@ int main(void)
         forms &= check_operations(architecture, cpu, 8, false, locked_bytes, sizeof(locked_bytes) / sizeof(locked_bytes[0])) &&
                  check_operations(architecture, cpu, 16, false, locked_words, sizeof(locked_words) / sizeof(locked_words[0]));
     }
-    bool systemz = check_systemz_forms() && check_systemz_orders();
+    bool systemz = check_systemz_forms() && check_systemz_orders() &&
+                   check_systemz_extension(true, ANVIL_CPU_ZARCH_Z10, true, SYSTEMZ_WIDENED, "lgfr", 1, "lghr") &&
+                   check_systemz_extension(true, ANVIL_CPU_ZARCH_Z10, false, SYSTEMZ_WIDENED, "llgfr", 1, "llgcr") &&
+                   check_systemz_extension(true, ANVIL_CPU_ZARCH_Z900, true, SYSTEMZ_WIDENED, "lgfr", 1, "lghr") &&
+                   /* HLASM's linkage passes the halfword in storage: its load's LGFR, then the result's. */
+                   check_systemz_extension(false, ANVIL_CPU_ZARCH_Z10, true, SYSTEMZ_WIDENED, "LGFR", 2, "LGHR") &&
+                   check_systemz_extension(true, ANVIL_CPU_ZARCH_Z10, true, SYSTEMZ_LOADED, "lgh", 1, "lghr") &&
+                   check_systemz_extension(true, ANVIL_CPU_ZARCH_Z10, false, SYSTEMZ_LOADED, "llgc", 1, "llgcr");
     return x64 && arm64 && lse && i386 && forms && systemz ? 0 : 1;
 }
