@@ -493,12 +493,6 @@ typedef struct anvil_systemz_abi_ops {
      * prologue realigns, kept out of such a function's allocation pool (-1:
      * the linkage reaches its caller's storage otherwise). */
     int realign_entry_reg;
-    /* Whether the prologue realigns a frame whose slots ask for more than
-     * the stack's alignment (anvil_mir_frame_realignment), so a frame slot
-     * may take up to ANVIL_MIR_FRAME_ALIGN_MAX; a linkage whose prologue
-     * does not leaves it false, and its stack objects take at most the
-     * stack's alignment (max_stack_alignment). */
-    bool realigns_frame;
     /* Facilities the linkage's code assumes of every CPU (the Linux form
      * bases nothing in R15, the stack pointer, so it needs the relative
      * branches and LARL of the immediate-and-relative facility). */
@@ -657,16 +651,16 @@ const char *systemz_load_op(systemz_emit_t *emit, uint16_t size_bits, anvil_mir_
 const char *systemz_store_op(systemz_emit_t *emit, uint16_t size_bits, anvil_mir_reg_class_t reg_class, bool long_disp);
 void systemz_emit_narrow_load_prefix(systemz_emit_t *emit, const anvil_mir_vreg_info_t *info, anvil_mir_vreg_t dst);
 void systemz_emit_narrow_load_suffix(systemz_emit_t *emit, const anvil_mir_vreg_info_t *info, anvil_mir_vreg_t dst);
-/* A narrow atomic result `dst`, extended by its signedness through its
- * low word, extended through the whole register where a narrow load of it
- * would be (systemz_extend_form then extends it no further). */
-void systemz_emit_narrow_result_extension(systemz_emit_t *emit, const anvil_mir_vreg_info_t *info, anvil_mir_vreg_t dst);
 /* The load of `def` from `address` where it needs no prefix: one load
  * extending a narrow value (LLGC, LGH...), or a byte inserted through R1
  * where the destination is the address's register (`overlaps`); false,
  * nothing printed, otherwise. */
 bool systemz_emit_narrow_load(systemz_emit_t *emit, const anvil_mir_vreg_info_t *info, anvil_mir_vreg_t def, const char *address, bool overlaps,
                               bool long_displacement);
+/* A narrow atomic result `dst`, extended by its signedness through its
+ * low word, extended through the whole register where a narrow load of it
+ * would be (systemz_extend_form then extends it no further). */
+void systemz_emit_narrow_result_extension(systemz_emit_t *emit, const anvil_mir_vreg_info_t *info, anvil_mir_vreg_t dst);
 /* Register `reg` holding a `bits`-wide integer extended by its signedness
  * through the whole register. */
 void systemz_emit_integer_normalize(systemz_emit_t *emit, const char *reg, uint16_t bits, bool is_signed);

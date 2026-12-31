@@ -197,7 +197,7 @@ bool systemz_mvs_prepare_frame(systemz_emit_t *emit)
 {
     emit->frame_reg = SYSTEMZ_MVS_FRAME_BASE;
     emit->entry_reg = -1;
-    emit->realign = emit->desc->abi_ops->realigns_frame ? anvil_mir_frame_realignment(emit->mir, 1) : 0;
+    emit->realign = anvil_mir_frame_realignment(emit->mir, 1);
     emit->fpr_save_offset = -1;
     emit->image_temp_offset = (int)emit->desc->fp_temp_offset;
     size_t num_instrs = anvil_mir_num_instrs(emit->mir), num_frame, num_spills;
@@ -285,21 +285,27 @@ bool systemz_mvs_prepare_frame(systemz_emit_t *emit)
     return anvil_add_align_int(offset, 0, (int)emit->desc->stack_alignment, &emit->frame_size);
 }
 
+/* MHI/MGHI is one instruction: only a power of two becomes a shift. */
+static int systemz_pow2_shift(int64_t value, bool wide)
+{
+    unsigned shift;
+    return anvil_mir_isel_mul_form(value, wide ? 64 : 32, &shift) == ANVIL_MIR_MUL_SHIFT ? (int)shift : -1;
+}
+
 void systemz_mvs_emit_frame_base(systemz_emit_t *emit)
 {
     const char *r11 = systemz_gpr(emit, SYSTEMZ_MVS_FRAME_BASE);
     systemz_op(emit, systemz_register_form(emit, SYSTEMZ_COPY), "%s,%s", r11, systemz_gpr(emit, SYSTEMZ_MVS_SAVE_AREA));
     if (!emit->realign)
         return;
-    unsigned bits = 0;
-    anvil_mir_isel_mul_form(emit->realign, 32, &bits);
+    int bits = systemz_pow2_shift(emit->realign, false);
     systemz_load_address(emit, r11, (int)emit->realign - 1, NULL, r11);
     if (emit->desc->has_64bit_gprs) {
-        systemz_op(emit, "SRLG", "%s,%s,%u", r11, r11, bits);
-        systemz_op(emit, "SLLG", "%s,%s,%u", r11, r11, bits);
+        systemz_op(emit, "SRLG", "%s,%s,%d", r11, r11, bits);
+        systemz_op(emit, "SLLG", "%s,%s,%d", r11, r11, bits);
     } else {
-        systemz_op(emit, "SRL", "%s,%u", r11, bits);
-        systemz_op(emit, "SLL", "%s,%u", r11, bits);
+        systemz_op(emit, "SRL", "%s,%d", r11, bits);
+        systemz_op(emit, "SLL", "%s,%d", r11, bits);
     }
 }
 
@@ -754,13 +760,6 @@ static bool systemz_operand_wide(const systemz_emit_t *emit, anvil_mir_vreg_t vr
 {
     const anvil_mir_vreg_info_t *info = anvil_mir_get_vreg_info(emit->mir, vreg);
     return info && info->size_bits > 32 && emit->desc->has_64bit_gprs;
-}
-
-/* MHI/MGHI is one instruction: only a power of two becomes a shift. */
-static int systemz_pow2_shift(int64_t value, bool wide)
-{
-    unsigned shift;
-    return anvil_mir_isel_mul_form(value, wide ? 64 : 32, &shift) == ANVIL_MIR_MUL_SHIFT ? (int)shift : -1;
 }
 
 /* Whether the CPU has RISBG (rotate then insert selected bits, z10's

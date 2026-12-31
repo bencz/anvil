@@ -340,9 +340,7 @@ static void m68k_slot_operand(m68k_emit_t *emit, int offset, int64_t disp, char 
  * incoming slot is the caller's, off the frame pointer. */
 static void m68k_local_operand(m68k_emit_t *emit, int slot, int offset, int64_t disp, char out[M68K_OPERAND])
 {
-    anvil_mir_frame_slot_info_t info;
-    bool incoming = slot >= 0 && anvil_mir_get_frame_slot_info(emit->mir, slot, &info) && info.incoming;
-    if (!emit->realign || incoming) {
+    if (!emit->realign || !anvil_mir_slot_is_own(emit->mir, slot)) {
         m68k_slot_operand(emit, offset, disp, out);
         return;
     }
@@ -361,8 +359,8 @@ static bool m68k_slot_location(const void *printer, int slot, unsigned *dwarf_re
         return false;
     *dwarf_register = M68K_DWARF_FRAME_POINTER;
     *offset = -(int64_t)emit->frame_slot_offsets[slot];
-    if (emit->realign && !info.incoming) {
-        /* d0 to d7, then a0 to a7. */
+    if (emit->realign && anvil_mir_slot_is_own(emit->mir, slot)) {
+        /* MachineIR numbers the registers as DWARF does. */
         *dwarf_register = (unsigned)emit->abi->realign_base_reg;
         *offset += emit->local_bias;
     }
@@ -793,12 +791,11 @@ static bool m68k_prepare_frame(m68k_emit_t *emit)
     emit->realign = anvil_mir_frame_realignment(mir, M68K_WORD_BYTES);
     emit->num_saved_gprs = anvil_mir_isel_saved_registers(mir, &emit->isel, ANVIL_MIR_REG_GPR, emit->abi->alloc_gpr, emit->abi->num_alloc_gpr,
                                                           emit->abi->call_gpr_clobbers, saved);
-    /* The realigned frame's base, out of the allocation's pool (MachineIR
-     * allocated elsewhere must leave it), is the caller's register. */
-    if (emit->realign && (emit->num_saved_gprs >= M68K_NUM_GPR || anvil_mir_isel_writes(mir, &emit->isel, ANVIL_MIR_REG_GPR, emit->abi->realign_base_reg)))
+    /* The realigned frame's base is the caller's register. */
+    if (emit->realign &&
+        !anvil_mir_isel_save_frame_base(mir, &emit->isel, ANVIL_MIR_REG_GPR, emit->abi->realign_base_reg, saved, &emit->num_saved_gprs,
+                                        sizeof(saved) / sizeof(saved[0])))
         return false;
-    if (emit->realign)
-        saved[emit->num_saved_gprs++] = emit->abi->realign_base_reg;
     /* movem stores in register order (d0-d7, a0-a7) upward. */
     for (int reg = 0, n = 0; reg < M68K_NUM_GPR; reg++)
         for (size_t s = 0; s < emit->num_saved_gprs; s++)

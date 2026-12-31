@@ -155,8 +155,7 @@ const char *x86_gas_frame(x86_gas_t *gas, int disp)
  * slot_reg: a slot of a realigned frame's own. */
 static bool slot_realigned(const x86_gas_t *gas, int slot)
 {
-    anvil_mir_frame_slot_info_t info;
-    return gas->slot_reg && (slot < 0 || (anvil_mir_get_frame_slot_info(gas->mir, slot, &info) && !info.incoming));
+    return gas->slot_reg && anvil_mir_slot_is_own(gas->mir, slot);
 }
 
 /* A frame slot's displacement from the register it is addressed from. */
@@ -2380,6 +2379,11 @@ void x86_gas_emit_incoming_stack_arg(x86_gas_t *gas, size_t index, const anvil_m
         emit_gpr_load(gas, mem, def_info, def);
 }
 
+void x86_gas_probe_label(x86_gas_t *gas, const char *before, size_t id, const char *role, const char *after)
+{
+    anvil_strbuf_appendf(&gas->code, "%s%s%s_probe_%zu_%s%s", before, gas->format->local_label_prefix, anvil_mir_func_name(gas->mir), id, role, after);
+}
+
 void x86_gas_emit_dyn_alloca(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info)
 {
     anvil_mir_vreg_t count = anvil_mir_get_instr_use(gas->mir, index, 0);
@@ -2406,7 +2410,8 @@ void x86_gas_emit_dyn_alloca(x86_gas_t *gas, size_t index, const anvil_mir_instr
         anvil_strbuf_appendf(&gas->code, "\tadd%s $%d, %%%s\n", suffix, gas->outgoing_size, scratch);
     if (gas->stack_probe)
         gas->stack_probe(gas, index);
-    anvil_strbuf_appendf(&gas->code, "\tsub%s %%%s, %%%s\n", suffix, scratch, gas->stack_reg);
+    else
+        anvil_strbuf_appendf(&gas->code, "\tsub%s %%%s, %%%s\n", suffix, scratch, gas->stack_reg);
     anvil_strbuf_appendf(&gas->code, "\tlea%s %d(%%%s), %%%s\n", suffix, gas->outgoing_size, gas->stack_reg, x86_gas_gpr(dst, pointer));
 }
 

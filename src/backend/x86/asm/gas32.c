@@ -211,11 +211,10 @@ static bool x86_prepare_frame(x86_mir_emit_t *emit)
     size_t count = anvil_mir_isel_saved_registers(emit->base.mir, &emit->base.isel, ANVIL_MIR_REG_GPR, pool, (size_t)pool_size, convention->call_gpr_clobbers,
                                                   saved);
     emit->realign_based = x86_realign_based(emit->base.mir);
-    /* The base is out of the pool: MachineIR allocated elsewhere must leave it. */
-    if (emit->realign_based && anvil_mir_isel_writes(emit->base.mir, &emit->base.isel, ANVIL_MIR_REG_GPR, X86_32_REALIGN_BASE))
+    if (emit->realign_based &&
+        !anvil_mir_isel_save_frame_base(emit->base.mir, &emit->base.isel, ANVIL_MIR_REG_GPR, X86_32_REALIGN_BASE, saved, &count,
+                                        sizeof(saved) / sizeof(saved[0])))
         return false;
-    if (emit->realign_based)
-        saved[count++] = X86_32_REALIGN_BASE;
     for (size_t c = 0; c < count; c++) {
         emit->gpr_save_offsets[saved[c]] = offset = first_save + 4 * emit->num_pushes;
         emit->num_pushes++;
@@ -325,6 +324,37 @@ static void x86_emit_func_header(x86_mir_emit_t *emit)
 
 static void x86_emit_frame_entry(x86_mir_emit_t *emit);
 
+/* Before the frame lowers ESP by at most `distance` bytes (a guard page
+ * or more), the pages below it are touched in order from the top, each
+ * within a page of the last (the system commits its guard page only
+ * then); EAX counts and is kept, ESP is back where it was after the loop.
+ * Only COFF has a guard page, and it prints no CFI. */
+static void x86_emit_frame_probe(x86_mir_emit_t *emit, int distance)
+{
+    int page = emit->plat->format->stack_guard_page;
+    anvil_strbuf_appendf(&emit->base.code, "\tpushl %%eax\n\tmovl $%d, %%eax\n", -page);
+    x86_gas_probe_label(&emit->base, "", SIZE_MAX, "loop", ":\n");
+    anvil_strbuf_appendf(&emit->base.code, "\ttestb $0, 4(%%esp,%%eax)\n\tsubl $%d, %%eax\n\tcmpl $%d, %%eax\n", page, -distance);
+    x86_gas_probe_label(&emit->base, "\tjg ", SIZE_MAX, "loop", "\n");
+    anvil_strbuf_appendf(&emit->base.code, "\ttestb $0, %d(%%esp)\n\tpopl %%eax\n", 4 - distance);
+}
+
+/* A dynamic allocation of the bytes in EAX (alloca_scratch, the
+ * instruction's clobber) lowers ESP a page at a time, touching each, then
+ * by the rest, touching its end; EBP bases the frame. */
+static void x86_alloca_probe(void *gas, size_t index)
+{
+    x86_mir_emit_t *emit = gas;
+    int page = emit->plat->format->stack_guard_page;
+    x86_gas_probe_label(&emit->base, "", index, "loop", ":\n");
+    anvil_strbuf_appendf(&emit->base.code, "\tcmpl $%d, %%eax\n", page);
+    x86_gas_probe_label(&emit->base, "\tjb ", index, "done", "\n");
+    anvil_strbuf_appendf(&emit->base.code, "\tsubl $%d, %%esp\n\ttestb $0, (%%esp)\n\tsubl $%d, %%eax\n", page, page);
+    x86_gas_probe_label(&emit->base, "\tjmp ", index, "loop", "\n");
+    x86_gas_probe_label(&emit->base, "", index, "done", ":\n");
+    anvil_strbuf_append(&emit->base.code, "\tsubl %eax, %esp\n\ttestb $0, (%esp)\n");
+}
+
 static void x86_emit_prologue(x86_mir_emit_t *emit)
 {
     bool cfi = emit->plat->format->cfi;
@@ -346,6 +376,10 @@ static void x86_emit_frame_entry(x86_mir_emit_t *emit)
         anvil_strbuf_append(&emit->base.code, "\tmovl %esp, %ebp\n");
         if (cfi)
             anvil_strbuf_append(&emit->base.code, "\t.cfi_def_cfa_register %ebp\n");
+        /* The realignment lowers ESP by less than its alignment. */
+        int distance = emit->base.frame_size + (emit->realign ? (int)emit->realign + emit->realign_size : 0);
+        if (emit->plat->format->stack_guard_page && distance >= emit->plat->format->stack_guard_page)
+            x86_emit_frame_probe(emit, distance);
         if (emit->base.frame_size > 0)
             anvil_strbuf_appendf(&emit->base.code, "\tsubl $%d, %%esp\n", emit->base.frame_size);
         if (emit->realign)
@@ -364,6 +398,8 @@ static void x86_emit_frame_entry(x86_mir_emit_t *emit)
             }
         }
         int rest = emit->base.frame_size + 4 - 4 * emit->num_pushes;
+        if (emit->plat->format->stack_guard_page && rest >= emit->plat->format->stack_guard_page)
+            x86_emit_frame_probe(emit, rest);
         if (rest > 0) {
             anvil_strbuf_appendf(&emit->base.code, "\tsubl $%d, %%esp\n", rest);
             if (cfi)
@@ -691,6 +727,7 @@ static void x86_mode(x86_gas_t *gas, const void *user)
     /* Above the saved EBP and the return address. */
     gas->incoming_base = 8;
     gas->alloca_scratch = X86_EAX;
+    gas->stack_probe = plat && plat->format->stack_guard_page ? x86_alloca_probe : NULL;
     gas->atomic_temp = X86_ATOMIC_TEMP;
     gas->atomic_temp_scratch = true;
     gas->has_byte = x86_reg_has_byte;

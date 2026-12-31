@@ -343,11 +343,8 @@ static bool elf_prepare_frame(systemz_emit_t *emit)
     bool dynamic = anvil_mir_moves_stack_pointer(mir);
     int start = 0, end = 0;
     size_t num_frame, num_spills;
-    emit->realign = abi->realigns_frame ? anvil_mir_frame_realignment(mir, 1) : 0;
+    emit->realign = anvil_mir_frame_realignment(mir, 1);
     emit->entry_reg = emit->realign ? abi->realign_entry_reg : -1;
-    /* Out of the pool (MachineIR allocated elsewhere must leave it). */
-    if (emit->entry_reg >= 0 && anvil_mir_isel_writes(mir, &emit->isel, ANVIL_MIR_REG_GPR, emit->entry_reg))
-        return false;
     uint32_t align = emit->realign ? emit->realign : emit->desc->stack_alignment;
     anvil_mir_slot_rules_t rules = {1, align, 0, emit->desc->stack_alignment, false, 0, 0};
     if (!anvil_mir_outgoing_area(mir, ELF_SLOT, (int)emit->desc->save_area_size, emit->desc->stack_alignment, &start) ||
@@ -387,13 +384,13 @@ static bool elf_prepare_frame(systemz_emit_t *emit)
 
     count = anvil_mir_isel_saved_registers(mir, &emit->isel, ANVIL_MIR_REG_GPR, emit->desc->alloc_gpr_regs, emit->desc->num_alloc_gpr_regs,
                                            abi->call_gpr_clobbers, saved);
+    if (emit->realign && !anvil_mir_isel_save_frame_base(mir, &emit->isel, ANVIL_MIR_REG_GPR, emit->entry_reg, saved, &count, sizeof(saved) / sizeof(saved[0])))
+        return false;
     emit->saved_gprs = 0;
     for (size_t i = 0; i < count; i++)
         emit->saved_gprs |= UINT32_C(1) << saved[i];
     if (dynamic)
         emit->saved_gprs |= UINT32_C(1) << emit->frame_reg;
-    if (emit->realign)
-        emit->saved_gprs |= UINT32_C(1) << emit->entry_reg;
     if (emit->frame_size > 0 || dynamic || emit->realign)
         emit->saved_gprs |= UINT32_C(1) << SYSTEMZ_ELF_STACK_POINTER;
     if (anvil_mir_has_returning_call(mir))
@@ -752,7 +749,6 @@ const systemz_abi_ops_t systemz_elf64_abi_ops = {
     .incoming_args_reloadable = true,
     .dynamic_frame_reg = SYSTEMZ_ELF_FRAME_POINTER,
     .realign_entry_reg = SYSTEMZ_ELF_ENTRY_POINTER,
-    .realigns_frame = true,
     .required_features = ANVIL_FEATURE_ZARCH_IMMREL,
     .call_gpr_clobbers = ELF_CALL_GPR_CLOBBERS,
     .call_fpr_clobbers = ELF_CALL_FPR_CLOBBERS,

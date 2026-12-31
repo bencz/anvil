@@ -308,6 +308,20 @@ bool anvil_mir_isel_writes(const anvil_mir_func_t *mir, const anvil_mir_isel_fac
 size_t anvil_mir_isel_saved_registers(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, anvil_mir_reg_class_t reg_class, const int *pool,
                                       size_t count, uint64_t call_clobbers, int *saved);
 
+/* An allocation pool's `count` registers less those set in `excluded` (a
+ * register numbered below 0 or from 64 is kept), in order: fills `kept`
+ * (room for `count`) and returns how many.  A frame's base register leaves the pool
+ * this way, and anvil_mir_isel_save_frame_base saves it. */
+size_t anvil_mir_isel_pool_without(const int *pool, size_t count, uint64_t excluded, int *kept);
+
+/* A frame base `reg` of `reg_class` kept out of the allocation's pool
+ * (anvil_mir_isel_pool_without) for the prologue to set: false when the
+ * printed code writes it (MachineIR allocated with another pool) or the
+ * `capacity` entries of `saved` are full, else appended to the `*count`
+ * saved registers unless listed. */
+bool anvil_mir_isel_save_frame_base(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, anvil_mir_reg_class_t reg_class, int reg, int *saved,
+                                    size_t *count, size_t capacity);
+
 /* The only reader of `index`'s result, at most `window` instructions on
  * in the same block with no call between; SIZE_MAX when there is none. */
 size_t anvil_mir_isel_only_reader(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, size_t index, size_t window);

@@ -301,13 +301,12 @@ bool anvil_mainframe_regalloc_mir_features(anvil_mir_func_t *mir, anvil_mainfram
     /* The pool less the frame's base under a dynamic allocation and the
      * entry's stack pointer in a realigned frame. */
     int gprs[SYSTEMZ_LAST_REG + 1];
-    int num_gprs = 0;
-    int dynamic = anvil_mir_moves_stack_pointer(mir) ? desc->abi_ops->dynamic_frame_reg : -1;
-    int entry = desc->abi_ops->realigns_frame && anvil_mir_frame_realignment(mir, 1) ? desc->abi_ops->realign_entry_reg : -1;
-    for (size_t i = 0; i < desc->num_alloc_gpr_regs && num_gprs < SYSTEMZ_LAST_REG + 1; i++) {
-        if (desc->alloc_gpr_regs[i] != dynamic && desc->alloc_gpr_regs[i] != entry)
-            gprs[num_gprs++] = desc->alloc_gpr_regs[i];
-    }
+    uint64_t excluded = 0;
+    if (anvil_mir_moves_stack_pointer(mir) && desc->abi_ops->dynamic_frame_reg >= 0)
+        excluded |= UINT64_C(1) << desc->abi_ops->dynamic_frame_reg;
+    if (anvil_mir_frame_realignment(mir, 1) && desc->abi_ops->realign_entry_reg >= 0)
+        excluded |= UINT64_C(1) << desc->abi_ops->realign_entry_reg;
+    int num_gprs = (int)anvil_mir_isel_pool_without(desc->alloc_gpr_regs, desc->num_alloc_gpr_regs, excluded, gprs);
     /* Arithmetic overwrites its first operand (AR/AGR/AHI, ADBR...); the
      * vector forms name a result of their own.  A call keeps a vector
      * register only in the FPR it holds (call_vector_partial).  The vector

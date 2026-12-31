@@ -884,6 +884,12 @@ uint32_t anvil_mir_frame_realignment(const anvil_mir_func_t *func, uint32_t defa
     return stack_alignment && largest > stack_alignment ? largest : 0;
 }
 
+bool anvil_mir_slot_is_own(const anvil_mir_func_t *func, int slot)
+{
+    anvil_mir_frame_slot_info_t info;
+    return slot < 0 || (anvil_mir_get_frame_slot_info(func, slot, &info) && !info.incoming);
+}
+
 bool anvil_mir_layout_frame_slots(const anvil_mir_func_t *func,
                                   int start,
                                   uint32_t default_align,

@@ -129,13 +129,10 @@ static bool x86_allocation_registerless(anvil_mir_func_t *mir, const void *user)
 
 int x86_gpr_pool(const anvil_mir_func_t *mir, const anvil_x86_cc_desc_t *desc, int *gprs)
 {
-    int count = 0;
     /* The base of a realigned frame's slots where the stack pointer moves
      * stays out. */
-    bool based = x86_realign_based(mir);
-    for (int r = 0; r < desc->num_alloc_gpr_regs && count < X86_GPR_POOL_MAX - 1; r++)
-        if (!based || desc->alloc_gpr_regs[r] != X86_32_REALIGN_BASE)
-            gprs[count++] = desc->alloc_gpr_regs[r];
+    uint64_t based = x86_realign_based(mir) ? UINT64_C(1) << X86_32_REALIGN_BASE : 0;
+    int count = (int)anvil_mir_isel_pool_without(desc->alloc_gpr_regs, (size_t)desc->num_alloc_gpr_regs, based, gprs);
     /* EBP joins the pool (last: callee-saved, no byte form) when the
      * function keeps no frame pointer. */
     if (!x86_keeps_frame_pointer(mir))

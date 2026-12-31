@@ -3580,20 +3580,20 @@ incoming arguments, the variadic save area, a sibling call's arguments)
 stays addressed from there, and the frame's own slots and spills from a
 base aligned to the realignment (`anvil_mir_layout_realigned_slots` on the
 targets that address them from the end of an area of their own).  A register
-that bases the realigned slots is out of the allocation pool, saved before
-the prologue sets it, and a printer refuses MachineIR that writes it.  A
-frame object the shared aggregate helpers make (an SRET result kept in
-registers, a by-value copy) is raised to 8 bytes or to the stack's alignment
-where that is less (`anvil_agg_target_t.frame_align`), so the raise alone
-never realigns; an aggregate aligned beyond the stack still does.  A linkage
-states whether its prologue realigns (SystemZ `realigns_frame`: every
-linkage there does; one that does not keeps its stack objects within
-`stack_alignment`).  A target that realigns states it with
-`max_stack_alignment` returning `ANVIL_MIR_FRAME_ALIGN_MAX`, and its stack
-arguments must be placed by words whatever their alignment, so a by-value
-argument aligned beyond the stack reaches its callee in a copy
-(`value_fits_stack` checks against the same limit).  What each linkage
-states and prints:
+that bases the realigned slots is out of the allocation pool, saved before the
+prologue sets it, and a printer refuses MachineIR that writes it
+(`anvil_mir_isel_pool_without` takes it out of the pool,
+`anvil_mir_isel_save_frame_base` refuses the MachineIR and saves it; a slot is
+addressed from the base unless it is an incoming one,
+`anvil_mir_slot_is_own`). A frame object the shared aggregate helpers make (an
+SRET result kept in registers, a by-value copy) is raised to 8 bytes or to the
+stack's alignment where that is less (`anvil_agg_target_t.frame_align`), so
+the raise alone never realigns; an aggregate aligned beyond the stack still
+does. A target whose prologues realign states it with `max_stack_alignment`
+returning `ANVIL_MIR_FRAME_ALIGN_MAX`, and its stack arguments must be placed
+by words whatever their alignment, so a by-value argument aligned beyond the
+stack reaches its callee in a copy (`value_fits_stack` checks against the same
+limit). What each linkage states and prints:
 
 - **i386** (every platform: Linux and Darwin keep 16, Win32 4, as MSVC's
   callers): the frame keeps EBP (`x86_keeps_frame_pointer`); the prologue
@@ -3606,25 +3606,34 @@ states and prints:
   saves below a6; the prologue then lowers the stack pointer by the slots'
   area and rounds it down through d0 (kept across in the area), copying it
   to a5, which addresses the slots and spills; `unlk` restores the stack.
-- **Linux s390x** (`systemz_abi_ops_t.realigns_frame`, `realign_entry_reg`
-  R13): after the STMG into the caller's save area, R13 keeps the entry's
-  stack pointer (the call-frame record's register from there on), the
-  prologue lowers R15 by the frame and the saved FPRs and clears its low
-  bits with `NILL`; the FPRs are saved just below the entry's stack pointer
-  and the register save area, incoming and variadic arguments and a sibling
-  call's stack arguments are reached from R13 (`elf_entry_base`); the LMG
-  restores both.
-- **MVS arenas** (`realigns_frame`): R11, the frame's base, is R13 rounded
-  up to the alignment (`systemz_mvs_emit_frame_base`, `LA` and a shift pair:
-  no literal), `frame_size` covers the distance, and the save-area chain is
-  stored from R13 in the prologue and from its back pointer after a dynamic
-  allocation (`systemz_mvs_save_area`).
+- **Linux s390x** (`systemz_abi_ops_t.realign_entry_reg` R13): after the STMG
+  into the caller's save area, R13 keeps the entry's stack pointer (the
+  call-frame record's register from there on), the prologue lowers R15 by the
+  frame and the saved FPRs and clears its low bits with `NILL`; the FPRs are
+  saved just below the entry's stack pointer and the register save area,
+  incoming and variadic arguments and a sibling call's stack arguments are
+  reached from R13 (`elf_entry_base`); the LMG restores both.
+- **MVS arenas**: R11, the frame's base, is R13 rounded up to the alignment
+  (`systemz_mvs_emit_frame_base`, `LA` and a shift pair: no literal),
+  `frame_size` covers the distance, and the save-area chain is stored from R13
+  in the prologue and from its back pointer after a dynamic allocation
+  (`systemz_mvs_save_area`).
 
 x86-64, ARM64 and the PowerPC family do not realign: their ABIs keep 16
 bytes at every call, and an object aligned beyond that is refused (REVIEW
-R470).  Win32 i386 frames are not probed page by page (no frame is there,
-realigned or not; REVIEW R471), so a frame larger than a page may step over
-the guard page.
+R470).
+
+Windows grows a thread's stack by one guard page, committed when it is
+touched, so code must not move the stack pointer a page or more below what it
+last touched. Win64 probes before it moves RSP (`x64_emit_stack_probe`). Win32
+i386 does the same (the object format's `stack_guard_page`, a page on COFF and
+0 on ELF and Mach-O, drives both): a frame that may lower ESP by a page or
+more (its size, plus the realignment and the realigned area where it realigns)
+touches every page down to that bound before the prologue moves ESP, from the
+top, with EAX pushed and popped around the loop (so a shrink-wrapped frame
+block keeps it) and ESP unchanged until then; a dynamic allocation lowers ESP
+a page at a time, touching each, then by the rest, touching its end (the
+`x86_gas_t.stack_probe` hook, which then moves the stack pointer itself).
 
 ### Atomics
 

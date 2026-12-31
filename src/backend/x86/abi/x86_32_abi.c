@@ -97,8 +97,8 @@ static const anvil_x86_plat_desc_t x86_plat_descs[] = {
      .small_aggregates_in_regs = true, .float_aggregates_in_x87 = true, .callee_pops_sret = true, .stack_alignment = 16, .local_cc = ANVIL_CC_FASTCALL, .sibling_calls = true,
      .format = &anvil_obj_format_macho, .runtime_helpers = &anvil_libgcc_helpers},
     {.platform = X86_PLAT_COFF, .sym_prefix = "_", .is_macho = false, .is_coff = true,
-     .small_aggregates_in_regs = true, .float_aggregates_in_x87 = true, .callee_pops_sret = false, .stack_alignment = 4, .local_cc = ANVIL_CC_FASTCALL, .sibling_calls = true,
-     .format = &anvil_obj_format_coff, .runtime_helpers = &anvil_libgcc_helpers},
+     .small_aggregates_in_regs = true, .float_aggregates_in_x87 = true, .callee_pops_sret = false, .stack_alignment = 4, .local_cc = ANVIL_CC_FASTCALL,
+     .sibling_calls = true, .format = &anvil_obj_format_coff, .runtime_helpers = &anvil_libgcc_helpers},
 };
 
 anvil_agg_target_t x86_agg_target(const anvil_x86_plat_desc_t *plat)

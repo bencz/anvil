@@ -261,10 +261,11 @@ divide: they shift the pair and subtract one bit at a time, 32 steps.
 
 There is no storage acquisition, arena capacity check or stack-growth runtime.
 The generated prologue assumes more storage than the minimum caller-provided
-save area, and the save area R13 names at entry on the arena's 8-byte
-alignment (`stack_alignment`): a frame that realigns rounds R11 up from it and
-covers at most the alignment less 8 bytes beyond the frame. It must not be advertised as general MVS, Metal C, LE or GCCMVS
-interoperability without a matching runtime and executable ABI tests.
+save area, and the save area R13 names at entry on the arena's 8-byte alignment
+(`stack_alignment`): a frame that realigns rounds R11 up from it and covers at
+most the alignment less 8 bytes beyond the frame. It must not be advertised as
+general MVS, Metal C, LE or GCCMVS interoperability without a matching runtime
+and executable ABI tests.
 
 The previous documentation incorrectly called the current 144-byte layout
 F4SA. The layouts differ:
@@ -785,14 +786,12 @@ and the MCC execution corpus,
 `CC=clang samples/mcc/tests/exec/run_exec_tests.sh --all-opts --arch=s390x
 "--target-cflags=--target=s390x-linux-gnu --sysroot=DIR -static -fuse-ld=lld"`
 with an s390x C library in DIR (binfmt runs the binaries through qemu).
-`alignas_c11` and `keyword_spellings_c23` ask for 16-aligned automatic
-objects (refused, R80), and clang's unoptimized `tail_recursion_c99` overflows
-qemu's stack while ANVIL's -O2 and -O3 loops do not. Those two scripts
-assemble with clang's integrated assembler; `tests/run_qemu.py --corpus
---arch=s390x` assembles and links MCC's output with GNU binutils
-(`s390x-linux-gnu-as` through clang's `-fno-integrated-as`, and
-`s390x-linux-gnu-ld`; `--assembler=clang` takes clang's instead; with
-`--mcc-flags=-mcpu=z13` it takes `--cflags=-march=z13`, so GNU as reads the
+Clang's unoptimized `tail_recursion_c99` overflows qemu's stack while ANVIL's
+-O2 and -O3 loops do not. Those two scripts assemble with clang's integrated
+assembler; `tests/run_qemu.py --corpus --arch=s390x` assembles and links
+MCC's output with GNU binutils (`s390x-linux-gnu-as` through clang's
+`-fno-integrated-as`, and `s390x-linux-gnu-ld`; `--assembler=clang` takes
+clang's instead; with `--mcc-flags=-mcpu=z13` it takes `--cflags=-march=z13`, so GNU as reads the
 model's instructions, and a qemu CPU that runs them, `--qemu-cpu=max` less
 the facilities the model lacks: `max,vxeh=off,vxeh2=off` for the z13,
 `max,vxeh2=off` for the z14). The GNU

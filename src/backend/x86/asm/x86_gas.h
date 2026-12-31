@@ -177,8 +177,9 @@ typedef struct {
      * arguments, calls, returns and their pseudos); false for one it does
      * not print. */
     bool (*target_instr)(void *gas, size_t index, const anvil_mir_instr_info_t *info);
-    /* Touches each page a stack allocation of the size in alloca_scratch
-     * crosses (NULL: the system grows the stack on any access). */
+    /* Lowers the stack pointer by the size in alloca_scratch (which it may
+     * change), touching each page it crosses in order (NULL: the system
+     * grows the stack on any access, a subtraction does). */
     void (*stack_probe)(void *gas, size_t index);
     /* The object format (NULL in the registerless marking, which prints
      * nothing). */
@@ -328,6 +329,9 @@ bool x86_gas_incoming_offset(const x86_gas_t *gas, int64_t imm, int *offset);
 /* INCOMING_STACK_ARG and DYN_ALLOCA (the outgoing area moved below the
  * new block). */
 void x86_gas_emit_incoming_stack_arg(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info);
+/* The label `role` of stack probe `id` (a dynamic allocation's index,
+ * SIZE_MAX the frame's), between `before` and `after`. */
+void x86_gas_probe_label(x86_gas_t *gas, const char *before, size_t id, const char *role, const char *after);
 void x86_gas_emit_dyn_alloca(x86_gas_t *gas, size_t index, const anvil_mir_instr_info_t *info);
 /* STACK_SAVE and STACK_RESTORE: the stack pointer copied to or from a
  * register. */

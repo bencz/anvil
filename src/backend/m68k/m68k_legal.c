@@ -118,11 +118,8 @@ bool anvil_m68k_regalloc_mir(anvil_mir_func_t *mir)
         return false;
     /* The pool less a realigned frame's base. */
     int gprs[M68K_NUM_GPR];
-    int num_gprs = 0;
-    int base = anvil_mir_frame_realignment(mir, M68K_WORD_BYTES) ? abi->realign_base_reg : -1;
-    for (size_t i = 0; i < abi->num_alloc_gpr && num_gprs < M68K_NUM_GPR; i++)
-        if (abi->alloc_gpr[i] != base)
-            gprs[num_gprs++] = abi->alloc_gpr[i];
+    uint64_t base = anvil_mir_frame_realignment(mir, M68K_WORD_BYTES) ? UINT64_C(1) << abi->realign_base_reg : 0;
+    int num_gprs = (int)anvil_mir_isel_pool_without(abi->alloc_gpr, abi->num_alloc_gpr, base, gprs);
     /* Bytes, words and the results of the data-only operations live in the
      * data registers (anvil_m68k_annotate_printer marks the latter). */
     anvil_regalloc_class_config_t configs[] = {

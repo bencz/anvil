@@ -829,6 +829,10 @@ enum { ANVIL_MIR_FRAME_ALIGN_MAX = 4096 };
  * frame slots and the stack alignment are set at lowering, so the
  * allocator and the printer read the same answer. */
 uint32_t anvil_mir_frame_realignment(const anvil_mir_func_t *func, uint32_t default_align);
+/* Whether frame slot `slot` (a spill where negative) is the function's
+ * own, not an incoming one (the caller's): a realigned frame addresses its
+ * own slots from the realigned base. */
+bool anvil_mir_slot_is_own(const anvil_mir_func_t *func, int slot);
 /* Lays the frame slots out from byte offset `start` upward (incoming slots
  * aside: their offsets are left 0), each slot's
  * address aligned to its alignment (`default_align` when 0): the address is

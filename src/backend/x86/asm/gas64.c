@@ -181,23 +181,25 @@ static const char *x64_rbp_operand(x64_mir_emit_t *emit, int disp)
  * R11 holds the size; RAX/R10 are reserved emitter temporaries. */
 static void x64_emit_stack_probe(x64_mir_emit_t *emit, size_t id)
 {
-    const char *name = anvil_mir_func_name(emit->base.mir);
     anvil_strbuf_append(&emit->base.code, "\tmovq %rsp, %rax\n\tmovq %rsp, %r10\n\tsubq %r11, %r10\n");
-    anvil_strbuf_appendf(&emit->base.code, "%s%s_probe_%zu_loop:\n", emit->desc->format->local_label_prefix, name, id);
-    anvil_strbuf_append(&emit->base.code, "\tsubq $4096, %rax\n\tcmpq %r10, %rax\n");
-    anvil_strbuf_appendf(&emit->base.code, "\tjb %s%s_probe_%zu_done\n", emit->desc->format->local_label_prefix, name, id);
+    x86_gas_probe_label(&emit->base, "", id, "loop", ":\n");
+    anvil_strbuf_appendf(&emit->base.code, "\tsubq $%d, %%rax\n\tcmpq %%r10, %%rax\n", emit->desc->format->stack_guard_page);
+    x86_gas_probe_label(&emit->base, "\tjb ", id, "done", "\n");
     anvil_strbuf_append(&emit->base.code, "\ttestb $0, (%rax)\n");
-    anvil_strbuf_appendf(&emit->base.code, "\tjmp %s%s_probe_%zu_loop\n", emit->desc->format->local_label_prefix, name, id);
-    anvil_strbuf_appendf(&emit->base.code, "%s%s_probe_%zu_done:\n", emit->desc->format->local_label_prefix, name, id);
+    x86_gas_probe_label(&emit->base, "\tjmp ", id, "loop", "\n");
+    x86_gas_probe_label(&emit->base, "", id, "done", ":\n");
     anvil_strbuf_append(&emit->base.code, "\ttestb $0, (%r10)\n");
 }
 
 static void x64_emit_frame_entry(x64_mir_emit_t *emit);
 
-/* Win64: a dynamic allocation probes the pages it crosses. */
+/* Win64: a dynamic allocation probes the pages it crosses, then moves
+ * RSP. */
 static void x64_alloca_probe(void *gas, size_t index)
 {
-    x64_emit_stack_probe(gas, index);
+    x64_mir_emit_t *emit = gas;
+    x64_emit_stack_probe(emit, index);
+    anvil_strbuf_appendf(&emit->base.code, "\tsubq %%%s, %%rsp\n", x86_gas_gpr(emit->base.alloca_scratch, 8));
 }
 
 static void x64_emit_prologue(x64_mir_emit_t *emit)
@@ -250,7 +252,7 @@ static void x64_emit_frame_entry(x64_mir_emit_t *emit)
     if (cfi)
         anvil_strbuf_append(&emit->base.code, "\t.cfi_def_cfa_register %rbp\n");
     if (emit->base.frame_size > 0) {
-        if (emit->desc->is_win64 && emit->base.frame_size >= 4096) {
+        if (emit->desc->format->stack_guard_page && emit->base.frame_size >= emit->desc->format->stack_guard_page) {
             anvil_strbuf_appendf(&emit->base.code, "\tmovq $%d, %%r11\n", emit->base.frame_size);
             x64_emit_stack_probe(emit, SIZE_MAX);
         }
@@ -813,7 +815,7 @@ static void x64_mode(x86_gas_t *gas, const void *user)
     gas->alloca_scratch = X64_R11;
     gas->atomic_temp = X64_R11;
     x86_gas_set_fp_temp(gas, desc ? desc->sse_temps[0] : -1, desc ? desc->alloc_fpr_regs : NULL, desc ? desc->num_alloc_fpr_regs : 0);
-    gas->stack_probe = desc && desc->is_win64 ? x64_alloca_probe : NULL;
+    gas->stack_probe = desc && desc->format->stack_guard_page ? x64_alloca_probe : NULL;
     gas->fp_load = x64_fp_load;
     gas->fp_store = x64_fp_store;
     gas->fp_compare = x64_fp_compare;

@@ -33,7 +33,6 @@ const systemz_abi_ops_t systemz_mvs_arena_31_abi_ops = {
     .name = "ANVIL MVS arena 31",
     .abi = ANVIL_ABI_MVS,
     SYSTEMZ_MVS_LINKAGE,
-    .realigns_frame = true,
     .pair_low_gpr = 0,
     .emit_prologue = emit_prologue,
     .emit_epilogue = emit_epilogue,

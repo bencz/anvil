@@ -1711,6 +1711,29 @@ size_t anvil_mir_isel_saved_registers(const anvil_mir_func_t *mir, const anvil_m
     return found;
 }
 
+size_t anvil_mir_isel_pool_without(const int *pool, size_t count, uint64_t excluded, int *kept)
+{
+    size_t found = 0;
+    for (size_t i = 0; i < count; i++)
+        if (pool[i] < 0 || pool[i] >= 64 || !((excluded >> pool[i]) & 1))
+            kept[found++] = pool[i];
+    return found;
+}
+
+bool anvil_mir_isel_save_frame_base(const anvil_mir_func_t *mir, const anvil_mir_isel_facts_t *facts, anvil_mir_reg_class_t reg_class, int reg, int *saved,
+                                    size_t *count, size_t capacity)
+{
+    if (anvil_mir_isel_writes(mir, facts, reg_class, reg))
+        return false;
+    for (size_t i = 0; i < *count; i++)
+        if (saved[i] == reg)
+            return true;
+    if (*count >= capacity)
+        return false;
+    saved[(*count)++] = reg;
+    return true;
+}
+
 size_t anvil_mir_isel_definition_before(const anvil_mir_func_t *mir, size_t index, anvil_mir_vreg_t vreg, size_t window)
 {
     anvil_mir_instr_info_t info, earlier;

@@ -58,6 +58,7 @@ const anvil_obj_format_t anvil_obj_format_macho = {
 
 const anvil_obj_format_t anvil_obj_format_coff = {
     .name = "COFF",
+    .stack_guard_page = 4096,
     .text_section = "\t.text\n",
     .rodata_section = "\t.section .rdata,\"dr\"\n",
     .relro_section = "\t.section .rdata,\"dr\"\n",

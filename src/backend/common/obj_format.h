@@ -32,6 +32,10 @@ typedef struct anvil_obj_format {
     bool plain_bss;                /* zero-fill section takes ordinary data directives */
     const char *module_end;        /* trailer (ELF: non-executable stack note) */
     bool cfi;                      /* DWARF call-frame directives (`.cfi_*`) */
+    /* The guard page the system grows a thread's stack by, committed when
+     * touched (Windows: one page), so code never moves the stack pointer a
+     * page or more below what it last touched; 0: any access grows it. */
+    int stack_guard_page;
     /* The DWARF version of the debug information (dwarf.h) the format's
      * assemblers take: 5 has the `.file 0` primary file; 0: none. */
     unsigned dwarf_version;
