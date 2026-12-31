@@ -965,7 +965,7 @@ double anvil_fp_ieee_value(uint64_t bits, size_t size)
 
 /* HFP: sign, an excess-64 base-16 exponent and a fraction 0.F of 24 or 56
  * bits. */
-enum { HFP_BIAS = 64, HFP_EXPONENT_MAX = 127, HEX_DIGIT_BITS = 4 };
+enum { HFP_BIAS = 64, HFP_EXPONENT_MAX = 127, HFP_EXPONENT_MASK = 0x7F, HEX_DIGIT_BITS = 4 };
 
 /* The magnitude is brought into [1/16, 1) by powers of 16 (exact);
  * scaled by 2^bits its integer part is exact in a double (2^56 times a
@@ -1031,7 +1031,7 @@ double anvil_fp_hfp_value(uint64_t bits, size_t size)
 {
     unsigned fraction_bits = size == 4 ? ANVIL_HFP_SHORT_FRACTION_BITS : ANVIL_HFP_LONG_FRACTION_BITS;
     uint64_t fraction = bits & ((UINT64_C(1) << fraction_bits) - 1);
-    int exponent = (int)((bits >> fraction_bits) & HFP_EXPONENT_MAX) - HFP_BIAS;
+    int exponent = (int)((bits >> fraction_bits) & HFP_EXPONENT_MASK) - HFP_BIAS;
     double magnitude = ldexp((double)fraction, exponent * HEX_DIGIT_BITS - (int)fraction_bits);
     return (bits >> (size * CHAR_BIT - 1)) & 1 ? -magnitude : magnitude;
 }

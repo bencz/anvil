@@ -396,6 +396,14 @@ static void test_rounded_hfp_constants(anvil_ctx_t *ctx, const char *name)
     CHECK(anvil_ctx_round_float(ctx, 0.4, 4) == 6710886.0 / 16777216.0 && anvil_ctx_round_float(ctx, 1e300, 4) == 0x1.fffffep251 &&
               anvil_ctx_round_float(ctx, 1e-100, 4) == 0.0,
           message);
+    /* HFP long holds every double of its range exactly; its largest magnitude has 56 significant bits, the nearest double
+     * 2^252, which encodes back to it. */
+    snprintf(message, sizeof(message), "%s: HFP long's rounded values: a double of its range, its largest magnitude", name);
+    unsigned char largest[8];
+    CHECK(anvil_ctx_round_float(ctx, 0.1, 8) == 0.1 && anvil_ctx_round_float(ctx, -0x1.fffffffffffffp251, 8) == -0x1.fffffffffffffp251 &&
+              anvil_ctx_round_float(ctx, 1e300, 8) == 0x1p252 && anvil_ctx_round_float(ctx, -1e300 * 1e300, 8) == -0x1p252 &&
+              anvil_ctx_encode_float(ctx, 0x1p252, 8, largest) == ANVIL_OK && memcmp(largest, "\x7F\xFF\xFF\xFF\xFF\xFF\xFF\xFF", 8) == 0,
+          message);
 }
 
 static void test_encode_float(anvil_arch_t arch, const char *name)

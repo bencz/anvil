@@ -267,8 +267,8 @@ S/390 G5 and z/Architecture). An HFP constant, in an instruction's literal or
 in data, takes the value rounded to HFP (`anvil_fp_hfp_bits`); one HFP cannot
 hold (an infinity, a NaN, a magnitude above about 7.2e75) is the largest
 magnitude of its sign, and one below the smallest, about 5.4e-79, is zero: one
-rule in core (`anvil_fp_hfp_constant_bits`) for the printers and
-`anvil_ctx_encode_float`. A front end diagnoses such a constant through
+rule in core (`anvil_fp_format_bits`, for HFP `anvil_fp_hfp_constant_bits`)
+for the shared lowering, the printers and `anvil_ctx_encode_float`. A front end diagnoses such a constant through
 `anvil_ctx_float_fits` (MCC warns, as clang and GCC do for a constant past
 IEEE's range; cobcy warns for a COMP-1 or COMP-2 value, which its 18-digit
 literals keep within HFP's range). The shared lowering makes a constant's MIR

@@ -1209,8 +1209,9 @@ reaches the pool with a 32-bit or wider displacement, so no function size
 limits it (an in-text ARM64 pool read by `ldr d0, label` would reach only
 1 MiB). `anvil_mir_isel_fp_bits` gives a floating constant's bits at its
 size (the low 32 for a single): every printer reads a constant's bits
-through it, to test for +0.0, to fill the pool or (SystemZ) to re-encode
-them. A floating constant that no instruction builds is read from the
+through it, to test for +0.0 or to fill the pool. The shared lowering puts
+the image in the target's format in the immediate (`anvil_fp_format_bits`:
+IEEE 754, or HFP for the HLASM printer, which loads it as it is). A floating constant that no instruction builds is read from the
 pool: x86-64 `movsd label(%rip)`,
 i386 SSE2 the absolute label in position-dependent code (position-independent
 code still builds it in the frame: no free register for the GOT pointer; the

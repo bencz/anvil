@@ -521,7 +521,7 @@ static int64_t constant_bits(const anvil_ir_lower_t *lower, const anvil_value_t 
     if (value->kind == ANVIL_VAL_CONST_INT)
         return value->data.i;
     if (value->kind == ANVIL_VAL_CONST_FLOAT) {
-        anvil_fp_format_t format = anvil_ctx_constant_fp_format(lower->func->parent ? lower->func->parent->ctx : NULL);
+        anvil_fp_format_t format = anvil_ctx_constant_fp_format(lower->func->owner_ctx);
         return (int64_t)anvil_fp_format_bits(format, value->data.f, value->type->size);
     }
     return 0;

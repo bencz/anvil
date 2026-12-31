@@ -191,8 +191,9 @@ static bool fill_byte(const idiom_plan_t *plan, anvil_value_t *value, anvil_valu
     if (value->kind == ANVIL_VAL_CONST_NULL && type->kind == ANVIL_TYPE_PTR)
         bits = 0;
     else if (value->kind == ANVIL_VAL_CONST_FLOAT && (type->kind == ANVIL_TYPE_F32 || type->kind == ANVIL_TYPE_F64)) {
-        /* +0.0 has no bit set in IEEE 754 and in hexadecimal floating point. */
-        if (anvil_fp_ieee_bits(value->data.f, type->size) != 0)
+        /* +0.0 has no bit set in IEEE 754 and in hexadecimal floating point; the constant's image is in the target's
+         * format (an HFP short value below binary32's range is not binary32's zero). */
+        if (anvil_fp_format_bits(anvil_ctx_constant_fp_format(value->owner_ctx), value->data.f, type->size) != 0)
             return false;
         bits = 0;
     } else if (value->kind == ANVIL_VAL_CONST_INT && anvil_type_is_integer(type) && type->kind != ANVIL_TYPE_I1 && type->size <= sizeof(uint64_t))

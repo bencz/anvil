@@ -2243,20 +2243,7 @@ static void systemz_emit_numeric_cast(systemz_emit_t *emit, anvil_mir_instr_info
      * sign bit adds it back. */
     double limit = dst_info->size_bits > 32 ? 9223372036854775808.0 : 2147483648.0;
     unsigned limit_bytes = src_info->size_bits == 32 ? 4 : 8;
-    uint64_t limit_bits;
-    if (!ieee) {
-        if (!anvil_fp_hfp_bits(limit, limit_bytes, &limit_bits)) {
-            emit->code.failed = true;
-            return;
-        }
-    } else if (limit_bytes == 4) {
-        float single = (float)limit;
-        uint32_t word;
-        memcpy(&word, &single, sizeof(word));
-        limit_bits = word;
-    } else {
-        memcpy(&limit_bits, &limit, sizeof(limit_bits));
-    }
+    uint64_t limit_bits = anvil_fp_format_bits(emit->fp_format, limit, limit_bytes);
     systemz_op(emit, limit_bytes == 4 ? "LE" : "LD", "%s,%s", systemz_fpr(emit, 0), systemz_literal(emit, SYSTEMZ_LITERAL_BITS, limit_bytes, (int64_t)limit_bits, NULL));
     systemz_op(emit, ieee ? (src_info->size_bits == 32 ? "CEBR" : "CDBR") : (src_info->size_bits == 32 ? "CER" : "CDR"), "%s,%s", source, systemz_fpr(emit, 0));
     systemz_branch(emit, SYSTEMZ_CC_LOW, low_label);

@@ -134,8 +134,10 @@ static void fill_words(fixture_t *f, anvil_value_t *value, const anvil_memory_ac
 
 /* KEPT_WIDE: kept where pointers are wider than the index, which then
  * wraps apart from its addresses; a fill elsewhere.  FILL_WIDE: a fill
- * where pointers are 64-bit, kept where a step does not fit their width. */
-typedef enum { KEPT, KEPT_WIDE, FILL_WIDE, FILL, COPY, MOVE, TWO_FILLS } outcome_t;
+ * where pointers are 64-bit, kept where a step does not fit their width.
+ * FILL_IEEE: a fill under an IEEE 754 format, kept under HFP; KEPT_IEEE the
+ * reverse (HFP's constant -0.0 has no bit set, anvil_fp_format_bits). */
+typedef enum { KEPT, KEPT_WIDE, FILL_WIDE, FILL_IEEE, KEPT_IEEE, FILL, COPY, MOVE, TWO_FILLS } outcome_t;
 
 typedef struct {
     const char *name;
@@ -332,6 +334,19 @@ static void fill_doubles(fixture_t *f, double value)
     close_loop(f, i, step(f, i, 1, true), NULL);
 }
 
+/* for (i = 0; i < n; i++) s[i] = 1e-50 over floats, the constant rounded
+ * once to the target's single format: +0.0 in binary32, which a fill
+ * stores, a nonzero HFP short value (X'173BDCF5'), which it does not. */
+static void fill_tiny_singles(fixture_t *f)
+{
+    anvil_type_t *f32 = anvil_type_f32(f->ctx);
+    anvil_value_t *singles = anvil_build_bitcast(f->ctx, param(f, PARAM_A), anvil_type_ptr(f->ctx, f32), "singles");
+    anvil_value_t *i = open_loop(f, f->i32, anvil_const_i32(f->ctx, 0));
+    enter_body(f, anvil_build_cmp_lt(f->ctx, i, param(f, PARAM_N), "stays"));
+    anvil_build_store(f->ctx, anvil_const_float_rounded(f->ctx, f32, 1e-50), element(f, f32, singles, i));
+    close_loop(f, i, step(f, i, 1, true), NULL);
+}
+
 static void fill_positive_zero(fixture_t *f)
 {
     fill_doubles(f, 0.0);
@@ -499,7 +514,8 @@ static const shape_t shapes[] = {
     {"fill_counted_by_far_steps", fill_counted_by_far_steps, FILL_WIDE},
     {"fill_mirrored", fill_mirrored, FILL},
     {"fill_positive_zero", fill_positive_zero, FILL},
-    {"fill_negative_zero", fill_negative_zero, KEPT},
+    {"fill_negative_zero", fill_negative_zero, KEPT_IEEE},
+    {"fill_tiny_singles", fill_tiny_singles, FILL_IEEE},
     {"fill_strided", fill_strided, KEPT},
     {"copy_globals", copy_globals, COPY},
     {"copy_parameters", copy_parameters, KEPT},
@@ -565,10 +581,16 @@ static void shapes_on(anvil_arch_t arch)
             outcome = anvil_ctx_get_arch_info(f.ctx)->ptr_size > 4 ? KEPT : FILL;
         if (outcome == FILL_WIDE)
             outcome = anvil_ctx_get_arch_info(f.ctx)->ptr_size > 4 ? FILL : KEPT;
+        if (outcome == FILL_IEEE)
+            outcome = anvil_ctx_get_fp_format(f.ctx) == ANVIL_FP_HFP ? KEPT : FILL;
+        if (outcome == KEPT_IEEE)
+            outcome = anvil_ctx_get_fp_format(f.ctx) == ANVIL_FP_HFP ? FILL : KEPT;
         switch (outcome) {
         case KEPT:
         case KEPT_WIDE:
         case FILL_WIDE:
+        case FILL_IEEE:
+        case KEPT_IEEE:
             CHECK(result == ANVIL_PASS_RUN_UNCHANGED && fills + copies + moves == 0 && count_ops(f.func, ANVIL_OP_STORE) == stores,
                   "%s stays a loop (arch %d)", shape->name, arch);
             break;

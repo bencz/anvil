@@ -9,6 +9,7 @@
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L
 #define HUGE_VALF   7.23700515e+75F
+#define HUGE_VALL   ((long double)HUGE_VAL)
 #define INFINITY    1e80F
 #endif
 

@@ -6,8 +6,8 @@
  * folded initializer as a bare one; under HFP
  * (float_range_hfp.c) 1e300 too, past HFP's 7.2e75, which code generation
  * takes to HFP's largest magnitude, and a folded double past it (1e75 * 100:
- * IEEE's infinity holds it, so clang and GCC are silent).  7e75 fits both
- * formats' floats and doubles.  A double converted to a float object past
+ * a finite IEEE double, so clang and GCC are silent).  7e75 fits both
+ * formats' doubles.  A double converted to a float object past
  * its range is undefined (C11 6.3.1.5): no diagnostic, as with clang and GCC. */
 float single = 1e40f;
 double past = 1e400;

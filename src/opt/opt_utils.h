@@ -872,12 +872,8 @@ static inline anvil_value_t *anvil_opt_make_const_float(anvil_ctx_t *ctx,
                                                         const anvil_type_t *type,
                                                         double value)
 {
-    if (!type) return NULL;
-    switch (type->kind) {
-        case ANVIL_TYPE_F32: return anvil_const_f32(ctx, (float)value);
-        case ANVIL_TYPE_F64: return anvil_const_f64(ctx, value);
-        default: return NULL;
-    }
+    if (!type || (type->kind != ANVIL_TYPE_F32 && type->kind != ANVIL_TYPE_F64)) return NULL;
+    return anvil_const_float_rounded(ctx, (anvil_type_t *)type, value);
 }
 
 /* The integer operations with an identity, all associative and
