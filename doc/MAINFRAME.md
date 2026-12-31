@@ -261,7 +261,9 @@ divide: they shift the pair and subtract one bit at a time, 32 steps.
 
 There is no storage acquisition, arena capacity check or stack-growth runtime.
 The generated prologue assumes more storage than the minimum caller-provided
-save area. It must not be advertised as general MVS, Metal C, LE or GCCMVS
+save area, and the save area R13 names at entry on the arena's 8-byte
+alignment (`stack_alignment`): a frame that realigns rounds R11 up from it and
+covers at most the alignment less 8 bytes beyond the frame. It must not be advertised as general MVS, Metal C, LE or GCCMVS
 interoperability without a matching runtime and executable ABI tests.
 
 The previous documentation incorrectly called the current 144-byte layout

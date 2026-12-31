@@ -210,7 +210,7 @@ static bool x86_prepare_frame(x86_mir_emit_t *emit)
     int pool_size = x86_gpr_pool(emit->base.mir, convention, pool);
     size_t count = anvil_mir_isel_saved_registers(emit->base.mir, &emit->base.isel, ANVIL_MIR_REG_GPR, pool, (size_t)pool_size, convention->call_gpr_clobbers,
                                                   saved);
-    emit->realign_based = emit->realign && anvil_mir_moves_stack_pointer(emit->base.mir);
+    emit->realign_based = x86_realign_based(emit->base.mir);
     /* The base is out of the pool: MachineIR allocated elsewhere must leave it. */
     if (emit->realign_based && anvil_mir_isel_writes(emit->base.mir, &emit->base.isel, ANVIL_MIR_REG_GPR, X86_32_REALIGN_BASE))
         return false;

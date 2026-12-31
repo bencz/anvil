@@ -239,8 +239,7 @@ bool anvil_ir_lower_atomic(anvil_ir_lower_t *lower, const anvil_instr_t *instr)
     for (size_t operand = 0; operand < instr->num_operands; operand++)
         pair |= anvil_ir_is_pair(lower, instr->operands[operand]->type);
     if (pair) {
-        if (lower->func->parent && lower->func->parent->ctx)
-            anvil_set_error(lower->func->parent->ctx, ANVIL_ERR_CODEGEN, "atomics on values wider than a register are not supported on this target");
+        anvil_set_error(lower->func->owner_ctx, ANVIL_ERR_CODEGEN, "atomics on values wider than a register are not supported on this target");
         return false;
     }
     for (size_t operand = 0; operand < instr->num_operands; operand++) {

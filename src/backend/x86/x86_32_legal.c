@@ -73,6 +73,11 @@ bool anvil_x86_verify_mir_legal(const anvil_mir_func_t *mir, char *error, size_t
     return anvil_mir_verify_legal(&target, mir, error, error_len);
 }
 
+bool x86_realign_based(const anvil_mir_func_t *mir)
+{
+    return anvil_mir_moves_stack_pointer(mir) && anvil_mir_frame_realignment(mir, X86_32_SLOT_ALIGN);
+}
+
 bool x86_keeps_frame_pointer(const anvil_mir_func_t *mir)
 {
     return anvil_mir_moves_stack_pointer(mir) || anvil_mir_frame_realignment(mir, X86_32_SLOT_ALIGN);
@@ -127,7 +132,7 @@ int x86_gpr_pool(const anvil_mir_func_t *mir, const anvil_x86_cc_desc_t *desc, i
     int count = 0;
     /* The base of a realigned frame's slots where the stack pointer moves
      * stays out. */
-    bool based = anvil_mir_moves_stack_pointer(mir) && anvil_mir_frame_realignment(mir, X86_32_SLOT_ALIGN);
+    bool based = x86_realign_based(mir);
     for (int r = 0; r < desc->num_alloc_gpr_regs && count < X86_GPR_POOL_MAX - 1; r++)
         if (!based || desc->alloc_gpr_regs[r] != X86_32_REALIGN_BASE)
             gprs[count++] = desc->alloc_gpr_regs[r];

@@ -795,9 +795,9 @@ static bool m68k_prepare_frame(m68k_emit_t *emit)
                                                           emit->abi->call_gpr_clobbers, saved);
     /* The realigned frame's base, out of the allocation's pool (MachineIR
      * allocated elsewhere must leave it), is the caller's register. */
-    if (emit->realign && anvil_mir_isel_writes(mir, &emit->isel, ANVIL_MIR_REG_GPR, emit->abi->realign_base_reg))
+    if (emit->realign && (emit->num_saved_gprs >= M68K_NUM_GPR || anvil_mir_isel_writes(mir, &emit->isel, ANVIL_MIR_REG_GPR, emit->abi->realign_base_reg)))
         return false;
-    if (emit->realign && emit->num_saved_gprs < M68K_NUM_GPR)
+    if (emit->realign)
         saved[emit->num_saved_gprs++] = emit->abi->realign_base_reg;
     /* movem stores in register order (d0-d7, a0-a7) upward. */
     for (int reg = 0, n = 0; reg < M68K_NUM_GPR; reg++)

@@ -161,6 +161,9 @@ bool x86_has_vectors(anvil_cpu_features_t features);
  * X86_32_REALIGN_BASE bases a realigned frame's slots where the stack
  * pointer moves. */
 bool x86_keeps_frame_pointer(const anvil_mir_func_t *mir);
+/* Whether a realigned frame's slots are based on X86_32_REALIGN_BASE: the
+ * frame realigns and the stack pointer moves. */
+bool x86_realign_based(const anvil_mir_func_t *mir);
 #define X86_32_SLOT_ALIGN 4
 #define X86_32_REALIGN_BASE X86_ESI
 

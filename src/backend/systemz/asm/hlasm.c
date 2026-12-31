@@ -195,7 +195,7 @@ bool systemz_images_through_memory(const systemz_emit_t *emit)
  * distance). */
 bool systemz_mvs_prepare_frame(systemz_emit_t *emit)
 {
-    emit->frame_reg = 11;
+    emit->frame_reg = SYSTEMZ_MVS_FRAME_BASE;
     emit->entry_reg = -1;
     emit->realign = emit->desc->abi_ops->realigns_frame ? anvil_mir_frame_realignment(emit->mir, 1) : 0;
     emit->fpr_save_offset = -1;

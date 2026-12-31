@@ -103,7 +103,6 @@ static void systemz_shift(systemz_emit_t *emit, const char *op, const char *reg,
         systemz_op(emit, op, "%s,0(%s)", reg, systemz_temp(emit, count));
 }
 
-/* Whether something reads the instruction's result. */
 static bool systemz_result_read(const systemz_emit_t *emit, anvil_mir_vreg_t def)
 {
     return def != ANVIL_MIR_NO_VREG && (!emit->isel.use_count || emit->isel.use_count[def]);
@@ -351,7 +350,7 @@ static void systemz_cmpxchg_field(systemz_emit_t *emit, const anvil_mir_instr_in
     unsigned number = emit->label_counter++;
     systemz_atomic_label(emit, loop, sizeof(loop), "L", number);
     systemz_atomic_label(emit, done, sizeof(done), "D", number);
-    systemz_op(emit, "L", "%s,%s", r1, fetch);
+    systemz_op(emit, systemz_form(SYSTEMZ_LOAD, false), "%s,%s", r1, fetch);
     systemz_label(emit, loop);
     /* R1 = the word with the field cleared, R0 = with the new field, R1
      * then with the expected one: CS stores R0 where the word is R1. */

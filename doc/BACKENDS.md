@@ -3586,8 +3586,9 @@ frame object the shared aggregate helpers make (an SRET result kept in
 registers, a by-value copy) is raised to 8 bytes or to the stack's alignment
 where that is less (`anvil_agg_target_t.frame_align`), so the raise alone
 never realigns; an aggregate aligned beyond the stack still does.  A linkage
-states whether its prologue realigns (SystemZ `realigns_frame`; a linkage
-that does not keeps its stack objects within `stack_alignment`).  A target that realigns states it with
+states whether its prologue realigns (SystemZ `realigns_frame`: every
+linkage there does; one that does not keeps its stack objects within
+`stack_alignment`).  A target that realigns states it with
 `max_stack_alignment` returning `ANVIL_MIR_FRAME_ALIGN_MAX`, and its stack
 arguments must be placed by words whatever their alignment, so a by-value
 argument aligned beyond the stack reaches its callee in a copy

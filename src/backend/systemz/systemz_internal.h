@@ -293,7 +293,8 @@ struct systemz_emit {
      * -1: none): MVS's floating temporary, a slot of its own under ELF. */
     int image_temp_offset;
     /* ELF: where the callee-saved FPRs the function writes are kept (a
-     * frame offset; -1: none), and those registers. */
+     * frame offset, or in a realigned frame a negative one from the entry's
+     * stack pointer, entry_reg; -1: none), and those registers. */
     int fpr_save_offset;
     uint16_t saved_fprs;
     int outgoing_values_offset;
